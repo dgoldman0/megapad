@@ -16197,73 +16197,80 @@ VARIABLE _TRBC-LEFT
     TLS-RX-RECORD-CAPACITY _TRBC-LEFT @ - 0 FILL
     _TRBC-LEFT @ TLS-RBUF-LEN ! ;
 
-\ TLS-READ-RECORD ( tcb -- rlen | 0 )
-\   Read exactly one complete TLS record into TLS-RECV-REC.
-\   Returns total record length (5 + body_len) or 0 on failure.
-: TLS-READ-RECORD ( tcb -- rlen | 0 )
-    \ Read at least 5 bytes (TLS record header)
-    DUP 5 TLS-RBUF-FILL 0= IF DROP 0 EXIT THEN
-    TLS-RECV-REC TLS-RECORD-HEADER? 0= IF
-        DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
-    \ Extract total record size = 5 + body_len
+\ _TLS-RBUF-RECORD-TOTAL ( -- total | 0 )
+\   The whole length (5 + body_len) of the record whose header heads
+\   TLS-RECV-REC, or 0 after marking TLS-RBUF-ERROR when that header is no
+\   TLS record header or its length is out of bounds.
+: _TLS-RBUF-RECORD-TOTAL  ( -- total | 0 )
+    TLS-RECV-REC TLS-RECORD-HEADER? 0= IF -1 TLS-RBUF-ERROR ! 0 EXIT THEN
     TLS-RECV-REC 3 + C@ 8 LSHIFT  TLS-RECV-REC 4 + C@ OR  5 +
-    DUP TLS-RECV-REC SWAP TLS-RECORD-SIZE? 0= IF
-        2DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
-    \ Fill to complete record
+    TLS-RECV-REC OVER TLS-RECORD-SIZE? 0= IF
+        DROP -1 TLS-RBUF-ERROR ! 0
+    THEN ;
+
+\ TLS-READ-RECORD ( tcb -- rlen | 0 )
+\   Read exactly one complete TLS record into TLS-RECV-REC from a TCB no
+\   one owns.  Returns total record length (5 + body_len) or 0 on failure.
+: TLS-READ-RECORD ( tcb -- rlen | 0 )
+    DUP 5 TLS-RBUF-FILL 0= IF DROP 0 EXIT THEN
+    _TLS-RBUF-RECORD-TOTAL ?DUP 0= IF DROP 0 EXIT THEN
     SWAP OVER TLS-RBUF-FILL 0= IF DROP 0 EXIT THEN ;
 
+\ _TLS-OWNER-RBUF-STEP ( ctx need -- filled? ior )
+\   One receive toward NEED bytes in TLS-RECV-REC from the TCP stream the
+\   context owns, through the exact-owner receive: it reads only the
+\   current record's bytes.  IOR is nonzero when the context's ownership
+\   refuses the receive.
+: _TLS-OWNER-RBUF-STEP  ( ctx need -- filled? ior )
+    TLS-RBUF-LEN @ OVER >= IF 2DROP -1 0 EXIT THEN
+    OVER TLS-RECV-REC TLS-RBUF-LEN @ +
+    2 PICK TLS-RBUF-LEN @ -
+    _TLS-OWNER-RECV                         ( ctx need actual ior )
+    ?DUP IF >R 2DROP DROP 0 R> EXIT THEN
+    DUP 0> IF TLS-RBUF-LEN +! ELSE DROP THEN
+    NIP TLS-RBUF-LEN @ SWAP >= 0 ;
+
+\ TLS-OWNER-RBUF-FILL ( ctx need -- flag )
+\   Ensure TLS-RECV-REC holds NEED bytes, polling the network between
+\   receives.  Returns -1 on success, 0 on timeout or a refused receive.
 : TLS-OWNER-RBUF-FILL  ( ctx need -- flag )
     2000 0 DO
-        TLS-RBUF-LEN @ OVER >= IF 2DROP -1 UNLOOP EXIT THEN
-        OVER
-        TLS-RECV-REC TLS-RBUF-LEN @ +
-        2 PICK TLS-RBUF-LEN @ -
-        _TLS-OWNER-RECV
-        DUP IF 2DROP 2DROP 0 UNLOOP EXIT THEN DROP
-        DUP 0> IF
-            TLS-RBUF-LEN +!
-            TLS-RBUF-LEN @ OVER >= IF 2DROP -1 UNLOOP EXIT THEN
-        ELSE
-            DROP
-        THEN
+        2DUP _TLS-OWNER-RBUF-STEP
+        IF DROP 2DROP 0 UNLOOP EXIT THEN
+        IF 2DROP -1 UNLOOP EXIT THEN
         TCP-POLL NET-IDLE
     LOOP
     2DROP 0 ;
 
 : TLS-OWNER-READ-RECORD  ( ctx -- rlen | 0 )
     DUP 5 TLS-OWNER-RBUF-FILL 0= IF DROP 0 EXIT THEN
-    TLS-RECV-REC TLS-RECORD-HEADER? 0= IF
-        DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
-    TLS-RECV-REC 3 + C@ 8 LSHIFT TLS-RECV-REC 4 + C@ OR 5 +
-    DUP TLS-RECV-REC SWAP TLS-RECORD-SIZE? 0= IF
-        2DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
+    _TLS-RBUF-RECORD-TOTAL ?DUP 0= IF DROP 0 EXIT THEN
     SWAP OVER TLS-OWNER-RBUF-FILL 0= IF DROP 0 EXIT THEN ;
 
-\ --- Non-blocking variants for application-data path ---
-\ Single TCP-RECV attempt, no NET-IDLE loop.  Caller polls.
-: TLS-RBUF-FILL-NB ( tcb need -- flag )
-    TLS-RBUF-LEN @ OVER >= IF 2DROP -1 EXIT THEN
-    OVER
-    TLS-RECV-REC TLS-RBUF-LEN @ +
-    2 PICK TLS-RBUF-LEN @ -
-    TCP-RECV
-    DUP 0> IF TLS-RBUF-LEN +! ELSE DROP THEN
-    TLS-RBUF-LEN @ OVER >= IF 2DROP -1 ELSE 2DROP 0 THEN ;
+\ --- Non-blocking owned reads, for a caller that polls ---
+\ A transport that opens TLS a phase per poll owns its TCB from the
+\ connect on, so it reads the handshake's records through the exact-owner
+\ receive, one attempt per call.
 
-: TLS-READ-RECORD-NB ( tcb -- rlen | 0 )
-    DUP 5 TLS-RBUF-FILL-NB 0= IF DROP 0 EXIT THEN
-    TLS-RECV-REC TLS-RECORD-HEADER? 0= IF
-        DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
-    TLS-RECV-REC 3 + C@ 8 LSHIFT  TLS-RECV-REC 4 + C@ OR  5 +
-    DUP TLS-RECV-REC SWAP TLS-RECORD-SIZE? 0= IF
-        2DROP -1 TLS-RBUF-ERROR ! 0 EXIT
-    THEN
-    SWAP OVER TLS-RBUF-FILL-NB 0= IF DROP 0 EXIT THEN ;
+\ TLS-OWNER-RBUF-FILL-NB ( ctx need -- flag )
+\   One receive toward NEED bytes: true once TLS-RECV-REC holds them.  A
+\   receive the context's ownership refuses marks TLS-RBUF-ERROR, so the
+\   caller stops rather than waiting.  A busy network, or a stream with
+\   nothing left to read, answers not yet and leaves the connection's
+\   state to the caller's own checks.
+: TLS-OWNER-RBUF-FILL-NB  ( ctx need -- flag )
+    _TLS-OWNER-RBUF-STEP ?DUP IF
+        TCP-ACCEPT-E-STALE = IF -1 TLS-RBUF-ERROR ! THEN
+        DROP 0
+    THEN ;
+
+\ TLS-OWNER-READ-RECORD-NB ( ctx -- rlen | 0 )
+\   One complete record in TLS-RECV-REC once its bytes have all arrived,
+\   else 0: with TLS-RBUF-ERROR set when the record or the receive failed.
+: TLS-OWNER-READ-RECORD-NB  ( ctx -- rlen | 0 )
+    DUP 5 TLS-OWNER-RBUF-FILL-NB 0= IF DROP 0 EXIT THEN
+    _TLS-RBUF-RECORD-TOTAL ?DUP 0= IF DROP 0 EXIT THEN
+    SWAP OVER TLS-OWNER-RBUF-FILL-NB 0= IF DROP 0 EXIT THEN ;
 
 \ -- Connection-owned nonblocking receive path --
 \ The blocking compatibility handshake holds TLS owner lock 10 across its

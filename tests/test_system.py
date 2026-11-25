@@ -32350,6 +32350,52 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
         self.assertIn("BYTE=66 ", text)
         self.assertIn("TCP2=0 ", text)
 
+    def test_owned_handshake_records_come_through_the_owner_a_receive_at_a_time(self):
+        """A context that owns its TCB reads handshake records only through
+        the exact-owner receive: TCP refuses the raw read, and the polling
+        reader takes one record across as many calls as its bytes need."""
+        lines = list(self._TLS_TWO_CTX_SETUP) + [
+            "TLS-RBUF-RESET",
+            "CREATE own-stream 12 ALLOT own-stream 12 0 FILL",
+            "TLS-CT-HANDSHAKE own-stream C!",
+            "3 own-stream 1+ C! 3 own-stream 2 + C!",
+            "0 own-stream 3 + C! 1 own-stream 4 + C!",
+            "65 own-stream 5 + C!",
+            "TLS-CT-HANDSHAKE own-stream 6 + C!",
+            "3 own-stream 7 + C! 3 own-stream 8 + C!",
+            "0 own-stream 9 + C! 1 own-stream 10 + C!",
+            "66 own-stream 11 + C!",
+            "0 TCB-N own-stream 7 (TCP-RX-PUSH) DROP",
+            '0 TCB-N TLS-RECV-REC 5 TCP-RECV ."  RAW=" .',
+            'test-ctx @ TLS-OWNER-READ-RECORD-NB ."  FIRST=" .',
+            'TLS-RECV-REC 5 + C@ ."  BYTE1=" .',
+            '0 TCB-N TCB.RX-COUNT @ ."  TCP1=" .',
+            "6 TLS-RBUF-CONSUME",
+            'test-ctx @ TLS-OWNER-READ-RECORD-NB ."  PART=" .',
+            'TLS-RBUF-LEN @ ."  HELD=" .',
+            "0 TCB-N own-stream 7 + 5 (TCP-RX-PUSH) DROP",
+            'test-ctx @ TLS-OWNER-READ-RECORD-NB ."  SECOND=" .',
+            'TLS-RECV-REC 5 + C@ ."  BYTE2=" .',
+            'TLS-RBUF-ERROR @ ."  ERR=" .',
+            "6 TLS-RBUF-CONSUME",
+            "test-ctx @ TLS-CTX.TCB-GENERATION @ 1+",
+            "test-ctx @ TLS-CTX.TCB-GENERATION !",
+            'test-ctx @ TLS-OWNER-READ-RECORD-NB ."  STALE=" .',
+            'TLS-RBUF-ERROR @ 0<> ."  STALE-ERR=" .',
+        ]
+        text = self._run_kdos(lines)
+        self.assertIn("RAW=0 ", text)
+        self.assertIn("FIRST=6 ", text)
+        self.assertIn("BYTE1=65 ", text)
+        self.assertIn("TCP1=1 ", text)
+        self.assertIn("PART=0 ", text)
+        self.assertIn("HELD=1 ", text)
+        self.assertIn("SECOND=6 ", text)
+        self.assertIn("BYTE2=66 ", text)
+        self.assertIn("ERR=0 ", text)
+        self.assertIn("STALE=0 ", text)
+        self.assertIn("STALE-ERR=-1 ", text)
+
     def test_tls_record_failure_isolated_from_peer_retained_plaintext(self):
         """One malformed stream revokes only that connection's live state."""
         lines = list(self._TLS_TWO_CTX_SETUP)

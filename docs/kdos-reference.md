@@ -4968,13 +4968,20 @@ a machine without XMEM its underlying bulk-reset action remains a no-op.
 | `TLS-ABORT` | `( ctx -- status )` | Immediately abort an exact raw-context TCB-generation/owner binding, then wipe and release the context without `close_notify`, ARP, polling, or waiting. Status is local, cached-route RST sent, no live transport, or busy. Busy retains the claimed context for retry; when credential unpin contends after transport reclamation, the TCB binding is already clear but the pin metadata remains exact. Socket-owned contexts use `SOCK-ABORT`. |
 | `TLS-RECV-DATA` | `( ctx addr maxlen -- actual \| -1 )` | High-level receive: handles decryption plus per-context partial-record, retained-plaintext, and post-handshake-fragment state. An invalid or internal-alias destination returns zero without consuming connection state. |
 
-The raw `TLS-READ-RECORD[-NB]`, `TLS-PROCESS-HS-MSG[S]`,
-`TLS-RBUF-FILL[-NB]`, and `TLS-RBUF-CONSUME` words are internal building
-blocks used beneath the owner-guarded connection and application paths. Direct
-calls are reserved for sequential qualification fixtures; they are not
-independently concurrent public transport operations.  Those global raw-record
-helpers serve the owner-held blocking handshake path; application receive uses
-its context-owned RX workspace for all state retained across public calls.
+The raw `TLS-READ-RECORD`, `TLS-PROCESS-HS-MSG[S]`, `TLS-RBUF-FILL`, and
+`TLS-RBUF-CONSUME` words are internal building blocks used beneath the
+owner-guarded connection and application paths. Direct calls are reserved for
+sequential qualification fixtures; they are not independently concurrent
+public transport operations.  The raw readers serve only a TCB no one owns,
+since TCP refuses raw calls on an attached TCB.  `TLS-OWNER-READ-RECORD` and
+`TLS-OWNER-RBUF-FILL` read the handshake's records into the same global buffer
+through the exact-owner receive, polling between receives, and
+`TLS-OWNER-READ-RECORD-NB` and `TLS-OWNER-RBUF-FILL-NB` make one receive per
+call for a caller that opens TLS a phase per poll.  A receive the context's
+ownership refuses marks `TLS-RBUF-ERROR`; a busy network, or a stream with
+nothing left to read, answers not yet and leaves the connection's state to
+the caller.  Application receive uses its
+context-owned RX workspace for all state retained across public calls.
 `TLS-PROCESS-HS-MSG` answers `X509-PATH-PENDING` (1) for a Certificate message
 while its path search runs, one signature per call; the caller calls it again
 with the same message, leaving it in place, until it answers 0 or fails.
