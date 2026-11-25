@@ -1296,6 +1296,18 @@ VARIABLE _AEAD-REM
     THEN DROP
     R> SHA512-FINAL ;
 
+\ SHA384 ( addr len out -- status )  Checked scoped SHA-384 wrapper: the
+\ SHA-512 engine from SHA-384's initial value, publishing 48 bytes.
+: SHA384  ( addr len out -- status )
+    >R
+    SHA384-INIT DUP IF
+        >R 2DROP R> R> DROP EXIT
+    THEN DROP
+    SHA512-UPDATE DUP IF
+        R> DROP EXIT
+    THEN DROP
+    R> SHA384-FINAL ;
+
 \ --- HMAC-SHA3-256 ---
 \ HMAC(K,m) = SHA3((K ^ opad) || SHA3((K ^ ipad) || m))
 \ SHA3-256 rate (block size) = 136 bytes

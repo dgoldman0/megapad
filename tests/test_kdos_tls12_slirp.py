@@ -1,0 +1,242 @@
+"""KDOS's TLS client against this computer's OpenSSL, over the slirp network.
+
+The guest boots KDOS with its network stack on the simulator, trusts a test
+root of these tests' own, and connects with TLS-CONNECT to a server on this
+host's loopback, which Python's ssl module runs: TLS 1.2 with each kind of
+key the recommended suites take, TLS 1.3, and servers the client must
+refuse.  It sends a request, reads the reply and closes.  Nothing here
+reaches the internet: the slirp network reaches this host only with local
+access on.
+"""
+
+from __future__ import annotations
+
+import socket
+import ssl
+import tempfile
+import threading
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+
+from tests.test_kdos_signatures import mpta_bundle, mpta_record
+from tests.test_kdos_trust import _key, _name, der, make_cert
+from tests.test_network_slirp import _cell, _network_machine, _run_guest
+
+HOST = "tls12.test"
+REQUEST = b"GET / HTTP/1.1\r\nHost: tls12.test\r\n\r\n"
+REPLY = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+
+def _bytes(name: str, data: bytes) -> bytes:
+    """A CREATE of NAME holding DATA, sixteen bytes to a line, since each
+    line of the boot script must fit MegaPad's 255-byte input buffer."""
+
+    lines = [f"CREATE {name}".encode()]
+    for start in range(0, len(data), 16):
+        lines.append(b" ".join(b"%d C," % byte for byte in data[start:start + 16]))
+    return b"\n".join(lines) + b"\n"
+
+
+def _words(trust: bytes) -> bytes:
+    """The guest's run: DHCP, the test root, SNI, then one connection that
+    sends REQUEST and reads REPLY, and the outcome in variables."""
+
+    return (
+        _bytes("TL-TRUST", trust) + _bytes("TL-NAME", HOST.encode())
+        + _bytes("TL-REQUEST", REQUEST) + b"""
+CREATE TL-HOST 4 ALLOT  10 64 0 1 TL-HOST IP!
+CREATE TL-REPLY 256 ALLOT
+VARIABLE TL-PORT
+VARIABLE TL-DHCP
+VARIABLE TL-TRUST-STATUS
+VARIABLE TL-CTX
+VARIABLE TL-ERROR
+VARIABLE TL-SUITE
+VARIABLE TL-SENT
+VARIABLE TL-LEN
+VARIABLE TL-DONE
+\\ TLS-SEND answers 0 while TCP still holds an unacknowledged record, as it
+\\ does right after a TLS 1.3 handshake, whose client Finished is the last
+\\ record the client sends, so the request goes out once TCP has taken it.
+: TL-SEND-REQUEST  ( -- )
+    0 TL-SENT !
+    600 0 DO
+        TL-CTX @ TL-REQUEST """ + str(len(REQUEST)).encode() + b""" TLS-SEND
+        DUP TL-SENT ! IF LEAVE THEN
+        TCP-POLL NET-IDLE
+    LOOP ;
+: TL-ROOT  ( -- )
+    DHCP-START TL-DHCP !
+    TL-TRUST """ + str(len(trust)).encode() + b""" TLS-TRUST-LOAD TL-TRUST-STATUS !
+    TL-NAME TLS-SNI-HOST """ + str(len(HOST)).encode() + b""" CMOVE
+    """ + str(len(HOST)).encode() + b""" TLS-SNI-LEN !
+    TL-HOST TL-PORT @ 0 TLS-CONNECT DUP TL-CTX !
+    IF
+        TL-CTX @ TLS-CTX.SUITE @ TL-SUITE !
+        TL-SEND-REQUEST
+        0 TL-LEN !
+        600 0 DO
+            TCP-POLL NET-IDLE
+            TL-CTX @ TL-REPLY TL-LEN @ + 256 TL-LEN @ - TLS-RECV
+            DUP 0> IF TL-LEN +! ELSE DROP THEN
+            TL-LEN @ """ + str(len(REPLY)).encode() + b""" >= IF LEAVE THEN
+        LOOP
+        TL-CTX @ TLS-CLOSE DROP
+    ELSE
+        TLS-CONNECT-LAST-ERROR @ TL-ERROR !
+    THEN
+    -1 TL-DONE ! ;
+"""
+    )
+
+
+def _pem(cert) -> bytes:
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+def _identity(kind: str):
+    """A root and a leaf for HOST whose key is of KIND, with the root's
+    trust bundle."""
+
+    root_key = _key("rsa2048")
+    root = make_cert(_name("TLS 1.2 Test Root"), root_key, ca=True)
+    leaf_key = _key(kind)
+    leaf = make_cert(_name(HOST), leaf_key, root, root_key, dns=(HOST,))
+    return leaf, leaf_key, root, mpta_bundle(mpta_record(der(root)))
+
+
+class _Server:
+    """One TLS connection on this host's loopback, served by OpenSSL."""
+
+    def __init__(self, tmp: Path, kind: str, *, minimum, maximum, ciphers=None):
+        leaf, leaf_key, root, self.trust = _identity(kind)
+        chain = tmp / "chain.pem"
+        chain.write_bytes(_pem(leaf) + _pem(root))
+        key = tmp / "key.pem"
+        key.write_bytes(leaf_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = minimum
+        self.context.maximum_version = maximum
+        self.context.load_cert_chain(chain, key)
+        if ciphers is not None:
+            self.context.set_ciphers(ciphers)
+        self.context.set_ecdh_curve("X25519")
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.listener.settimeout(60)
+        self.port = self.listener.getsockname()[1]
+        self.version = None
+        self.cipher = None
+        self.request = b""
+        self.error = None
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        try:
+            connection, _ = self.listener.accept()
+            connection.settimeout(30)
+            with self.context.wrap_socket(connection, server_side=True) as tls:
+                self.version = tls.version()
+                self.cipher = tls.cipher()[0]
+                while len(self.request) < len(REQUEST):
+                    data = tls.recv(256)
+                    if not data:
+                        break
+                    self.request += data
+                tls.sendall(REPLY)
+                try:
+                    tls.unwrap()
+                except (OSError, ssl.SSLError):
+                    pass
+        except (OSError, ssl.SSLError) as error:
+            self.error = error
+
+    def close(self) -> None:
+        self.thread.join(timeout=60)
+        self.listener.close()
+
+
+def _connect(tmp_path: Path, server: _Server) -> dict:
+    runtime, card = _network_machine(tmp_path, local_access=True,
+                                     words=_words(server.trust))
+    try:
+        runtime.memory.write64(runtime.find("TL-PORT").body_address, server.port)
+        _run_guest(runtime, "TL-ROOT", "TL-DONE", seconds=120)
+        reply = runtime.memory.read_bytes(runtime.find("TL-REPLY").body_address,
+                                          _cell(runtime, "TL-LEN"))
+        return {
+            "trust": _cell(runtime, "TL-TRUST-STATUS"),
+            "ctx": _cell(runtime, "TL-CTX"),
+            "error": _cell(runtime, "TL-ERROR"),
+            "suite": _cell(runtime, "TL-SUITE"),
+            "sent": _cell(runtime, "TL-SENT"),
+            "reply": reply,
+        }
+    finally:
+        card.stop()
+        server.close()
+
+
+# An ECDSA certificate's curve must be among the client's supported_groups
+# in TLS 1.2 (RFC 8422 section 5.1.1), and this client offers x25519 alone,
+# so OpenSSL will not use such a certificate: open, P-256 and P-384 to add.
+_ECDSA_CURVE_NOT_OFFERED = pytest.mark.xfail(
+    strict=True,
+    reason="supported_groups names x25519 only, so OpenSSL picks no ECDSA certificate")
+
+
+@pytest.mark.parametrize("kind, ciphers, suite", [
+    ("rsa2048", "ECDHE-RSA-AES128-GCM-SHA256", 0xC02F),
+    pytest.param("p256", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B,
+                 marks=_ECDSA_CURVE_NOT_OFFERED),
+    pytest.param("p384", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B,
+                 marks=_ECDSA_CURVE_NOT_OFFERED),
+])
+def test_tls12_with_openssl(tmp_path, kind, ciphers, suite):
+    server = _Server(tmp_path, kind, minimum=ssl.TLSVersion.TLSv1_2,
+                     maximum=ssl.TLSVersion.TLSv1_2, ciphers=ciphers)
+    outcome = _connect(tmp_path, server)
+    assert outcome["trust"] == 0
+    assert outcome["ctx"] != 0, outcome
+    assert outcome["suite"] == suite
+    assert server.version == "TLSv1.2"
+    assert server.request == REQUEST
+    assert outcome["sent"] == len(REQUEST)
+    assert outcome["reply"] == REPLY
+
+
+# OpenSSL sends two NewSessionTickets after a TLS 1.3 handshake, so the
+# reply reaches the client behind them.
+def test_tls13_still_wins_when_offered(tmp_path):
+    server = _Server(tmp_path, "rsa2048", minimum=ssl.TLSVersion.TLSv1_2,
+                     maximum=ssl.TLSVersion.TLSv1_3)
+    outcome = _connect(tmp_path, server)
+    assert outcome["ctx"] != 0, outcome
+    assert outcome["suite"] == 0x1301
+    assert server.version == "TLSv1.3"
+    assert server.request == REQUEST
+    assert outcome["sent"] == len(REQUEST)
+    assert outcome["reply"] == REPLY
+
+
+@pytest.mark.parametrize("minimum, maximum, ciphers", [
+    # CBC suites alone: nothing this client offers.
+    (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2, "ECDHE-RSA-AES128-SHA256"),
+    # Static RSA key transport alone.
+    (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2, "AES128-GCM-SHA256"),
+    # TLS 1.1 at most.
+    (ssl.TLSVersion.TLSv1_1, ssl.TLSVersion.TLSv1_1, "ALL:@SECLEVEL=0"),
+])
+def test_what_rfc_9325_rules_out_is_refused(tmp_path, minimum, maximum, ciphers):
+    server = _Server(tmp_path, "rsa2048", minimum=minimum, maximum=maximum,
+                     ciphers=ciphers)
+    outcome = _connect(tmp_path, server)
+    assert outcome["ctx"] == 0
+    assert outcome["error"] != 0
+    assert server.request == b""

@@ -463,14 +463,15 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             '." HT=" ch-addr @ 5 + C@ .',
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
-        self.assertIn("LEN=173 ", text)
+        self.assertIn("LEN=204 ", text)
         self.assertIn("CT=22 ", text)     # ContentType=handshake
         self.assertIn("V0=3 ", text)      # 0x0301
         self.assertIn("V1=1 ", text)
         self.assertIn("HT=1 ", text)      # ClientHello
 
     def test_build_ch_cipher_suite(self):
-        """The default ClientHello offers only standard TLS 1.3."""
+        """The default ClientHello offers TLS 1.3's suite, then TLS 1.2's
+        four ECDHE AES-GCM suites, ECDHE_RSA with AES-128 first."""
         lines = [
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "0 TLS-SNI-LEN !",
@@ -478,12 +479,16 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             '." SL=" TLS-CH-BUF 77 + C@ .',       # suites_len low byte
             '." CS0=" TLS-CH-BUF 78 + C@ .',      # 0x13
             '." CS1=" TLS-CH-BUF 79 + C@ .',      # 0x01
-            '." COMP=" TLS-CH-BUF 80 + C@ .',     # compression list len
+            '." CS12=" ' + ' '.join(
+                f'TLS-CH-BUF {80 + i} + C@ .' for i in range(8)),
+            '." COMP=" TLS-CH-BUF 88 + C@ .',     # compression list len
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
-        self.assertIn("SL=2 ", text)       # 2 bytes = 1 suite
+        self.assertIn("SL=10 ", text)      # 10 bytes = 5 suites
         self.assertIn("CS0=19 ", text)     # 0x13
         self.assertIn("CS1=1 ", text)      # 0x01 (standard)
+        # 0xC02F 0xC02B 0xC030 0xC02C
+        self.assertIn("CS12=192 47 192 43 192 48 192 44 ", text)
         self.assertIn("COMP=1 ", text)
 
     def test_build_ch_extensions(self):
@@ -492,14 +497,23 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "0 TLS-SNI-LEN !",
             "test-ctx @ TLS-BUILD-CLIENT-HELLO  2DROP",
-            '." EH=" TLS-CH-BUF 82 + C@ .',           # extensions_len high
-            '." EL=" TLS-CH-BUF 83 + C@ .',           # extensions_len low
-            '." SV=" TLS-CH-BUF 85 + C@ .',           # supported_versions type low
+            '." EH=" TLS-CH-BUF 90 + C@ .',           # extensions_len high
+            '." EL=" TLS-CH-BUF 91 + C@ .',           # extensions_len low
+            '." SV=" TLS-CH-BUF 93 + C@ .',           # supported_versions type low
+            '." VERS=" ' + ' '.join(
+                f'TLS-CH-BUF {95 + i} + C@ .' for i in range(6)),
+            '." TLS12=" ' + ' '.join(
+                f'TLS-CH-BUF {189 + i} + C@ .' for i in range(15)),
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
         self.assertIn("EH=0 ", text)
-        self.assertIn("EL=89 ", text)
+        self.assertIn("EL=112 ", text)
         self.assertIn("SV=43 ", text)    # 0x2B
+        # ext_len 5, list 4: TLS 1.3, then TLS 1.2.
+        self.assertIn("VERS=5 4 3 4 3 3 ", text)
+        # ec_point_formats [uncompressed], extended_master_secret, and an
+        # empty renegotiation_info.
+        self.assertIn("TLS12=0 11 0 2 1 0 0 23 0 0 255 1 0 1 0 ", text)
 
     def test_build_ch_transcript_length(self):
         """After building CH, transcript contains the exact handshake bytes."""
@@ -510,7 +524,7 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             '." TL=" TLS-HS-TR-LEN @ .',
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
-        self.assertIn("TL=168 ", text)
+        self.assertIn("TL=199 ", text)
 
     def test_parse_sh_extracts_pubkey(self):
         """TLS-PARSE-SERVER-HELLO extracts X25519 peer pubkey."""
@@ -737,9 +751,10 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
         self.assertIn("WRONG=-1 ", text)
 
     def test_ctx_size_updated(self):
-        """TLS context includes transport and socket incarnation authority."""
+        """TLS context includes transport and socket incarnation authority,
+        and TLS 1.2's two randoms and master secret."""
         text = self._run_kdos(['." SZ=" /TLS-CTX .'])
-        self.assertIn("SZ=1000 ", text)
+        self.assertIn("SZ=1112 ", text)
 
     def test_label_strings_correct(self):
         """TLS label constants contain correct ASCII bytes."""
@@ -819,22 +834,23 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE test-ctx 0 TLS-CTX@ test-ctx !",
             "0 TLS-SNI-LEN !",
             "test-ctx @ TLS-BUILD-CLIENT-HELLO 2DROP",
-            '." TYPE=" TLS-CH-BUF 134 + C@ .',
-            '." EXTLEN=" TLS-CH-BUF 136 + C@ .',
-            '." LISTLEN=" TLS-CH-BUF 138 + C@ .',
+            '." TYPE=" TLS-CH-BUF 144 + C@ .',
+            '." EXTLEN=" TLS-CH-BUF 146 + C@ .',
+            '." LISTLEN=" TLS-CH-BUF 148 + C@ .',
             '." ALGS=" ' + ' '.join(
-                f'TLS-CH-BUF {139 + i} + C@ .' for i in range(10)),
-            '." CTYPE=" TLS-CH-BUF 150 + C@ .',
-            '." CLEN=" TLS-CH-BUF 152 + C@ .',
-            '." CLIST=" TLS-CH-BUF 154 + C@ .',
+                f'TLS-CH-BUF {149 + i} + C@ .' for i in range(16)),
+            '." CTYPE=" TLS-CH-BUF 166 + C@ .',
+            '." CLEN=" TLS-CH-BUF 168 + C@ .',
+            '." CLIST=" TLS-CH-BUF 170 + C@ .',
             '." CALGS=" ' + ' '.join(
-                f'TLS-CH-BUF {155 + i} + C@ .' for i in range(10)),
+                f'TLS-CH-BUF {171 + i} + C@ .' for i in range(10)),
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
         self.assertIn("TYPE=13 ", text)
-        self.assertIn("EXTLEN=12 ", text)
-        self.assertIn("LISTLEN=10 ", text)
-        self.assertIn("ALGS=4 3 5 3 8 4 8 5 8 6 ", text)
+        self.assertIn("EXTLEN=18 ", text)
+        self.assertIn("LISTLEN=16 ", text)
+        # TLS 1.2's ServerKeyExchange may also be signed with PKCS #1 v1.5.
+        self.assertIn("ALGS=4 3 5 3 8 4 8 5 8 6 4 1 5 1 6 1 ", text)
         self.assertIn("CTYPE=50 ", text)
         self.assertIn("CLEN=12 ", text)
         self.assertIn("CLIST=10 ", text)
@@ -848,9 +864,9 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "TLS-ALPN-HTTP11 test-ctx @ TLS-CTX.ALPN-PROFILE !",
             "test-ctx @ TLS-BUILD-CLIENT-HELLO",
             '." CHLEN=" . DROP',
-            '." EXTLEN=" TLS-CH-BUF 83 + C@ .',
-            '." ATYPE=" TLS-CH-BUF 174 + C@ .',
-            '." ANAME=" TLS-CH-BUF 180 + 8 TYPE CR',
+            '." EXTLEN=" TLS-CH-BUF 91 + C@ .',
+            '." ATYPE=" TLS-CH-BUF 205 + C@ .',
+            '." ANAME=" TLS-CH-BUF 211 + 8 TYPE CR',
             "CREATE ee 21 ALLOT ee 21 0 FILL",
             "8 ee C! 17 ee 3 + C! 15 ee 5 + C!",
             "16 ee 7 + C! 11 ee 9 + C! 9 ee 11 + C! 8 ee 12 + C!",
@@ -864,8 +880,8 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             '." MISSING=" .',
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
-        self.assertIn("CHLEN=188 ", text)
-        self.assertIn("EXTLEN=104 ", text)
+        self.assertIn("CHLEN=219 ", text)
+        self.assertIn("EXTLEN=127 ", text)
         self.assertIn("ATYPE=16 ", text)
         self.assertIn("ANAME=http/1.1", text)
         self.assertIn("EE=0 ", text)
@@ -884,15 +900,15 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             '." CHLEN=" . DROP',
             '." RECORD=" TLS-CH-BUF 3 + NW16@ .',
             '." BODY=" TLS-CH-BUF 6 + _BE24@ .',
-            '." EXTS=" TLS-CH-BUF 82 + NW16@ .',
-            '." SNI=" TLS-CH-BUF 93 + 15 TYPE CR',
-            '." ALPN=" TLS-CH-BUF 204 + 8 TYPE CR',
+            '." EXTS=" TLS-CH-BUF 90 + NW16@ .',
+            '." SNI=" TLS-CH-BUF 101 + 15 TYPE CR',
+            '." ALPN=" TLS-CH-BUF 235 + 8 TYPE CR',
         ]
         text = self._run_kdos(lines, max_steps=2_000_000_000)
-        self.assertIn("CHLEN=212 ", text)
-        self.assertIn("RECORD=207 ", text)
-        self.assertIn("BODY=203 ", text)
-        self.assertIn("EXTS=128 ", text)
+        self.assertIn("CHLEN=243 ", text)
+        self.assertIn("RECORD=238 ", text)
+        self.assertIn("BODY=234 ", text)
+        self.assertIn("EXTS=151 ", text)
         self.assertIn("SNI=auth.openai.com", text)
         self.assertIn("ALPN=http/1.1", text)
 
@@ -921,9 +937,9 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE max-ch-addr max-ch-addr !",
             '." LEN=" max-ch-len @ .',
             '." RECORD=" TLS-CH-BUF 3 + NW16@ .',
-            '." FIRST=" TLS-CH-BUF 93 + C@ .',
-            '." LAST=" TLS-CH-BUF 345 + C@ .',
-            '." NEXT=" TLS-CH-BUF 450 + C@ .',
+            '." FIRST=" TLS-CH-BUF 101 + C@ .',
+            '." LAST=" TLS-CH-BUF 353 + C@ .',
+            '." NEXT=" TLS-CH-BUF 481 + C@ .',
             '." END=" TLS-CH-BUF TLS-CH-BUF-CAPACITY + 1- C@ .',
             "TLS-CH-BUF TLS-CH-BUF-CAPACITY 90 FILL",
             "13 TLS-HS-TR-LEN !",
@@ -940,8 +956,8 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
         self.assertIn("DNS=-1 ", text)
         self.assertIn("WORST=1290 ", text)
         self.assertIn("CAP=1537 ", text)
-        self.assertIn("LEN=450 ", text)
-        self.assertIn("RECORD=445 ", text)
+        self.assertIn("LEN=481 ", text)
+        self.assertIn("RECORD=476 ", text)
         self.assertIn("FIRST=97 ", text)
         self.assertIn("LAST=97 ", text)
         self.assertIn("NEXT=165 ", text)

@@ -76,16 +76,17 @@ slots; the authority fields added after retained transport state are:
 | +5880 | `AQ-GENS` | Eight generations paired with `AQ-SLOTS` |
 | +5944 | `CONTROL-STALL` | First due control replay that local admission blocked |
 
-`/TLS-CTX` is 1,000 bytes. It carries the attached TCB generation at +968,
-its own nonzero incarnation at +976, the reciprocal socket owner at +984, and
-the slot/close lifecycle at +992. `TLS-CLOSE-FREE` marks a released slot while
+`/TLS-CTX` is 1,112 bytes. It carries the attached TCB generation at +968,
+its own nonzero incarnation at +976, the reciprocal socket owner at +984,
+the slot/close lifecycle at +992, and a TLS 1.2 handshake's randoms and
+master secret from +1000. `TLS-CLOSE-FREE` marks a released slot while
 preserving its last generation, so one successful claim creates one live
 incarnation. `/SOCK` is 344 bytes: its common header carries either the plain
 TCB generation or TLS-context generation at +32, and its protocol-bounded tail
 holds one copied secure-listener policy, including at most one 255-byte ALPN
 ProtocolName. With the 230,688-byte TLS receive/server workspace, the logical
-table cost is 238,328 bytes per connection. Independently normalized XMEM
-allocations consume 238,336, 476,656, and 714,992 bytes for one, two, and three
+table cost is 238,440 bytes per connection. Independently normalized XMEM
+allocations consume 238,448, 476,880, and 715,328 bytes for one, two, and three
 connections.
 
 ## Incarnation and ownership rules

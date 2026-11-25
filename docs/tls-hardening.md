@@ -875,6 +875,59 @@ established and the peer is authenticated; earlier calls return `0 0`. Plain
 caller; they compose the same generic bytes and are not a registry for
 additional application protocols.
 
+### TLS 1.2 client
+
+A ServerHello without `supported_versions` negotiates TLS 1.2, which KDOS
+accepts in the client role only, for the public profile, and only on the terms
+of RFC 9325: one of the four offered suites, no compression, the extended
+master secret and an empty `renegotiation_info` both present, `ec_point_formats`
+naming uncompressed points if sent, no extension the client did not ask for
+beyond the SNI acknowledgement, and ALPN on the same rule as TLS 1.3. A server
+random that ends in RFC 8446's downgrade sentinel is refused, since the client
+offered TLS 1.3. The crypto profile follows the sealed suite: AES-128-GCM with
+SHA-256, or AES-256-GCM with SHA-384.
+
+The server's flight comes in clear after its ServerHello. Its Certificate
+message has the TLS 1.2 form and goes through the same path search and host
+check as TLS 1.3's, one signature per call. Its ServerKeyExchange must name
+X25519 and carry a signature by the leaf's key over both randoms and the
+parameters, with a scheme the leaf's key kind allows: ECDSA with SHA-256 or
+SHA-384, RSA-PSS, or PKCS #1 with SHA-256, SHA-384 or SHA-512; SHA-1 is
+refused. That signature authenticates the server. A CertificateRequest ends
+the handshake, since the client presents no certificate, and so does any
+message out of place. At ServerHelloDone the client's flight is due:
+`TLS12-CLIENT-FLIGHT` makes a fresh X25519 key pair, derives the extended
+master secret over the transcript through ClientKeyExchange, expands the key
+block with the TLS 1.2 PRF, and builds ClientKeyExchange, ChangeCipherSpec and
+the sealed Finished as three records in one buffer. `TLS12-SERVER-CCS` takes
+the server's ChangeCipherSpec, after which its records are sealed from
+sequence 0, and the server's Finished is checked in constant time before the
+connection is published. The two randoms and the master secret live in the
+context at +1000, +1032 and +1064, and the master secret is wiped with the
+handshake secrets.
+
+Records are AES-GCM with the 4-byte salt from the key block and the sequence
+number as the explicit 8-byte nonce, and with the sequence number, type,
+version and length as additional data. `TLS-CLIENT-RECORD` classifies each
+record of either version's handshake for both drivers, the blocking
+`TLS-CONNECT` loop and Akashic's polled transport. After the handshake a
+HelloRequest, like any other handshake message, ends the connection.
+
+Two of the offered suites cannot finish yet: the SHA-384 profile's HMAC is
+not built, so a server that picks AES_256_GCM_SHA384 fails the handshake at
+the key derivation. With X25519 as the only offered group, a server whose
+certificate is ECDSA refuses the handshake, since RFC 8422 requires that
+certificate's curve among the client's groups, and so does a server that can
+only do P-256 key exchange.
+
+`tests/test_kdos_tls12.py` checks the profiles, records against Python's
+AES-GCM, the PRF against an independent P_SHA256, ServerHello acceptance and
+its refusals, and ServerKeyExchange schemes, tampering and key kinds.
+`tests/test_kdos_tls12_slirp.py` runs KDOS on the simulator over slirp against
+this host's OpenSSL: TLS 1.2 with an RSA certificate, TLS 1.3 when offered,
+and the servers RFC 9325 rules out, with the ECDSA certificates marked as
+expected failures.
+
 ### TLS exporters and serialized ownership
 
 After the transcript includes the authenticated server Finished,
@@ -934,9 +987,10 @@ Internal handshake parsers and builders are covered by the owned blocking
 connection path and are not independent concurrent entry points.
 
 State that must survive an application receive call is not shared scratch.
-Each 1,000-byte `/TLS-CTX` stores the exact attached TCB generation at +968,
+Each 1,112-byte `/TLS-CTX` stores the exact attached TCB generation at +968,
 its own nonzero incarnation at +976, its reciprocal socket owner at +984, and
-the slot/close lifecycle at +992. `TLS-CLOSE-FREE` marks a released slot while
+the slot/close lifecycle at +992; a TLS 1.2 client handshake keeps the two
+hello randoms at +1000 and +1032 and the extended master secret at +1064. `TLS-CLOSE-FREE` marks a released slot while
 preserving its last generation; one successful claim increments that value and
 creates exactly one live incarnation. The context indexes a 230,688-byte
 `/TLS-RX-WORKSPACE`: a
@@ -953,9 +1007,9 @@ owner-held blocking-handshake paths use the transient global plaintext buffer
 only while lock 10 is held and scrub its complete contents before releasing
 ownership.  Raw `TLS-DECRYPT-RECORD` instead writes to its caller-selected
 output and does not scrub that output. With a 5,952-byte TCB and two 344-byte
-socket descriptors, the logical network-table cost is 238,328 bytes per
+socket descriptors, the logical network-table cost is 238,440 bytes per
 connection. The four XMEM table allocations are normalized independently, so
-one, two, and three connections reserve 238,336, 476,656, and 714,992 bytes;
+one, two, and three connections reserve 238,448, 476,880, and 715,328 bytes;
 capacity uses the exact aggregate.
 
 The context generation protects the socket-published path. A TLS descriptor
@@ -969,13 +1023,18 @@ a lifetime-scoped interface rather than an opaque generational handle; the
 public descriptor pointer is likewise a caller-held lifetime token.
 
 Ordinary `TLS-CONNECT`, `TLS-CONNECT-NAMED`, and the HTTP compatibility wrapper
-use the interoperable public profile: TLS 1.3 `TLS_AES_128_GCM_SHA256` and
-X25519. Its
-`signature_algorithms` extension is exactly
-`ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256`; the separate
-`signature_algorithms_cert` extension is exactly
-`ecdsa_secp256r1_sha256, rsa_pkcs1_sha256`. The standard extension block is 77
-bytes.
+use the interoperable public profile. It offers TLS 1.3 with
+`TLS_AES_128_GCM_SHA256`, then TLS 1.2 with the four suites RFC 9325
+recommends, ECDHE_RSA and ECDHE_ECDSA with AES_128_GCM_SHA256 before
+AES_256_GCM_SHA384, as `supported_versions` 0x0304 then 0x0303, with X25519 as
+its only group. Its `signature_algorithms` extension is
+`0x0403, 0x0503, 0x0804, 0x0805, 0x0806` and then the PKCS #1 schemes
+`0x0401, 0x0501, 0x0601` that a TLS 1.2 ServerKeyExchange may use, which TLS
+1.3's CertificateVerify still refuses; `signature_algorithms_cert` is
+`0x0403, 0x0503, 0x0401, 0x0501, 0x0601`. For TLS 1.2 it also sends
+`ec_point_formats` naming uncompressed points only, `extended_master_secret`,
+and an empty `renegotiation_info`. Without SNI and ALPN the standard extension
+block is 112 bytes.
 
 `TLS-CONNECT-HYBRID` and `TLS-CONNECT-HYBRID-NAMED` explicitly select MegaPad's
 private X25519 plus ML-KEM-512 profile. The temporary hybrid HTTP wrapper uses
@@ -1348,10 +1407,12 @@ credential. None enters a product trust bundle or production credential slot.
 - Add Ed25519 only with native vectors and bounded key sizes. If RSA-PSS is
   later accepted as an X.509 certificate-signature AlgorithmIdentifier, give
   its parameters the same exact, bounded treatment as CertificateVerify.
-- Advertise only signature algorithms whose complete certificate and
-  CertificateVerify paths are implemented. The ClientHello advertises
-  `0x0403,0x0503,0x0804,0x0805,0x0806` in `signature_algorithms` and
-  `0x0403,0x0503,0x0401,0x0501,0x0601` in `signature_algorithms_cert`.
+- Advertise only signature algorithms whose complete certificate,
+  CertificateVerify and ServerKeyExchange paths are implemented. The standard
+  ClientHello advertises `0x0403,0x0503,0x0804,0x0805,0x0806,0x0401,0x0501,0x0601`
+  in `signature_algorithms`, the PKCS #1 schemes for TLS 1.2's
+  ServerKeyExchange only, and `0x0403,0x0503,0x0401,0x0501,0x0601` in
+  `signature_algorithms_cert`.
 
 ### Concurrency
 

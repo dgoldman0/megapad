@@ -8216,6 +8216,12 @@ VARIABLE TLS-SNI-LEN
 11 CONSTANT TLSHT-CERTIFICATE
 15 CONSTANT TLSHT-CERT-VERIFY
 20 CONSTANT TLSHT-FINISHED
+\ TLS 1.2's own handshake messages (RFC 5246 7.4).
+0  CONSTANT TLSHT-HELLO-REQUEST
+12 CONSTANT TLSHT-SERVER-KEY-EXCHANGE
+13 CONSTANT TLSHT-CERT-REQUEST
+14 CONSTANT TLSHT-SERVER-HELLO-DONE
+16 CONSTANT TLSHT-CLIENT-KEY-EXCHANGE
 1025 CONSTANT TLS-SIG-RSA-PKCS1-SHA256
 
 \ ALPN protocol identifiers are opaque caller-provided bytes.  These two
@@ -8270,6 +8276,7 @@ VARIABLE _TPC-LIST-END
 VARIABLE _TPC-CERT-U
 VARIABLE _TPC-EXT-U
 VARIABLE _TPC-KEEP
+VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 
 : _TPC-RESULT ( ior -- ior )
     DUP TLS-CERT-LAST-ERROR ! ;
@@ -8283,9 +8290,11 @@ VARIABLE _TPC-KEEP
     TLS-CERT-NO-TRUST _XPV-STATE !
     0 TLS-CERT-LAST-ERROR ! ;
 
-: TLS-PARSE-CERTIFICATE ( msg mlen -- ior )
-    _TPC-MLEN !  _TPC-MSG !
-    _TPC-RESET
+\ TLS 1.2's Certificate (RFC 5246 7.4.2) is TLS 1.3's without the request
+\ context and without each entry's extensions; FORM-12? selects it.
+: (TLS-PARSE-CERTIFICATE-FORM) ( msg mlen form-12? -- ior )
+    >R _TPC-MLEN !  _TPC-MSG !
+    _TPC-RESET  R> _TPC-FORM-12 !
     _TPC-MLEN @ 8 < IF TLS-CERT-MALFORMED _TPC-RESULT EXIT THEN
     _TPC-MSG @ C@ TLSHT-CERTIFICATE <> IF
         TLS-CERT-MALFORMED _TPC-RESULT EXIT
@@ -8297,8 +8306,12 @@ VARIABLE _TPC-KEEP
 
     \ This client only accepts the main-handshake server context, which is
     \ required to be empty.  Post-handshake authentication is not supported.
-    _TPC-MSG @ 4 + C@ 0<> IF TLS-CERT-MALFORMED _TPC-RESULT EXIT THEN
-    _TPC-MSG @ 5 + _TPC-POS !
+    _TPC-FORM-12 @ IF
+        _TPC-MSG @ 4 + _TPC-POS !
+    ELSE
+        _TPC-MSG @ 4 + C@ 0<> IF TLS-CERT-MALFORMED _TPC-RESULT EXIT THEN
+        _TPC-MSG @ 5 + _TPC-POS !
+    THEN
     _TPC-POS @ 3 + _TPC-END @ > IF TLS-CERT-MALFORMED _TPC-RESULT EXIT THEN
     _TPC-POS @ _BE24@ DUP 0= IF
         DROP TLS-CERT-MALFORMED _TPC-RESULT EXIT
@@ -8316,7 +8329,8 @@ VARIABLE _TPC-KEEP
         _TPC-POS @ _BE24@ DUP _TPC-CERT-U !
         DUP 128 < SWAP 8192 > OR IF TLS-CERT-MALFORMED _TPC-RESULT EXIT THEN
         _TPC-POS @ 3 + _TPC-POS !
-        _TPC-LIST-END @ _TPC-POS @ - _TPC-CERT-U @ 2 + < IF
+        _TPC-LIST-END @ _TPC-POS @ -
+        _TPC-CERT-U @ _TPC-FORM-12 @ IF 0 ELSE 2 THEN + < IF
             TLS-CERT-MALFORMED _TPC-RESULT EXIT
         THEN
         1 _TPC-KEEP !
@@ -8335,12 +8349,14 @@ VARIABLE _TPC-KEEP
         THEN
         _TPC-CERT-U @ _TPC-POS +!
 
-        _TPC-POS @ _BE16@ _TPC-EXT-U !
-        2 _TPC-POS +!
-        _TPC-LIST-END @ _TPC-POS @ - _TPC-EXT-U @ < IF
-            TLS-CERT-MALFORMED _TPC-RESULT EXIT
+        _TPC-FORM-12 @ 0= IF
+            _TPC-POS @ _BE16@ _TPC-EXT-U !
+            2 _TPC-POS +!
+            _TPC-LIST-END @ _TPC-POS @ - _TPC-EXT-U @ < IF
+                TLS-CERT-MALFORMED _TPC-RESULT EXIT
+            THEN
+            _TPC-EXT-U @ _TPC-POS +!
         THEN
-        _TPC-EXT-U @ _TPC-POS +!
         _TPC-KEEP @ IF 1 TLS-PEER-CERT-COUNT +! THEN
     REPEAT
 
@@ -8352,6 +8368,9 @@ VARIABLE _TPC-KEEP
     TLS-SNI-HOST TLS-SNI-LEN @ EPOCH@ 1000 /
     X509-PATH-BEGIN DUP X509-PATH-PENDING = IF EXIT THEN
     _TPC-RESULT ;
+
+: TLS-PARSE-CERTIFICATE ( msg mlen -- ior )  0 (TLS-PARSE-CERTIFICATE-FORM) ;
+: TLS12-PARSE-CERTIFICATE ( msg mlen -- ior )  -1 (TLS-PARSE-CERTIFICATE-FORM) ;
 
 \ The path is complete: keep the leaf's key for CertificateVerify.
 : _TPC-KEEP-LEAF ( -- )
@@ -8442,9 +8461,12 @@ VARIABLE _TPC-KEEP
 \  +976    GENERATION     8     Nonzero TLS context incarnation
 \  +984    SOCKET-OWNER   8     Exact owning TLS socket descriptor or zero
 \  +992    CLOSE-PHASE    8     Slot lifecycle and close_notify/FIN phase
-\  Total: 1000 bytes
+\  +1000   CLIENT-RANDOM  32    ClientHello.random, kept for TLS 1.2
+\  +1032   SERVER-RANDOM  32    ServerHello.random of a TLS 1.2 handshake
+\  +1064   MASTER         48    TLS 1.2 master secret (extended, RFC 7627)
+\  Total: 1112 bytes
 
-1000 CONSTANT /TLS-CTX
+1112 CONSTANT /TLS-CTX
 16 VALUE TLS-MAX-CTX              \ set by NET-TABLES-INIT
 
 : TLS-CTX.STATE       ( ctx -- addr )       ;  \ +0
@@ -8491,6 +8513,9 @@ VARIABLE _TPC-KEEP
 : TLS-CTX.GENERATION ( ctx -- addr ) 976 + ;
 : TLS-CTX.SOCKET-OWNER ( ctx -- addr ) 984 + ;
 : TLS-CTX.CLOSE-PHASE ( ctx -- addr ) 992 + ;
+: TLS-CTX.CLIENT-RANDOM ( ctx -- addr ) 1000 + ;
+: TLS-CTX.SERVER-RANDOM ( ctx -- addr ) 1032 + ;
+: TLS-CTX.MASTER     ( ctx -- addr ) 1064 + ;
 
 -1 CONSTANT TLS-CLOSE-FREE
 0 CONSTANT TLS-CLOSE-NONE
@@ -8594,6 +8619,17 @@ DEFER _TLS-OWNER-HELD?
 11 CONSTANT TLSH-SERVER-CLIENT-HELLO
 12 CONSTANT TLSH-SERVER-HELLO
 13 CONSTANT TLSH-SERVER-FLIGHT-READY
+\ A TLS 1.2 client handshake, after its ServerHello: the server's
+\ certificate, its key exchange, ServerHelloDone, when the client's flight
+\ (ClientKeyExchange, ChangeCipherSpec, Finished) is due, then sent, then
+\ the server's ChangeCipherSpec.  The server's Finished leads to
+\ TLSH-APPLICATION-READY as in TLS 1.3.
+20 CONSTANT TLSH-12-SERVER-HELLO
+21 CONSTANT TLSH-12-CERT
+22 CONSTANT TLSH-12-KEY-EXCHANGE
+23 CONSTANT TLSH-12-FLIGHT-DUE
+24 CONSTANT TLSH-12-FLIGHT-SENT
+25 CONSTANT TLSH-12-SERVER-CCS
 
 0 CONSTANT TLS-E-OK
 -4201 CONSTANT TLS-E-PEER-ALERT
@@ -10403,10 +10439,57 @@ VARIABLE _TER-ILEN    \ inner length = plen + 1 (data + content_type)
 \ The installed action validates the context-owned suite/hash pairing and
 \ selects the corresponding AES width before each record operation.
 DEFER TLS-SET-AES-MODE
+\ Whether the context's sealed suite is a TLS 1.2 one, whose records carry
+\ an explicit nonce and their own content type (installed with the
+\ profiles, below).
+DEFER TLS-RECORD-12?  ( ctx -- flag )
+
+\ --- TLS 1.2 AEAD records (RFC 5246 6.2.3.3, RFC 5288, RFC 9325 7.2.1) ---
+\   record = [type | 03 03 | length] ++ explicit nonce ++ ciphertext ++ tag
+\ The explicit nonce is the record's 64-bit sequence number, big-endian, as
+\ RFC 9325 recommends; the GCM nonce is the 4-byte salt from the key block
+\ (the first four bytes of the IV field) followed by it.  The additional
+\ data is the sequence number, the type, the version and the plaintext's
+\ length.  The content type is the record's own: TLS 1.2 has no inner one.
+CREATE TLS12-AAD 13 ALLOT
+
+: _TLS12-BE64!  ( u addr -- )
+    8 0 DO  OVER 56 I 8 * - RSHIFT 255 AND  OVER I + C!  LOOP 2DROP ;
+
+\ The additional data for a record of TYPE and plaintext length U, at SEQ.
+: _TLS12-AAD!  ( seq type u -- )
+    >R >R TLS12-AAD _TLS12-BE64!
+    R> TLS12-AAD 8 + C!  3 TLS12-AAD 9 + C!  3 TLS12-AAD 10 + C!
+    R@ 8 RSHIFT 255 AND TLS12-AAD 11 + C!  R> 255 AND TLS12-AAD 12 + C! ;
+
+\ The GCM nonce from the IV field's salt and the explicit nonce at EXPLICIT.
+: _TLS12-NONCE!  ( iv explicit -- )
+    SWAP TLS-NONCE-BUF 4 CMOVE  TLS-NONCE-BUF 4 + 8 CMOVE ;
+
+\ Uses (TLS-ENCRYPT-RECORD)'s arguments: the plaintext is protected
+\ straight into the record, after its header and explicit nonce.
+: (TLS12-ENCRYPT-RECORD)  ( -- reclen )
+    _TER-PLEN @ DUP 0< SWAP /TLS-INNER-BUF >= OR IF 0 EXIT THEN
+    _TER-CTX @ TLS-SET-AES-MODE IF 0 EXIT THEN
+    _TER-CTYPE @ _TER-REC @ C!
+    3 _TER-REC @ 1+ C!  3 _TER-REC @ 2 + C!
+    _TER-PLEN @ 8 + 16 +
+    DUP 8 RSHIFT _TER-REC @ 3 + C!  255 AND _TER-REC @ 4 + C!
+    _TER-CTX @ TLS-CTX.WR-SEQ @ _TER-REC @ 5 + _TLS12-BE64!
+    _TER-CTX @ TLS-CTX.WR-IV _TER-REC @ 5 + _TLS12-NONCE!
+    _TER-CTX @ TLS-CTX.WR-SEQ @ _TER-CTYPE @ _TER-PLEN @ _TLS12-AAD!
+    _TER-CTX @ TLS-CTX.WR-KEY  TLS-NONCE-BUF  TLS12-AAD 13
+    _TER-PT @  _TER-REC @ 13 +  _TER-PLEN @
+    AES-ENCRYPT-AEAD DROP
+    AES-TAG-BUF  _TER-REC @ 13 + _TER-PLEN @ +  16 CMOVE
+    TLS12-AAD 13 0 FILL  TLS-NONCE-BUF 12 0 FILL
+    _TER-CTX @ TLS-CTX.WR-SEQ DUP @ 1+ SWAP !
+    _TER-PLEN @ 13 + 16 + ;
 
 : (TLS-ENCRYPT-RECORD) ( ctx ctype pt plen rec -- reclen )
     _TER-REC !  _TER-PLEN !  _TER-PT !
     _TER-CTYPE !  _TER-CTX !
+    _TER-CTX @ TLS-RECORD-12? IF (TLS12-ENCRYPT-RECORD) EXIT THEN
     \ The inner buffer must also hold the trailing content-type byte.
     _TER-PLEN @ DUP 0< SWAP /TLS-INNER-BUF >= OR IF
         0 EXIT
@@ -10463,9 +10546,33 @@ VARIABLE _TDR-RLEN
 VARIABLE _TDR-PLAIN
 VARIABLE _TDR-CLEN
 
+\ A TLS 1.2 record, with (TLS-DECRYPT-RECORD-CHECKED)'s arguments and
+\ results.  Anything shorter than an explicit nonce and a tag fails as an
+\ authentication failure would; a record of another version, or longer than
+\ 2^14 bytes of plaintext, is malformed.
+: (TLS12-DECRYPT-RECORD-CHECKED)  ( -- ctype plen auth-failed ior )
+    _TDR-RLEN @ 5 8 + 16 + < IF -1 0 -1 TLS-E-OK EXIT THEN
+    _TDR-REC @ 1+ C@ 3 <> _TDR-REC @ 2 + C@ 3 <> OR IF
+        -1 0 0 TLS-E-RECORD EXIT
+    THEN
+    _TDR-RLEN @ 5 - 8 - 16 - DUP _TDR-CLEN !
+    16384 > IF -1 0 0 TLS-E-RECORD EXIT THEN
+    _TDR-CTX @ TLS-SET-AES-MODE DUP IF >R -1 0 0 R> EXIT THEN DROP
+    _TDR-CTX @ TLS-CTX.RD-IV _TDR-REC @ 5 + _TLS12-NONCE!
+    _TDR-CTX @ TLS-CTX.RD-SEQ @ _TDR-REC @ C@ _TDR-CLEN @ _TLS12-AAD!
+    _TDR-CTX @ TLS-CTX.RD-KEY  TLS-NONCE-BUF  TLS12-AAD 13
+    _TDR-REC @ 13 +  _TDR-PLAIN @  _TDR-CLEN @
+    _TDR-REC @ 13 + _TDR-CLEN @ +
+    AES-DECRYPT-AEAD
+    TLS12-AAD 13 0 FILL  TLS-NONCE-BUF 12 0 FILL
+    0<> IF -1 0 -1 TLS-E-OK EXIT THEN
+    _TDR-CTX @ TLS-CTX.RD-SEQ DUP @ 1+ SWAP !
+    _TDR-REC @ C@ _TDR-CLEN @ 0 TLS-E-OK ;
+
 : (TLS-DECRYPT-RECORD-CHECKED)
     ( ctx rec rlen plain -- ctype plen auth-failed ior )
     _TDR-PLAIN !  _TDR-RLEN !  _TDR-REC !  _TDR-CTX !
+    _TDR-CTX @ TLS-RECORD-12? IF (TLS12-DECRYPT-RECORD-CHECKED) EXIT THEN
     \ Anything shorter than an AEAD tag cannot be deprotected.  Classify it
     \ like every other authentication failure so ingress reports
     \ bad_record_mac and leaves the read sequence untouched.  A tag-only
@@ -10563,6 +10670,14 @@ VARIABLE _TDR-CLEN
 4865  CONSTANT TLS-SUITE-AES128-SHA256   \ 0x1301 standard
 65281 CONSTANT TLS-SUITE-X25519-SHA3     \ 0xFF01 private
 
+\ TLS 1.2 suites a client may negotiate: RFC 9325's recommended set, ECDHE
+\ with AES-GCM and nothing else.  Each is offered after TLS 1.3's suite and
+\ is sealed only for a client context (TLS-CRYPTO-PROFILE).
+49199 CONSTANT TLS-SUITE-ECDHE-RSA-AES128     \ 0xC02F ..._RSA_WITH_AES_128_GCM_SHA256
+49195 CONSTANT TLS-SUITE-ECDHE-ECDSA-AES128   \ 0xC02B ..._ECDSA_WITH_AES_128_GCM_SHA256
+49200 CONSTANT TLS-SUITE-ECDHE-RSA-AES256     \ 0xC030 ..._RSA_WITH_AES_256_GCM_SHA384
+49196 CONSTANT TLS-SUITE-ECDHE-ECDSA-AES256   \ 0xC02C ..._ECDSA_WITH_AES_256_GCM_SHA384
+
 \ --- Named Groups for key_share ---
 29    CONSTANT TLS-GROUP-X25519       \ 0x001D
 65024 CONSTANT TLS-GROUP-HYBRID-PQ   \ 0xFE00 private X25519+ML-KEM-512
@@ -10586,10 +10701,29 @@ CREATE TLS-HS-KYBER-CT  768 ALLOT      \ peer Kyber ciphertext (from SH)
 0 CONSTANT TLS-HASH-NONE
 1 CONSTANT TLS-HASH-SHA256
 2 CONSTANT TLS-HASH-SHA3-256
+3 CONSTANT TLS-HASH-SHA384
 
 0 CONSTANT TLS-CRYPTO-NONE
 1 CONSTANT TLS-CRYPTO-AES128-SHA256
 2 CONSTANT TLS-CRYPTO-AES256-SHA3
+\ TLS 1.2: AES-128-GCM with the SHA-256 PRF, AES-256-GCM with SHA-384's.
+3 CONSTANT TLS-CRYPTO-12-AES128-SHA256
+4 CONSTANT TLS-CRYPTO-12-AES256-SHA384
+
+\ The TLS 1.2 profile a client's sealed suite and hash name, or none.
+: _TLS-CRYPTO-12-PROFILE ( ctx -- profile )
+    DUP TLS-CTX.ROLE @ TLS-ROLE-CLIENT <> IF DROP TLS-CRYPTO-NONE EXIT THEN
+    DUP TLS-CTX.SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES128 =
+    SWAP TLS-SUITE-ECDHE-ECDSA-AES128 = OR
+    OVER TLS-CTX.HASH-ID @ TLS-HASH-SHA256 = AND IF
+        DROP TLS-CRYPTO-12-AES128-SHA256 EXIT
+    THEN
+    DUP TLS-CTX.SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES256 =
+    SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR
+    SWAP TLS-CTX.HASH-ID @ TLS-HASH-SHA384 = AND IF
+        TLS-CRYPTO-12-AES256-SHA384 EXIT
+    THEN
+    TLS-CRYPTO-NONE ;
 
 : TLS-CRYPTO-PROFILE ( ctx -- profile )
     DUP 0= IF DROP TLS-CRYPTO-NONE EXIT THEN
@@ -10603,7 +10737,11 @@ CREATE TLS-HS-KYBER-CT  768 ALLOT      \ peer Kyber ciphertext (from SH)
     OVER TLS-CTX.HASH-ID @ TLS-HASH-SHA3-256 = AND IF
         DROP TLS-CRYPTO-AES256-SHA3 EXIT
     THEN
-    DROP TLS-CRYPTO-NONE ;
+    _TLS-CRYPTO-12-PROFILE ;
+
+\ Whether PROFILE is one of TLS 1.2's.
+: TLS-CRYPTO-12?  ( profile -- flag )
+    DUP TLS-CRYPTO-12-AES128-SHA256 = SWAP TLS-CRYPTO-12-AES256-SHA384 = OR ;
 
 VARIABLE _TCD-CTX
 VARIABLE _TCD-A
@@ -10634,9 +10772,13 @@ VARIABLE _TCD-CU
 
 : _TLS-HASH-DISPATCH  ( -- status )
     _TCD-CTX @ TLS-CRYPTO-PROFILE
-    DUP TLS-CRYPTO-AES128-SHA256 = IF
+    DUP TLS-CRYPTO-AES128-SHA256 =
+    OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP _TCD-A @ _TCD-AU @ _TCD-C @ SHA256
         EXIT
+    THEN
+    DUP TLS-CRYPTO-12-AES256-SHA384 = IF
+        DROP _TCD-A @ _TCD-AU @ _TCD-C @ SHA384 EXIT
     THEN
     TLS-CRYPTO-AES256-SHA3 = IF
         _TCD-A @ _TCD-AU @ _TCD-C @ SHA3 EXIT
@@ -10645,10 +10787,13 @@ VARIABLE _TCD-CU
 
 : _TLS-HMAC-DISPATCH  ( -- status )
     _TCD-CTX @ TLS-CRYPTO-PROFILE
-    DUP TLS-CRYPTO-AES128-SHA256 = IF
+    DUP TLS-CRYPTO-AES128-SHA256 =
+    OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP _TCD-A @ _TCD-AU @ _TCD-B @ _TCD-BU @ _TCD-C @
         HMAC-SHA256 EXIT
     THEN
+    \ WIP piece 6: HMAC-SHA384 waits on the shared SHA-2 HMAC decision.
+    DUP TLS-CRYPTO-12-AES256-SHA384 = IF DROP TLS-E-STATE EXIT THEN
     TLS-CRYPTO-AES256-SHA3 = IF
         _TCD-A @ _TCD-AU @ _TCD-B @ _TCD-BU @ _TCD-C @ HMAC EXIT
     THEN
@@ -10699,24 +10844,102 @@ VARIABLE _TCD-CU
 : TLS-KEY-LEN ( ctx -- n )
     TLS-OWNER-TRY IF DROP 0 EXIT THEN
     TLS-CRYPTO-PROFILE
-    DUP TLS-CRYPTO-AES128-SHA256 = IF
+    DUP TLS-CRYPTO-AES128-SHA256 =
+    OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP TLS-OWNER-RELEASE 16 EXIT
     THEN
-    TLS-CRYPTO-AES256-SHA3 = IF 32 ELSE 0 THEN
+    DUP TLS-CRYPTO-AES256-SHA3 =
+    SWAP TLS-CRYPTO-12-AES256-SHA384 = OR IF 32 ELSE 0 THEN
     >R TLS-OWNER-RELEASE R> ;
 
 : (TLS-SET-AES-MODE) ( ctx -- ior )
     TLS-OWNER-TRY IF DROP TLS-E-BUSY EXIT THEN
     TLS-CRYPTO-PROFILE
-    DUP TLS-CRYPTO-AES128-SHA256 = IF
+    DUP TLS-CRYPTO-AES128-SHA256 =
+    OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP 1 AES-KEY-MODE! TLS-E-OK _TLS-OWNER-RETURN EXIT
     THEN
-    TLS-CRYPTO-AES256-SHA3 = IF
+    DUP TLS-CRYPTO-AES256-SHA3 =
+    SWAP TLS-CRYPTO-12-AES256-SHA384 = OR IF
         0 AES-KEY-MODE! TLS-E-OK _TLS-OWNER-RETURN EXIT
     THEN
     TLS-E-STATE _TLS-OWNER-RETURN ;
 
 ' (TLS-SET-AES-MODE) IS TLS-SET-AES-MODE
+
+: (TLS-RECORD-12?)  ( ctx -- flag )  TLS-CRYPTO-PROFILE TLS-CRYPTO-12? ;
+' (TLS-RECORD-12?) IS TLS-RECORD-12?
+
+\ --- TLS 1.2 PRF (RFC 5246 section 5) ---
+\ TLS12-PRF ( ctx secret slen label llen seed seedlen out olen -- status )
+\   PRF(secret, label, seed) = P_hash(secret, label || seed), with the HMAC
+\   of the context's TLS 1.2 profile, SHA-256 or SHA-384:
+\     A(1) = HMAC(secret, label || seed),  A(i+1) = HMAC(secret, A(i)),
+\     output = HMAC(secret, A(1) || label || seed) || HMAC(secret, A(2) ...
+\   cut to OLEN bytes.  Label and seed together take at most
+\   TLS12-PRF-INPUT-MAX bytes, which every TLS 1.2 use fits: the extended
+\   master secret's label and session hash, key expansion's label and the
+\   two randoms, and Finished's label and transcript hash.  Answers 0, or
+\   TLS-E-STATE for a context that holds no TLS 1.2 profile, or a bound.
+128 CONSTANT TLS12-PRF-INPUT-MAX
+CREATE _T12P-AB 48 TLS12-PRF-INPUT-MAX + ALLOT   \ A(i) || label || seed
+CREATE _T12P-OUT 48 ALLOT
+VARIABLE _T12P-CTX
+VARIABLE _T12P-S
+VARIABLE _T12P-SU
+VARIABLE _T12P-H         \ the PRF hash's length
+VARIABLE _T12P-LSU       \ label || seed length
+VARIABLE _T12P-O
+VARIABLE _T12P-OU
+
+: _T12P-WIPE  ( -- )
+    _T12P-AB 48 TLS12-PRF-INPUT-MAX + 0 FILL  _T12P-OUT 48 0 FILL
+    0 _T12P-CTX ! 0 _T12P-S ! 0 _T12P-SU ! 0 _T12P-O ! 0 _T12P-OU ! ;
+
+: _T12P-HMAC  ( msg mlen -- status )
+    >R >R _T12P-CTX @ _T12P-S @ _T12P-SU @ R> R> _T12P-OUT TLS-HMAC ;
+
+: (TLS12-PRF)  ( -- status )
+    _T12P-CTX @ TLS-CRYPTO-PROFILE
+    DUP TLS-CRYPTO-12-AES128-SHA256 = IF DROP 32
+    ELSE TLS-CRYPTO-12-AES256-SHA384 = IF 48 ELSE TLS-E-STATE EXIT THEN
+    THEN _T12P-H !
+    \ A(1)
+    _T12P-AB _T12P-H @ + _T12P-LSU @ _T12P-HMAC ?DUP IF EXIT THEN
+    _T12P-OUT _T12P-AB _T12P-H @ CMOVE
+    BEGIN _T12P-OU @ 0> WHILE
+        _T12P-AB _T12P-H @ _T12P-LSU @ + _T12P-HMAC ?DUP IF EXIT THEN
+        _T12P-OUT _T12P-O @ _T12P-OU @ _T12P-H @ MIN CMOVE
+        _T12P-OU @ _T12P-H @ MIN DUP _T12P-O +!  NEGATE _T12P-OU +!
+        _T12P-OU @ 0> IF
+            _T12P-AB _T12P-H @ _T12P-HMAC ?DUP IF EXIT THEN
+            _T12P-OUT _T12P-AB _T12P-H @ CMOVE
+        THEN
+    REPEAT 0 ;
+
+: TLS12-PRF  ( ctx secret slen label llen seed seedlen out olen -- status )
+    _T12P-OU ! _T12P-O !
+    2>R 2>R _T12P-SU ! _T12P-S ! _T12P-CTX ! 2R> 2R>
+    ( label llen seed seedlen )
+    2 PICK OVER + DUP _T12P-LSU !
+    TLS12-PRF-INPUT-MAX > _T12P-OU @ 0< OR
+    _T12P-SU @ 0< OR 3 PICK 0< OR OVER 0< OR IF
+        2DROP 2DROP _T12P-WIPE TLS-E-STATE EXIT
+    THEN
+    \ label || seed after the slot of the largest A(i); the slot used is
+    \ the profile's hash length, so the input moves next to it.
+    2SWAP DUP >R _T12P-AB 48 + SWAP CMOVE
+    _T12P-AB 48 + R> + SWAP CMOVE
+    \ Move label || seed down to follow a 32-byte A(i) when SHA-256 is used.
+    _T12P-CTX @ TLS-CRYPTO-PROFILE TLS-CRYPTO-12-AES128-SHA256 = IF
+        _T12P-AB 48 + _T12P-AB 32 + _T12P-LSU @ CMOVE
+    THEN
+    (TLS12-PRF) _T12P-WIPE ;
+
+\ The TLS 1.2 PRF hash's length for CTX: 32, 48, or 0 for no TLS 1.2 profile.
+: TLS12-HASH-LEN  ( ctx -- n )
+    TLS-CRYPTO-PROFILE DUP TLS-CRYPTO-12-AES128-SHA256 = IF DROP 32 EXIT THEN
+    TLS-CRYPTO-12-AES256-SHA384 = IF 48 ELSE 0 THEN ;
 
 \ --- Scratch Buffers for Handshake ---
 \ RFC 8446 HkdfLabel: uint16 length + uint8 label + uint8 context.
@@ -10727,6 +10950,12 @@ CREATE TLS-HKDF-LABEL TLS-HKDF-LABEL-CAPACITY ALLOT
 TLS-HS-TR-MAX XBUF TLS-HS-TRANSCRIPT
 VARIABLE TLS-HS-TR-LEN
 VARIABLE TLS-HS-TR-ERROR
+
+\ The handshake transcript's hash with the PRF's hash, in _T12-HASH.
+CREATE _T12-HASH 48 ALLOT
+: _T12-TRANSCRIPT-HASH  ( ctx -- status )
+    TLS-HS-TR-ERROR @ IF DROP TLS-E-STATE EXIT THEN
+    TLS-HS-TRANSCRIPT TLS-HS-TR-LEN @ _T12-HASH TLS-HASH ;
 TLS-HS-TR-MAX 4 + CONSTANT TLS-HS-RBUF-MAX
 TLS-HS-RBUF-MAX XBUF TLS-HS-RBUF
 VARIABLE TLS-HS-RBUF-LEN
@@ -12738,8 +12967,10 @@ CREATE _TLS-SUPPLIED-HASH 32 ALLOT
         DUP TLS-CTX.C-HS-TRAFFIC 32 0 FILL
         DUP TLS-CTX.S-HS-TRAFFIC 32 0 FILL
         DUP TLS-CTX.C-AP-TRAFFIC 32 0 FILL
+        DUP TLS-CTX.MASTER 48 0 FILL
         TLS-CTX.S-AP-TRAFFIC 32 0 FILL
     THEN
+    _T12-HASH 48 0 FILL
     TLS-TEMP-SECRET 32 0 FILL TLS-TEMP-SECRET2 32 0 FILL
     _TLS-SUPPLIED-HASH 32 0 FILL
     TLS-FINISHED-KEY 32 0 FILL TLS-VERIFY-DATA 32 0 FILL
@@ -12922,6 +13153,8 @@ VARIABLE _TCV-KEY
 CREATE _TCV-CONTENT 130 ALLOT        \ 64 + 33 + 1 + 32 = 130 bytes
 CREATE _TCV-HASH    64 ALLOT
 CREATE _TCV-RSA-KEY /RSA-KEY ALLOT    \ the leaf's RSA key, for RSA-PSS
+VARIABLE _TCV-SIG-A                   \ the signature's bytes
+VARIABLE _TCV-PKCS1                   \ RSA signs with PKCS #1 v1.5, not PSS
 
 \ The scheme's digest length and the key type it needs; 0 0 when the
 \ scheme is not one ClientHello offered.
@@ -12939,6 +13172,26 @@ CREATE _TCV-RSA-KEY /RSA-KEY ALLOT    \ the leaf's RSA key, for RSA-PSS
     THEN
     _TCV-SIG-U @ 8 <
     _TCV-SIG-U @ _TCV-KEY @ X509-KEY-P256 = IF 72 ELSE 104 THEN > OR 0= ;
+
+\ Whether the signature at _TCV-SIG-A, _TCV-SIG-U bytes long, signs the
+\ _TCV-HU-byte digest in _TCV-HASH under the leaf's key of type _TCV-KEY:
+\ ECDSA on P-256 (the digest's leftmost 32 bytes) or P-384, or RSA with
+\ PKCS #1 v1.5 when _TCV-PKCS1 holds, else RSA-PSS.  0 when it does.
+: _TCV-VERIFY ( -- flag )
+    _TCV-KEY @ X509-KEY-P256 = IF
+        _TCV-HASH _TLS-SERVER-PUBKEY
+        _TCV-SIG-A @ _TCV-SIG-U @ ECDSA-P256-VERIFY EXIT
+    THEN
+    _TCV-KEY @ X509-KEY-P384 = IF
+        _TCV-HASH _TCV-HU @ _TLS-SERVER-PUBKEY
+        _TCV-SIG-A @ _TCV-SIG-U @ ECDSA-P384-VERIFY EXIT
+    THEN
+    _TLS-SERVER-PUBKEY _TCV-RSA-KEY RSAK.N + !
+    _TLS-SERVER-PUBKEY-LEN @ _TCV-RSA-KEY RSAK.N-U + !
+    _TLS-SERVER-PUBKEY-E _TCV-RSA-KEY RSAK.E + !
+    _TLS-SERVER-PUBKEY-E-U @ _TCV-RSA-KEY RSAK.E-U + !
+    _TCV-HASH _TCV-HU @ _TCV-SIG-A @ _TCV-SIG-U @ _TCV-RSA-KEY
+    _TCV-PKCS1 @ IF RSA-PKCS1-VERIFY ELSE RSA-PSS-VERIFY THEN 0<> ;
 
 : TLS-VERIFY-CERT-SIG ( ctx msg mlen -- flag )
     _TCV-MLEN !  _TCV-MSG !  _TCV-CTX !
@@ -12967,20 +13220,60 @@ CREATE _TCV-RSA-KEY /RSA-KEY ALLOT    \ the leaf's RSA key, for RSA-PSS
     _TCV-HASH _TCV-CONTENT 98 + 32 CMOVE   \ 64+33+1 = 98
     \ Hash the content with the scheme's hash
     _TCV-CONTENT 130 0 0 _TCV-HASH _TCV-HU @ _RSA-HASH2 IF -1 EXIT THEN
-    _TCV-KEY @ X509-KEY-P256 = IF
-        _TCV-HASH _TLS-SERVER-PUBKEY
-        _TCV-MSG @ 8 + _TCV-SIG-U @ ECDSA-P256-VERIFY EXIT
-    THEN
-    _TCV-KEY @ X509-KEY-P384 = IF
-        _TCV-HASH 48 _TLS-SERVER-PUBKEY
-        _TCV-MSG @ 8 + _TCV-SIG-U @ ECDSA-P384-VERIFY EXIT
-    THEN
-    _TLS-SERVER-PUBKEY _TCV-RSA-KEY RSAK.N + !
-    _TLS-SERVER-PUBKEY-LEN @ _TCV-RSA-KEY RSAK.N-U + !
-    _TLS-SERVER-PUBKEY-E _TCV-RSA-KEY RSAK.E + !
-    _TLS-SERVER-PUBKEY-E-U @ _TCV-RSA-KEY RSAK.E-U + !
-    _TCV-HASH _TCV-HU @ _TCV-MSG @ 8 + _TCV-SIG-U @ _TCV-RSA-KEY
-    RSA-PSS-VERIFY 0<> ;
+    _TCV-MSG @ 8 + _TCV-SIG-A !  0 _TCV-PKCS1 !
+    _TCV-VERIFY ;
+
+\ --- TLS 1.2 ServerKeyExchange (RFC 5246 7.4.3, RFC 8422 5.4) ---
+\ TLS12-VERIFY-KEY-EXCHANGE ( ctx msg mlen -- flag )
+\   ECDHE parameters: named_curve (3) with x25519, the only group ClientHello
+\   offers, and its 32-byte point; then a signature over client_random,
+\   server_random and those parameters, by a scheme ClientHello offered:
+\   ECDSA with SHA-256 or SHA-384 under the leaf's EC key, whichever its
+\   curve, or RSA-PSS or PKCS #1 v1.5 with SHA-256, -384 or -512 under its
+\   RSA key.  Nothing signs with SHA-1.  On success the server's point is
+\   kept as the peer's public key.  Answers 0, or -1.
+VARIABLE _T12K-KIND      \ 1 an EC key, 2 an RSA key
+
+\ The scheme's digest length, key kind and whether RSA signs with PKCS #1
+\ v1.5; 0 0 0 for a scheme ClientHello did not offer.
+: _T12K-SCHEME  ( scheme -- hash-u kind pkcs1? )
+    DUP 1027 = IF DROP 32 1 0 EXIT THEN      \ ecdsa_secp256r1_sha256
+    DUP 1283 = IF DROP 48 1 0 EXIT THEN      \ ecdsa_secp384r1_sha384
+    DUP 2052 = IF DROP 32 2 0 EXIT THEN      \ rsa_pss_rsae_sha256
+    DUP 2053 = IF DROP 48 2 0 EXIT THEN      \ rsa_pss_rsae_sha384
+    DUP 2054 = IF DROP 64 2 0 EXIT THEN      \ rsa_pss_rsae_sha512
+    DUP 1025 = IF DROP 32 2 -1 EXIT THEN     \ rsa_pkcs1_sha256
+    DUP 1281 = IF DROP 48 2 -1 EXIT THEN     \ rsa_pkcs1_sha384
+    1537 = IF 64 2 -1 ELSE 0 0 0 THEN ;      \ rsa_pkcs1_sha512
+
+\ The kind of the leaf's key: 1 EC, 2 RSA, 0 neither.
+: _T12K-LEAF-KIND  ( -- kind )
+    _TLS-SERVER-PUBKEY-ALGO @
+    DUP X509-KEY-P256 = OVER X509-KEY-P384 = OR IF DROP 1 EXIT THEN
+    X509-KEY-RSA = IF 2 ELSE 0 THEN ;
+
+: TLS12-VERIFY-KEY-EXCHANGE  ( ctx msg mlen -- flag )
+    _TCV-MLEN ! _TCV-MSG ! _TCV-CTX !
+    _TCV-MLEN @ 52 < IF -1 EXIT THEN
+    _TCV-MSG @ C@ TLSHT-SERVER-KEY-EXCHANGE <> IF -1 EXIT THEN
+    _TCV-MSG @ 1+ _BE24@ _TCV-MLEN @ 4 - <> IF -1 EXIT THEN
+    _TCV-MSG @ 4 + C@ 3 <> IF -1 EXIT THEN                \ named_curve
+    _TCV-MSG @ 5 + _BE16@ TLS-GROUP-X25519 <> IF -1 EXIT THEN
+    _TCV-MSG @ 7 + C@ 32 <> IF -1 EXIT THEN
+    _TCV-MSG @ 40 + _BE16@ _T12K-SCHEME _TCV-PKCS1 ! _T12K-KIND ! _TCV-HU !
+    _TCV-HU @ 0= IF -1 EXIT THEN
+    _TCV-MSG @ 42 + _BE16@ _TCV-SIG-U !
+    _TCV-SIG-U @ 44 + _TCV-MLEN @ <> IF -1 EXIT THEN
+    _TCV-MSG @ 44 + _TCV-SIG-A !
+    _T12K-LEAF-KIND _T12K-KIND @ <> IF -1 EXIT THEN
+    _TLS-SERVER-PUBKEY-ALGO @ _TCV-KEY !
+    _TCV-SIG-LENGTH? 0= IF -1 EXIT THEN
+    \ client_random || server_random lie together in the context.
+    _TCV-CTX @ TLS-CTX.CLIENT-RANDOM 64  _TCV-MSG @ 4 + 36
+    _TCV-HASH _TCV-HU @ _RSA-HASH2 IF -1 EXIT THEN
+    _TCV-VERIFY DUP IF EXIT THEN DROP
+    _TCV-MSG @ 8 + _TCV-CTX @ TLS-CTX.PEER-PUBKEY 32 CMOVE
+    0 ;
 
 \ --- Transcript Management ---
 : TLS-TR-RESET ( -- )
@@ -13913,6 +14206,8 @@ VARIABLE _TBCH-FIXED
 : _TBCH-C! ( byte -- )
     TLS-CH-BUF _TBCH-POS @ + C!  1 _TBCH-POS +! ;
 
+: _TBCH-W! ( u16 -- )  DUP 8 RSHIFT _TBCH-C!  255 AND _TBCH-C! ;
+
 : TLS-BUILD-CLIENT-HELLO ( ctx -- addr len )
     DUP 0= IF DROP 0 0 EXIT THEN
     _TBCH-CTX !
@@ -13943,7 +14238,11 @@ VARIABLE _TBCH-FIXED
     _TBCH-CTX @ TLS-CTX.ALPN-NAME-LEN @
     DUP 0< SWAP TLS-ALPN-NAME-MAX > OR IF 0 0 EXIT THEN
     \ Compute and bound the complete record before changing any TLS state.
-    _TBCH-HYBRID @ IF 927 77 ELSE 89 75 THEN
+    \ Fixed extension bytes, then the fixed body.  The standard hello also
+    \ offers TLS 1.2: four more suites, a second version, PKCS #1 schemes
+    \ for a ServerKeyExchange, and ec_point_formats, extended_master_secret
+    \ and renegotiation_info.
+    _TBCH-HYBRID @ IF 927 77 ELSE 112 83 THEN
     _TBCH-FIXED !
     TLS-SNI-LEN @ 0> IF TLS-SNI-LEN @ 9 + + THEN
     _TBCH-CTX @ TLS-CTX.ALPN-NAME-LEN @ ?DUP IF 7 + + THEN
@@ -13982,13 +14281,20 @@ VARIABLE _TBCH-FIXED
     \ --- [9] ClientHello Body ---
     3 _TBCH-C!   3 _TBCH-C!                       \ [9-10] version 0x0303
     32 0 DO RANDOM8 _TBCH-C! LOOP                 \ [11-42] random
+    TLS-CH-BUF 11 + _TBCH-CTX @ TLS-CTX.CLIENT-RANDOM 32 CMOVE
     32 _TBCH-C!                                    \ [43] sid_len=32
     32 0 DO RANDOM8 _TBCH-C! LOOP                 \ [44-75] sid
     0 _TBCH-C!
-    _TBCH-HYBRID @ IF 4 ELSE 2 THEN _TBCH-C!      \ cipher suites length
+    _TBCH-HYBRID @ IF 4 ELSE 10 THEN _TBCH-C!     \ cipher suites length
     19 _TBCH-C!  1 _TBCH-C!                       \ [78-79] 0x1301 (standard)
     _TBCH-HYBRID @ IF
         255 _TBCH-C!  1 _TBCH-C!                  \ 0xFF01 private suite
+    ELSE
+        \ TLS 1.2's suites, ECDHE_RSA with AES-128 first (RFC 9325 4.2.1).
+        TLS-SUITE-ECDHE-RSA-AES128 _TBCH-W!
+        TLS-SUITE-ECDHE-ECDSA-AES128 _TBCH-W!
+        TLS-SUITE-ECDHE-RSA-AES256 _TBCH-W!
+        TLS-SUITE-ECDHE-ECDSA-AES256 _TBCH-W!
     THEN
     1 _TBCH-C!                                     \ comp_len=1
     0 _TBCH-C!                                     \ null compression
@@ -14009,11 +14315,19 @@ VARIABLE _TBCH-FIXED
         TLS-SNI-LEN @ CMOVE
         TLS-SNI-LEN @ _TBCH-POS +!
     THEN
-    \ 2. supported_versions (0x002B): 7 bytes
+    \ 2. supported_versions (0x002B): TLS 1.3, and for the standard hello
+    \ TLS 1.2 after it (7 or 9 bytes)
     0 _TBCH-C!  43 _TBCH-C!                       \ type = 0x002B
-    0 _TBCH-C!  3  _TBCH-C!                       \ ext_len = 3
-    2 _TBCH-C!                                     \ versions_len = 2
-    3 _TBCH-C!  4  _TBCH-C!                       \ 0x0304 (TLS 1.3)
+    _TBCH-HYBRID @ IF
+        0 _TBCH-C!  3  _TBCH-C!                   \ ext_len = 3
+        2 _TBCH-C!                                 \ versions_len = 2
+        3 _TBCH-C!  4  _TBCH-C!                   \ 0x0304 (TLS 1.3)
+    ELSE
+        0 _TBCH-C!  5  _TBCH-C!                   \ ext_len = 5
+        4 _TBCH-C!                                 \ versions_len = 4
+        3 _TBCH-C!  4  _TBCH-C!                   \ 0x0304 (TLS 1.3)
+        3 _TBCH-C!  3  _TBCH-C!                   \ 0x0303 (TLS 1.2)
+    THEN
     \ 3. key_share (0x0033)
     0 _TBCH-C!  51 _TBCH-C!
     _TBCH-HYBRID @ IF
@@ -14037,15 +14351,28 @@ VARIABLE _TBCH-FIXED
     _TBCH-CTX @ TLS-CTX.MY-PUBKEY                  \ copy public key
     TLS-CH-BUF _TBCH-POS @ + 32 CMOVE
     32 _TBCH-POS +!
-    \ 4. signature_algorithms (0x000D): CertificateVerify schemes
+    \ 4. signature_algorithms (0x000D): CertificateVerify schemes, and for
+    \ the standard hello the PKCS #1 schemes a TLS 1.2 ServerKeyExchange may
+    \ use.  TLS 1.3's CertificateVerify still refuses those, and nothing
+    \ offers SHA-1.
     0 _TBCH-C!  13 _TBCH-C!                       \ type = 0x000D
-    0 _TBCH-C!  12 _TBCH-C!                       \ ext_len = 12
-    0 _TBCH-C!  10 _TBCH-C!                       \ list_len = 10 (5 algos)
+    _TBCH-HYBRID @ IF
+        0 _TBCH-C!  12 _TBCH-C!                   \ ext_len = 12
+        0 _TBCH-C!  10 _TBCH-C!                   \ list_len = 10 (5 algos)
+    ELSE
+        0 _TBCH-C!  18 _TBCH-C!                   \ ext_len = 18
+        0 _TBCH-C!  16 _TBCH-C!                   \ list_len = 16 (8 algos)
+    THEN
     4 _TBCH-C!  3  _TBCH-C!                       \ ECDSA-P256-SHA256 (0x0403)
     5 _TBCH-C!  3  _TBCH-C!                       \ ECDSA-P384-SHA384 (0x0503)
     8 _TBCH-C!  4  _TBCH-C!                       \ RSA-PSS-RSAE-SHA256 (0x0804)
     8 _TBCH-C!  5  _TBCH-C!                       \ RSA-PSS-RSAE-SHA384 (0x0805)
     8 _TBCH-C!  6  _TBCH-C!                       \ RSA-PSS-RSAE-SHA512 (0x0806)
+    _TBCH-HYBRID @ 0= IF
+        4 _TBCH-C!  1  _TBCH-C!                   \ RSA-PKCS1-SHA256 (0x0401)
+        5 _TBCH-C!  1  _TBCH-C!                   \ RSA-PKCS1-SHA384 (0x0501)
+        6 _TBCH-C!  1  _TBCH-C!                   \ RSA-PKCS1-SHA512 (0x0601)
+    THEN
     \ 5. signature_algorithms_cert (0x0032): certificate signatures
     0 _TBCH-C!  50 _TBCH-C!                       \ type = 0x0032
     0 _TBCH-C!  12 _TBCH-C!                       \ ext_len = 12
@@ -14064,6 +14391,18 @@ VARIABLE _TBCH-FIXED
         255 AND _TBCH-C!
     THEN
     0 _TBCH-C!  29 _TBCH-C!                       \ x25519 (0x001D)
+    _TBCH-HYBRID @ 0= IF
+        \ For TLS 1.2 (RFC 9325 3.5, 4.2.1): uncompressed points only,
+        \ the extended master secret, and an empty renegotiation_info.
+        0 _TBCH-C!  11 _TBCH-C!                   \ ec_point_formats (0x000B)
+        0 _TBCH-C!  2  _TBCH-C!                   \ ext_len = 2
+        1 _TBCH-C!  0  _TBCH-C!                   \ [uncompressed]
+        0 _TBCH-C!  23 _TBCH-C!                   \ extended_master_secret (0x0017)
+        0 _TBCH-C!  0  _TBCH-C!                   \ ext_len = 0
+        255 _TBCH-C!  1 _TBCH-C!                  \ renegotiation_info (0xFF01)
+        0 _TBCH-C!  1  _TBCH-C!                   \ ext_len = 1
+        0 _TBCH-C!                                 \ renegotiated_connection = empty
+    THEN
     \ 7. ALPN (0x0010), offering the caller's one exact required protocol.
     _TBCH-CTX @ TLS-CH-BUF _TBCH-POS @ +
     TLS-CH-BUF-CAPACITY _TBCH-POS @ - TLS-ALPN-BUILD-OFFER
@@ -14100,6 +14439,110 @@ VARIABLE _TPSH-KLEN
 VARIABLE _TPSH-SEEN-VERSION
 VARIABLE _TPSH-SEEN-KEYSHARE
 
+\ The outcome of the server's ALPN answer, in TLS 1.3's EncryptedExtensions
+\ or TLS 1.2's ServerHello: SEEN? says whether the server sent the
+\ extension, already checked against the one name offered, and LEN is the
+\ selected name's length.  An offer needs its selection and a selection
+\ needs its offer.  Answers 0 or -1.
+: _TLS-ALPN-SETTLE  ( ctx seen? len -- flag )
+    >R
+    OVER TLS-CTX.ALPN-NAME-LEN @ 0> OVER 0= AND IF R> DROP 2DROP -1 EXIT THEN
+    OVER TLS-CTX.ALPN-NAME-LEN @ 0= OVER AND IF R> DROP 2DROP -1 EXIT THEN
+    IF
+        R@ OVER TLS-CTX.ALPN-SELECTED-LEN !
+        DUP TLS-CTX.ALPN-PROFILE @ TLS-ALPN-HTTP11 = IF
+            TLS-ALPN-HTTP11 OVER TLS-CTX.ALPN-NEGOTIATED !
+        THEN
+    THEN DROP R> DROP 0 ;
+
+\ --- TLS 1.2 ServerHello (RFC 5246 7.4.1.3, RFC 9325) ---
+\ A ServerHello without supported_versions negotiates TLS 1.2, which this
+\ client accepts only with one of the four suites it offered, no
+\ compression, the extended master secret and an empty
+\ renegotiation_info, and only extensions it asked for.  A server random
+\ that ends in RFC 8446's downgrade sentinel is refused, since this client
+\ offered TLS 1.3.
+: TLS-SUITE-12?  ( suite -- flag )
+    DUP TLS-SUITE-ECDHE-RSA-AES128 = OVER TLS-SUITE-ECDHE-ECDSA-AES128 = OR
+    OVER TLS-SUITE-ECDHE-RSA-AES256 = OR SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR ;
+
+CREATE TLS12-DOWNGRADE  68 C, 79 C, 87 C, 78 C, 71 C, 82 C, 68 C,  \ "DOWNGRD"
+
+: _TLS12-DOWNGRADE?  ( random -- flag )
+    24 + DUP TLS12-DOWNGRADE 7 _XC-BYTES= SWAP 7 + C@ 2 < AND ;
+
+1  CONSTANT _T12SH-SNI
+2  CONSTANT _T12SH-EPF
+4  CONSTANT _T12SH-EMS
+8  CONSTANT _T12SH-RI
+16 CONSTANT _T12SH-ALPN
+VARIABLE _T12SH-SEEN
+VARIABLE _T12SH-ALPN-LEN
+VARIABLE _T12SH-P
+
+\ Marks BIT seen and answers whether it was not seen before.
+: _T12SH-ONCE  ( bit -- ok? )
+    DUP _T12SH-SEEN @ AND IF DROP 0 EXIT THEN _T12SH-SEEN @ OR _T12SH-SEEN ! -1 ;
+
+\ An ECPointFormatList holding the uncompressed format (0).
+: _T12SH-EPF-OK?  ( a u -- flag )
+    DUP 2 < IF 2DROP 0 EXIT THEN
+    OVER C@ OVER 1- <> IF 2DROP 0 EXIT THEN
+    1- SWAP 1+ SWAP
+    0 ?DO DUP I + C@ 0= IF DROP -1 UNLOOP EXIT THEN LOOP DROP 0 ;
+
+\ One extension of a TLS 1.2 ServerHello, by type, body and length.
+: _T12SH-EXT  ( type a u -- ok? )
+    ROT
+    DUP 0 = IF DROP NIP 0= _T12SH-SNI _T12SH-ONCE AND EXIT THEN
+    DUP 23 = IF DROP NIP 0= _T12SH-EMS _T12SH-ONCE AND EXIT THEN
+    DUP 65281 = IF
+        DROP 1 = SWAP C@ 0= AND _T12SH-RI _T12SH-ONCE AND EXIT
+    THEN
+    DUP 11 = IF DROP _T12SH-EPF-OK? _T12SH-EPF _T12SH-ONCE AND EXIT THEN
+    DUP 16 = IF
+        DROP _T12SH-ALPN _T12SH-ONCE 0= IF 2DROP 0 EXIT THEN
+        _TPSH-CTX @ 2 PICK 2 PICK TLS-ALPN-CHECK-SELECTION IF 2DROP 0 EXIT THEN
+        DROP 2 + C@ _T12SH-ALPN-LEN ! -1 EXIT
+    THEN
+    DROP 2DROP 0 ;
+
+\ Every extension of the ServerHello's block, under TLS 1.2's rules.
+: _T12SH-EXTS  ( -- flag )
+    0 _T12SH-SEEN ! 0 _T12SH-ALPN-LEN !
+    _TPSH-EEND @ _TPSH-EXTLEN @ - _T12SH-P !
+    BEGIN _T12SH-P @ _TPSH-EEND @ < WHILE
+        _T12SH-P @ 4 + _TPSH-EEND @ > IF -1 EXIT THEN
+        _T12SH-P @ 2 + _BE16@ _TPSH-ELEN !
+        _T12SH-P @ 4 + _TPSH-ELEN @ + _TPSH-EEND @ > IF -1 EXIT THEN
+        _T12SH-P @ _BE16@ _T12SH-P @ 4 + _TPSH-ELEN @ _T12SH-EXT 0= IF
+            -1 EXIT
+        THEN
+        _T12SH-P @ 4 + _TPSH-ELEN @ + _T12SH-P !
+    REPEAT
+    _T12SH-SEEN @ _T12SH-EMS AND 0= IF -1 EXIT THEN
+    _T12SH-SEEN @ _T12SH-RI AND 0= IF -1 EXIT THEN
+    _TPSH-CTX @ _T12SH-SEEN @ _T12SH-ALPN AND 0<> _T12SH-ALPN-LEN @
+    _TLS-ALPN-SETTLE ;
+
+\ Accepts the parsed ServerHello as TLS 1.2's and seals its suite.
+: _TLS12-SH-ACCEPT  ( -- flag )
+    _TPSH-SEEN-KEYSHARE @ IF -1 EXIT THEN
+    _TPSH-SUITE @ TLS-SUITE-12? 0= IF -1 EXIT THEN
+    _TPSH-CTX @ TLS-CTX.HELLO-PROFILE @ TLS-HELLO-STANDARD <> IF -1 EXIT THEN
+    _TPSH-MSG @ 6 + _TLS12-DOWNGRADE? IF -1 EXIT THEN
+    _T12SH-EXTS IF -1 EXIT THEN
+    _TPSH-MSG @ 6 + _TPSH-CTX @ TLS-CTX.SERVER-RANDOM 32 CMOVE
+    \ HASH-ID first and SUITE last, as for TLS 1.3.
+    _TPSH-SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES256 =
+    SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR IF
+        TLS-HASH-SHA384
+    ELSE
+        TLS-HASH-SHA256
+    THEN _TPSH-CTX @ TLS-CTX.HASH-ID !
+    _TPSH-SUITE @ _TPSH-CTX @ TLS-CTX.SUITE !
+    0 ;
+
 CREATE TLS-HRR-RANDOM
     207 C, 33 C, 173 C, 116 C, 229 C, 154 C, 97 C, 17 C,
     190 C, 29 C, 140 C, 2 C, 30 C, 101 C, 184 C, 145 C,
@@ -14126,7 +14569,8 @@ CREATE TLS-HRR-RANDOM
     _TPSH-MSG @ _TPSH-POS @ + 5 + _TPSH-END @ > IF -1 EXIT THEN
     _TPSH-MSG @ _TPSH-POS @ + _BE16@ _TPSH-SUITE !
     _TPSH-SUITE @ TLS-SUITE-AES128-SHA256 <>
-    _TPSH-SUITE @ TLS-SUITE-X25519-SHA3 <> AND IF -1 EXIT THEN
+    _TPSH-SUITE @ TLS-SUITE-X25519-SHA3 <> AND
+    _TPSH-SUITE @ TLS-SUITE-12? 0= AND IF -1 EXIT THEN
     _TPSH-CTX @ TLS-CTX.HELLO-PROFILE @ TLS-HELLO-STANDARD =
     _TPSH-SUITE @ TLS-SUITE-X25519-SHA3 = AND IF -1 EXIT THEN
     _TPSH-POS @ 2 + _TPSH-POS !
@@ -14177,7 +14621,10 @@ CREATE TLS-HRR-RANDOM
         THEN
         _TPSH-POS @ _TPSH-ELEN @ + _TPSH-POS !
     REPEAT
-    _TPSH-SEEN-VERSION @ 0= _TPSH-SEEN-KEYSHARE @ 0= OR IF -1 EXIT THEN
+    \ No supported_versions: TLS 1.2.
+    _TPSH-SEEN-VERSION @ 0= IF _TLS12-SH-ACCEPT EXIT THEN
+    _TPSH-SEEN-KEYSHARE @ 0= IF -1 EXIT THEN
+    _TPSH-SUITE @ TLS-SUITE-12? IF -1 EXIT THEN
     \ Publish HASH-ID first and SUITE last.  SUITE is the sealed marker read
     \ by TLS-CRYPTO-PROFILE, so no caller can observe a half-selected pair.
     _TPSH-SUITE @ TLS-SUITE-AES128-SHA256 = IF
@@ -14225,17 +14672,7 @@ VARIABLE _TPEE-ALPN-LEN
         THEN
         _TPEE-LEN @ _TPEE-POS +!
     REPEAT
-    _TPEE-CTX @ TLS-CTX.ALPN-NAME-LEN @ 0>
-    _TPEE-SEEN-ALPN @ 0= AND IF -1 EXIT THEN
-    _TPEE-CTX @ TLS-CTX.ALPN-NAME-LEN @ 0=
-    _TPEE-SEEN-ALPN @ AND IF -1 EXIT THEN
-    _TPEE-SEEN-ALPN @ IF
-        _TPEE-ALPN-LEN @ _TPEE-CTX @ TLS-CTX.ALPN-SELECTED-LEN !
-        _TPEE-CTX @ TLS-CTX.ALPN-PROFILE @ TLS-ALPN-HTTP11 = IF
-            TLS-ALPN-HTTP11 _TPEE-CTX @ TLS-CTX.ALPN-NEGOTIATED !
-        THEN
-    THEN
-    0 ;
+    _TPEE-CTX @ _TPEE-SEEN-ALPN @ _TPEE-ALPN-LEN @ _TLS-ALPN-SETTLE ;
 
 : TLS-PARSE-ENCRYPTED-EXT ( ctx msg mlen -- flag )
     TLS-OWNER-TRY IF 2DROP DROP -1 EXIT THEN
@@ -14588,6 +15025,196 @@ VARIABLE _TPHM-JOB-U
     _TPHM-CTX @ TLS-CTX.HS-STATE @ =
     _TPHM-CTX @ TLS-CTX.STATE @ TLSS-HANDSHAKE = AND ;
 
+\ A Certificate message in state EXPECT, of TLS 1.2's form when FORM-12?
+\ holds; its path authenticated, the state becomes NEXT.  The search checks
+\ one signature per call; the caller calls again with the same message
+\ while it answers X509-PATH-PENDING.
+VARIABLE _TPHM-FORM-12
+VARIABLE _TPHM-NEXT
+
+: _TPHM-CERTIFICATE ( expect next form-12? -- flag )
+    _TPHM-FORM-12 ! _TPHM-NEXT !
+    _TPHM-EXPECT? 0= IF -1 EXIT THEN
+    \ Authenticate the complete path before retaining the leaf key.
+    _TPHM-RESUMING? IF
+        TLS-CERTIFICATE-STEP
+    ELSE
+        0 _TPHM-CTX @ TLS-CTX.PEER-AUTH !
+        _TPHM-MSG @ _TPHM-MLEN @ _TPHM-FORM-12 @ (TLS-PARSE-CERTIFICATE-FORM)
+        DUP X509-PATH-PENDING = IF DROP TLS-CERTIFICATE-STEP THEN
+    THEN
+    DUP X509-PATH-PENDING = IF
+        _TPHM-CTX @ _TPHM-JOB-CTX !  _TPHM-MSG @ _TPHM-JOB-MSG !
+        _TPHM-MLEN @ _TPHM-JOB-U ! EXIT
+    THEN
+    0 _TPHM-JOB-CTX !
+    DUP 0<> IF EXIT THEN DROP         \ path failed: abort
+    _TPHM-MSG @ _TPHM-MLEN @ TLS-TR-APPEND
+    TLS-HS-TR-ERROR @ IF -1 EXIT THEN
+    _TPHM-NEXT @ _TPHM-CTX @ TLS-CTX.HS-STATE !
+    0 ;
+
+\ --- TLS 1.2 key schedule and the client's flight ---
+\ (RFC 5246 6.3, 7.4.7, 7.4.9 and 8.1; RFC 7627; RFC 8422 5.7)
+\ Once ServerHelloDone arrived, TLS12-CLIENT-FLIGHT ( ctx rec -- reclen )
+\ builds the client's whole flight into REC: ClientKeyExchange with a fresh
+\ X25519 point, ChangeCipherSpec, and Finished sealed under the new keys.
+\ The premaster secret is the X25519 shared secret; the master secret is
+\ the extended one, PRF(premaster, "extended master secret",
+\ Hash(ClientHello .. ClientKeyExchange)); the key block gives each
+\ direction its AES key and its 4-byte GCM salt.  The read keys serve only
+\ once the server's ChangeCipherSpec arrived (TLS12-SERVER-CCS).  Answers
+\ the flight's length, or 0.
+CREATE _T12F-KB 80 ALLOT      \ key block: two keys of up to 32 bytes, two salts
+CREATE _T12F-SEED 64 ALLOT    \ server_random || client_random
+CREATE _T12F-PMS 32 ALLOT
+CREATE _T12F-CKE 37 ALLOT     \ ClientKeyExchange
+CREATE _T12F-FIN 16 ALLOT     \ client Finished
+CREATE _T12F-HDR 5 ALLOT
+CREATE _T12-EXPECT 12 ALLOT   \ the server Finished's verify_data
+VARIABLE _T12F-CTX
+VARIABLE _T12F-REC
+VARIABLE _T12F-POS
+VARIABLE _T12F-KEY-U
+VARIABLE _T12V-CTX
+VARIABLE _T12V-OUT
+
+: _T12F-WIPE  ( -- )
+    _T12F-KB 80 0 FILL  _T12F-SEED 64 0 FILL  _T12F-PMS 32 0 FILL
+    _T12F-FIN 16 0 FILL  X25519-PRIV 32 0 FILL  X25519-SHARED 32 0 FILL ;
+
+\ verify_data for LABEL over the transcript so far: 12 bytes at OUT.
+: _T12-VERIFY-DATA  ( ctx label-a label-u out -- status )
+    _T12V-OUT ! ROT DUP _T12V-CTX ! _T12-TRANSCRIPT-HASH ?DUP IF NIP NIP EXIT THEN
+    >R >R _T12V-CTX @ DUP TLS-CTX.MASTER 48 R> R>
+    _T12-HASH _T12V-CTX @ TLS12-HASH-LEN _T12V-OUT @ 12 TLS12-PRF ;
+
+\ The extended master secret, from the premaster secret and the session
+\ hash: the transcript through ClientKeyExchange.
+: _T12F-MASTER  ( -- status )
+    _T12F-CTX @ _T12-TRANSCRIPT-HASH ?DUP IF EXIT THEN
+    _T12F-CTX @ _T12F-PMS 32 S" extended master secret"
+    _T12-HASH _T12F-CTX @ TLS12-HASH-LEN
+    _T12F-CTX @ TLS-CTX.MASTER 48 TLS12-PRF ;
+
+\ The key block: client_write_key, server_write_key, then the client's and
+\ the server's 4-byte salts, into the write and read fields.
+: _T12F-KEYS  ( -- status )
+    _T12F-CTX @ TLS-KEY-LEN DUP _T12F-KEY-U ! 0= IF TLS-E-STATE EXIT THEN
+    _T12F-CTX @ TLS-CTX.SERVER-RANDOM _T12F-SEED 32 CMOVE
+    _T12F-CTX @ TLS-CTX.CLIENT-RANDOM _T12F-SEED 32 + 32 CMOVE
+    _T12F-CTX @ DUP TLS-CTX.MASTER 48 S" key expansion" _T12F-SEED 64
+    _T12F-KB _T12F-KEY-U @ 2 * 8 + TLS12-PRF ?DUP IF EXIT THEN
+    _T12F-KB _T12F-CTX @ TLS-CTX.WR-KEY _T12F-KEY-U @ CMOVE
+    _T12F-KB _T12F-KEY-U @ + _T12F-CTX @ TLS-CTX.RD-KEY _T12F-KEY-U @ CMOVE
+    _T12F-KB _T12F-KEY-U @ 2 * + _T12F-CTX @ TLS-CTX.WR-IV 4 CMOVE
+    _T12F-KB _T12F-KEY-U @ 2 * 4 + + _T12F-CTX @ TLS-CTX.RD-IV 4 CMOVE
+    0 _T12F-CTX @ TLS-CTX.WR-SEQ !  0 _T12F-CTX @ TLS-CTX.RD-SEQ !
+    0 ;
+
+: _T12F-PUT  ( a u -- )  _T12F-REC @ _T12F-POS @ + SWAP DUP _T12F-POS +! CMOVE ;
+
+: _T12F-HEADER  ( type u -- )
+    SWAP _T12F-HDR C!  3 _T12F-HDR 1+ C!  3 _T12F-HDR 2 + C!
+    DUP 8 RSHIFT _T12F-HDR 3 + C!  255 AND _T12F-HDR 4 + C!
+    _T12F-HDR 5 _T12F-PUT ;
+
+: (TLS12-CLIENT-FLIGHT)  ( ctx rec -- reclen )
+    _T12F-REC ! _T12F-CTX !  0 _T12F-POS !
+    _T12F-CTX @ TLS-CTX.ROLE @ TLS-ROLE-CLIENT <> IF 0 EXIT THEN
+    _T12F-CTX @ TLS-CTX.PEER-AUTH @ 1 <> IF 0 EXIT THEN
+    _T12F-CTX @ TLS-CTX.HS-STATE @ TLSH-12-FLIGHT-DUE <> IF 0 EXIT THEN
+    _T12F-CTX @ TLS-RECORD-12? 0= IF 0 EXIT THEN
+    \ ServerHelloDone ends the server's flight: nothing may follow it.
+    TLS-HS-RBUF-LEN @ IF 0 EXIT THEN
+    \ A fresh X25519 key pair and the premaster secret.
+    X25519-KEYGEN
+    _T12F-CTX @ TLS-CTX.PEER-PUBKEY X25519-DH
+    X25519-SHARED _BN256-ZERO? IF _T12F-WIPE 0 EXIT THEN
+    X25519-SHARED _T12F-PMS 32 CMOVE
+    \ ClientKeyExchange carries the client's point.
+    TLSHT-CLIENT-KEY-EXCHANGE _T12F-CKE C!
+    0 _T12F-CKE 1+ C!  0 _T12F-CKE 2 + C!  33 _T12F-CKE 3 + C!
+    32 _T12F-CKE 4 + C!  X25519-PUB _T12F-CKE 5 + 32 CMOVE
+    _T12F-CKE 37 TLS-TR-APPEND TLS-HS-TR-ERROR @ IF _T12F-WIPE 0 EXIT THEN
+    _T12F-MASTER IF _T12F-WIPE 0 EXIT THEN
+    _T12F-KEYS IF _T12F-WIPE 0 EXIT THEN
+    \ Finished over the transcript through ClientKeyExchange; the server's
+    \ Finished covers this one too.
+    TLSHT-FINISHED _T12F-FIN C!
+    0 _T12F-FIN 1+ C!  0 _T12F-FIN 2 + C!  12 _T12F-FIN 3 + C!
+    _T12F-CTX @ S" client finished" _T12F-FIN 4 + _T12-VERIFY-DATA IF
+        _T12F-WIPE 0 EXIT
+    THEN
+    _T12F-FIN 16 TLS-TR-APPEND TLS-HS-TR-ERROR @ IF _T12F-WIPE 0 EXIT THEN
+    \ The flight: ClientKeyExchange in clear, ChangeCipherSpec, Finished.
+    TLS-CT-HANDSHAKE 37 _T12F-HEADER  _T12F-CKE 37 _T12F-PUT
+    TLS-CT-CCS 1 _T12F-HEADER  1 _T12F-HDR C!  _T12F-HDR 1 _T12F-PUT
+    _T12F-CTX @ TLS-CT-HANDSHAKE _T12F-FIN 16 _T12F-REC @ _T12F-POS @ +
+    (TLS-ENCRYPT-RECORD) DUP 0= IF _T12F-WIPE EXIT THEN _T12F-POS +!
+    TLSH-12-FLIGHT-SENT _T12F-CTX @ TLS-CTX.HS-STATE !
+    _T12F-WIPE _T12F-POS @ ;
+
+: TLS12-CLIENT-FLIGHT  ( ctx rec -- reclen )
+    TLS-OWNER-TRY IF 2DROP 0 EXIT THEN
+    (TLS12-CLIENT-FLIGHT) >R TLS-OWNER-RELEASE R> ;
+
+\ The server's ChangeCipherSpec, the exact record, after the client's
+\ flight: from here the server's records are sealed under the read keys,
+\ from sequence 0.  Answers 0, or -1.
+: TLS12-SERVER-CCS  ( ctx rec rlen -- flag )
+    6 <> IF 2DROP -1 EXIT THEN
+    DUP C@ TLS-CT-CCS <> OVER 1+ C@ 3 <> OR OVER 2 + C@ 3 <> OR
+    OVER 3 + _BE16@ 1 <> OR SWAP 5 + C@ 1 <> OR IF DROP -1 EXIT THEN
+    DUP TLS-CTX.HS-STATE @ TLSH-12-FLIGHT-SENT <> IF DROP -1 EXIT THEN
+    0 OVER TLS-CTX.RD-SEQ !
+    TLSH-12-SERVER-CCS SWAP TLS-CTX.HS-STATE !  0 ;
+
+\ Whether the server's verify_data is PRF(master, "server finished",
+\ Hash(transcript)) cut to 12 bytes, compared in constant time.  0 when it is.
+: TLS12-VERIFY-SERVER-FINISHED  ( ctx verify-data -- flag )
+    >R S" server finished" _T12-EXPECT _T12-VERIFY-DATA IF R> DROP -1 EXIT THEN
+    _T12-EXPECT R> 12 VERIFY  _T12-EXPECT 12 0 FILL ;
+
+\ One message of a TLS 1.2 handshake, after its ServerHello.  A
+\ CertificateRequest ends it, since this client presents no certificate,
+\ and so does any other message out of place.
+: _TLS12-HS-MSG  ( -- flag )
+    _TPHM-TYPE @ TLSHT-CERTIFICATE = IF
+        TLSH-12-SERVER-HELLO TLSH-12-CERT -1 _TPHM-CERTIFICATE EXIT
+    THEN
+    _TPHM-TYPE @ TLSHT-SERVER-KEY-EXCHANGE = IF
+        TLSH-12-CERT _TPHM-EXPECT? 0= IF -1 EXIT THEN
+        TLS-CERT-LAST-ERROR @ IF -1 EXIT THEN
+        _TPHM-CTX @ _TPHM-MSG @ _TPHM-MLEN @ TLS12-VERIFY-KEY-EXCHANGE
+        IF -1 EXIT THEN
+        _TPHM-MSG @ _TPHM-MLEN @ TLS-TR-APPEND
+        TLS-HS-TR-ERROR @ IF -1 EXIT THEN
+        \ The server signed this handshake's randoms with the leaf's key.
+        1 _TPHM-CTX @ TLS-CTX.PEER-AUTH !
+        TLSH-12-KEY-EXCHANGE _TPHM-CTX @ TLS-CTX.HS-STATE !
+        0 EXIT
+    THEN
+    _TPHM-TYPE @ TLSHT-SERVER-HELLO-DONE = IF
+        TLSH-12-KEY-EXCHANGE _TPHM-EXPECT? 0= IF -1 EXIT THEN
+        _TPHM-MLEN @ 4 <> IF -1 EXIT THEN
+        _TPHM-MSG @ _TPHM-MLEN @ TLS-TR-APPEND
+        TLS-HS-TR-ERROR @ IF -1 EXIT THEN
+        TLSH-12-FLIGHT-DUE _TPHM-CTX @ TLS-CTX.HS-STATE !
+        0 EXIT
+    THEN
+    _TPHM-TYPE @ TLSHT-FINISHED = IF
+        TLSH-12-SERVER-CCS _TPHM-EXPECT? 0= IF -1 EXIT THEN
+        _TPHM-CTX @ TLS-CTX.PEER-AUTH @ 1 <> IF -1 EXIT THEN
+        _TPHM-MLEN @ 16 <> IF -1 EXIT THEN
+        _TPHM-CTX @ _TPHM-MSG @ 4 + TLS12-VERIFY-SERVER-FINISHED IF
+            0 _TPHM-CTX @ TLS-CTX.PEER-AUTH ! -1 EXIT
+        THEN
+        TLSH-APPLICATION-READY _TPHM-CTX @ TLS-CTX.HS-STATE !
+        0 EXIT
+    THEN
+    -1 ;
+
 : TLS-PROCESS-HS-MSG ( ctx msg mlen -- flag )
     2 PICK _TLS-SERVER-PROTOCOL-OWNED? IF 2DROP DROP -1 EXIT THEN
     _TPHM-MLEN !  _TPHM-MSG !  _TPHM-CTX !
@@ -14601,6 +15228,10 @@ VARIABLE _TPHM-JOB-U
         \ Append SH to transcript
         _TPHM-MSG @ _TPHM-MLEN @ TLS-TR-APPEND
         TLS-HS-TR-ERROR @ IF -1 EXIT THEN
+        \ TLS 1.2's key exchange comes with ServerKeyExchange.
+        _TPHM-CTX @ TLS-RECORD-12? IF
+            TLSH-12-SERVER-HELLO _TPHM-CTX @ TLS-CTX.HS-STATE ! 0 EXIT
+        THEN
         \ Compute shared secret — dispatch by negotiated group
         TLS-HS-GROUP @ TLS-GROUP-HYBRID-PQ = IF
             \ Hybrid PQ: X25519 DH + Kyber decaps + HKDF combine
@@ -14624,6 +15255,7 @@ VARIABLE _TPHM-JOB-U
         TLSH-SERVER-HELLO-RCVD _TPHM-CTX @ TLS-CTX.HS-STATE !
         0 EXIT
     THEN
+    _TPHM-CTX @ TLS-RECORD-12? IF _TLS12-HS-MSG EXIT THEN
     _TPHM-TYPE @ TLSHT-ENCRYPTED-EXT = IF
         TLSH-SERVER-HELLO-RCVD _TPHM-EXPECT? 0= IF -1 EXIT THEN
         _TPHM-CTX @ _TPHM-MSG @ _TPHM-MLEN @ TLS-PARSE-ENCRYPTED-EXT
@@ -14634,27 +15266,7 @@ VARIABLE _TPHM-JOB-U
         0 EXIT
     THEN
     _TPHM-TYPE @ TLSHT-CERTIFICATE = IF
-        TLSH-EE-RCVD _TPHM-EXPECT? 0= IF -1 EXIT THEN
-        \ Authenticate the complete path before retaining the leaf key.  The
-        \ search checks one signature per call; the caller calls again with
-        \ the same message while it answers X509-PATH-PENDING.
-        _TPHM-RESUMING? IF
-            TLS-CERTIFICATE-STEP
-        ELSE
-            0 _TPHM-CTX @ TLS-CTX.PEER-AUTH !
-            _TPHM-MSG @ _TPHM-MLEN @ TLS-PARSE-CERTIFICATE
-            DUP X509-PATH-PENDING = IF DROP TLS-CERTIFICATE-STEP THEN
-        THEN
-        DUP X509-PATH-PENDING = IF
-            _TPHM-CTX @ _TPHM-JOB-CTX !  _TPHM-MSG @ _TPHM-JOB-MSG !
-            _TPHM-MLEN @ _TPHM-JOB-U ! EXIT
-        THEN
-        0 _TPHM-JOB-CTX !
-        DUP 0<> IF EXIT THEN DROP         \ path failed → abort
-        _TPHM-MSG @ _TPHM-MLEN @ TLS-TR-APPEND
-        TLS-HS-TR-ERROR @ IF -1 EXIT THEN
-        TLSH-CERT-RCVD _TPHM-CTX @ TLS-CTX.HS-STATE !
-        0 EXIT
+        TLSH-EE-RCVD TLSH-CERT-RCVD 0 _TPHM-CERTIFICATE EXIT
     THEN
     _TPHM-TYPE @ TLSHT-CERT-VERIFY = IF
         TLSH-CERT-RCVD _TPHM-EXPECT? 0= IF -1 EXIT THEN
@@ -18158,6 +18770,74 @@ VARIABLE _TLCF-CTX
     TLS-OWNER-TRY IF 0 EXIT THEN
     (TLS-CTX-ALLOC) >R TLS-OWNER-RELEASE R> ;
 
+\ -- One record of a client handshake --
+\ TLS-CLIENT-RECORD ( ctx rec rlen -- a u status )
+\   Classifies one record a client receives during its handshake, for
+\   either driver: KDOS's TLS-CONNECT and Akashic's cooperative transport.
+\   Status TLS-CREC-BYTES answers the handshake bytes the record carries,
+\   for reassembly; TLS-CREC-SKIP a record that only moves the handshake
+\   on, TLS 1.3's compatibility ChangeCipherSpec or TLS 1.2's
+\   ChangeCipherSpec; TLS-CREC-FAILED a record the handshake refuses, with
+\   0 0.  Until a ServerHello arrived, and in TLS 1.2 until the client's
+\   flight, handshake records come in clear.  TLS 1.3 seals the rest of the
+\   server's flight; TLS 1.2 seals only its Finished, after its
+\   ChangeCipherSpec, which must not split a message.  Plaintext of a
+\   sealed record lies in TLS-PLAIN-BUF until the caller wipes it.
+0  CONSTANT TLS-CREC-BYTES
+1  CONSTANT TLS-CREC-SKIP
+-1 CONSTANT TLS-CREC-FAILED
+
+VARIABLE _TCR-CTX
+VARIABLE _TCR-REC
+VARIABLE _TCR-LEN
+
+: _TCR-FAIL  ( -- a u status )  0 0 TLS-CREC-FAILED ;
+
+: _TCR-CLEAR  ( -- a u status )
+    _TCR-REC @ C@ TLS-CT-HANDSHAKE <> IF _TCR-FAIL EXIT THEN
+    _TCR-REC @ 5 + _TCR-LEN @ 5 - TLS-CREC-BYTES ;
+
+\ A sealed record whose content must be handshake messages.
+: _TCR-SEALED  ( -- a u status )
+    TLS-PLAIN-WIPE
+    _TCR-CTX @ _TCR-REC @ _TCR-LEN @ TLS-PLAIN-BUF (TLS-DECRYPT-RECORD)
+    OVER TLS-CT-HANDSHAKE <> OVER 0= OR IF 2DROP _TCR-FAIL EXIT THEN
+    NIP TLS-PLAIN-BUF SWAP TLS-CREC-BYTES ;
+
+: (TLS-CLIENT-RECORD)  ( ctx rec rlen -- a u status )
+    _TCR-LEN ! _TCR-REC ! _TCR-CTX !
+    _TCR-LEN @ 5 < IF _TCR-FAIL EXIT THEN
+    _TCR-CTX @ TLS-CTX.HS-STATE @
+    DUP TLSH-CLIENT-HELLO-SENT = IF DROP _TCR-CLEAR EXIT THEN
+    _TCR-CTX @ TLS-RECORD-12? IF
+        DUP TLSH-12-SERVER-HELLO = OVER TLSH-12-CERT = OR
+        OVER TLSH-12-KEY-EXCHANGE = OR IF DROP _TCR-CLEAR EXIT THEN
+        DUP TLSH-12-FLIGHT-SENT = IF
+            DROP TLS-HS-RBUF-LEN @ IF _TCR-FAIL EXIT THEN
+            _TCR-CTX @ _TCR-REC @ _TCR-LEN @ TLS12-SERVER-CCS IF
+                _TCR-FAIL EXIT
+            THEN
+            0 0 TLS-CREC-SKIP EXIT
+        THEN
+        TLSH-12-SERVER-CCS = IF _TCR-SEALED EXIT THEN
+        _TCR-FAIL EXIT
+    THEN
+    \ TLS 1.3, after its ServerHello and before the server's Finished.
+    DUP TLSH-SERVER-HELLO-RCVD < SWAP TLSH-CV-RCVD > OR IF _TCR-FAIL EXIT THEN
+    _TCR-REC @ C@ TLS-CT-CCS = IF
+        _TCR-REC @ _TCR-LEN @ TLS-COMPAT-CCS? IF
+            0 0 TLS-CREC-SKIP
+        ELSE
+            _TCR-FAIL
+        THEN EXIT
+    THEN
+    _TCR-REC @ C@ TLS-CT-APP-DATA <> IF _TCR-FAIL EXIT THEN
+    _TCR-SEALED ;
+
+: TLS-CLIENT-RECORD  ( ctx rec rlen -- a u status )
+    TLS-OWNER-TRY IF 2DROP DROP _TCR-FAIL EXIT THEN
+    (TLS-CLIENT-RECORD) >R >R >R TLS-OWNER-RELEASE R> R> R> ;
+
 \ -- Process multiple HS messages from one decrypted record --
 \   A single encrypted record may contain EncryptedExtensions,
 \   Certificate, CertificateVerify, and Finished concatenated.
@@ -18195,7 +18875,7 @@ VARIABLE _TPMS-TOTAL
 VARIABLE _TLSC-CTX
 VARIABLE _TLSC-TCB
 VARIABLE _TLSC-RLEN
-VARIABLE _TLSC-CTYPE
+VARIABLE _TLSC-PRIOR      \ the handshake state before a record
 VARIABLE _TLSC-NAME
 VARIABLE _TLSC-NAME-LEN
 VARIABLE _TLSC-HELLO
@@ -18305,105 +18985,91 @@ VARIABLE _TLSC-CH-LEN
         TLS-CONNECT-E-CLIENT-SEND TLS-CONNECT-LAST-ERROR !
         _TLSC-FAIL EXIT
     THEN
-    \ 6. Init record reassembly buffer & wait for ServerHello
+    \ 6. Init record reassembly buffer & wait for the server's flight
     TLS-RBUF-RESET
     _TLSC-TCB @ 100 TCP-WAIT-RX 0= IF
         TLS-CONNECT-E-SERVER-WAIT TLS-CONNECT-LAST-ERROR !
         _TLSC-FAIL EXIT
     THEN
-    \ 7. Read one ServerHello, allowing it to span plaintext records.
+    \ 7. The server's flight, one record at a time (TLS-CLIENT-RECORD),
+    \ until TLS 1.3 needs only the client's Finished or TLS 1.2 is complete.
+    \ TLS 1.2's own flight goes out once ServerHelloDone arrived.
     BEGIN
-        _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-CLIENT-HELLO-SENT =
+        _TLSC-CTX @ TLS-CTX.HS-STATE @ DUP TLSH-SERVER-FINISHED <>
+        SWAP TLSH-APPLICATION-READY <> AND
     WHILE
-        _TLSC-CTX @ TLS-OWNER-READ-RECORD
-        DUP 0= IF
-            TLS-CONNECT-E-SERVER-RECORD TLS-CONNECT-LAST-ERROR !
-            DROP _TLSC-FAIL EXIT
-        THEN
-        _TLSC-RLEN !
-        TLS-RECV-REC C@ TLS-CT-HANDSHAKE <> IF
-            TLS-CONNECT-E-SERVER-RECORD TLS-CONNECT-LAST-ERROR !
-            _TLSC-FAIL EXIT
-        THEN
-        _TLSC-CTX @ TLS-RECV-REC 5 + _TLSC-RLEN @ 5 -
-        TLS-PROCESS-HS-MSGS
-        DUP 0<> IF
-            TLS-CONNECT-E-SERVER-PROCESS TLS-CONNECT-LAST-ERROR !
-            DROP _TLSC-FAIL EXIT
-        THEN DROP
-        _TLSC-RLEN @ TLS-RBUF-CONSUME
-    REPEAT
-    _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-SERVER-HELLO-RCVD <>
-    TLS-HS-RBUF-LEN @ 0<> OR IF
-        TLS-CONNECT-E-SERVER-PROCESS TLS-CONNECT-LAST-ERROR !
-        _TLSC-FAIL EXIT
-    THEN
-    \ 8. Receive encrypted handshake messages
-    \ (CCS, EncryptedExtensions, Cert, CertVerify, server Finished)
-    BEGIN
-        _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-SERVER-FINISHED <
-    WHILE
-        _TLSC-TCB @ 100 TCP-WAIT-RX 0= IF
-            TLS-CONNECT-E-HANDSHAKE-WAIT TLS-CONNECT-LAST-ERROR !
-            _TLSC-FAIL EXIT
-        THEN
-        _TLSC-CTX @ TLS-OWNER-READ-RECORD
-        DUP 0= IF
-            TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
-            DROP _TLSC-FAIL EXIT
-        THEN
-        _TLSC-RLEN !
-        \ Ignore only the exact compatibility CCS permitted by TLS 1.3.
-        TLS-RECV-REC C@ TLS-CT-CCS = IF
-            TLS-RECV-REC _TLSC-RLEN @ TLS-COMPAT-CCS? 0= IF
-                TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
-                _TLSC-FAIL EXIT
-            THEN
-            _TLSC-RLEN @ TLS-RBUF-CONSUME
-        ELSE
-            TLS-RECV-REC C@ TLS-CT-APP-DATA <> IF
-                TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
-                _TLSC-FAIL EXIT
-            THEN
-            \ Decrypt record
-            TLS-PLAIN-WIPE
-            _TLSC-CTX @ TLS-RECV-REC _TLSC-RLEN @ TLS-PLAIN-BUF
-            (TLS-DECRYPT-RECORD)
-            _TLSC-RLEN @ TLS-RBUF-CONSUME
+        _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-12-FLIGHT-DUE = IF
+            _TLSC-CTX @ TLS-SEND-REC TLS12-CLIENT-FLIGHT
             DUP 0= IF
-                TLS-CONNECT-E-HANDSHAKE-PROCESS TLS-CONNECT-LAST-ERROR !
-                2DROP TLS-PLAIN-WIPE _TLSC-FAIL EXIT
+                TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
+                DROP _TLSC-FAIL EXIT
             THEN
-            \ Stack: ctype plen — process all HS messages in plaintext
-            OVER TLS-CT-HANDSHAKE <> IF
-                TLS-CONNECT-E-HANDSHAKE-PROCESS TLS-CONNECT-LAST-ERROR !
-                2DROP TLS-PLAIN-WIPE _TLSC-FAIL EXIT
+            DUP _TLSC-RLEN !
+            _TLSC-CTX @ TLS-SEND-REC ROT
+            TCP-EXACT-WAIT-POLLS _TLS-OWNER-SEND-EXACT-WAIT
+            _TLSC-RLEN @ <> IF
+                TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
+                _TLSC-FAIL EXIT
             THEN
-            SWAP DROP  \ drop ctype, keep plen
-            _TLSC-CTX @ TLS-PLAIN-BUF ROT TLS-PROCESS-HS-MSGS
-            DUP 0<> IF
-                TLS-CONNECT-E-HANDSHAKE-PROCESS TLS-CONNECT-LAST-ERROR !
-                DROP TLS-PLAIN-WIPE _TLSC-FAIL EXIT
-            THEN DROP TLS-PLAIN-WIPE
+        ELSE
+            _TLSC-CTX @ TLS-CTX.HS-STATE @ _TLSC-PRIOR !
+            _TLSC-TCB @ 100 TCP-WAIT-RX 0= IF
+                TLS-CONNECT-E-HANDSHAKE-WAIT TLS-CONNECT-LAST-ERROR !
+                _TLSC-FAIL EXIT
+            THEN
+            _TLSC-CTX @ TLS-OWNER-READ-RECORD
+            DUP 0= IF
+                TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
+                DROP _TLSC-FAIL EXIT
+            THEN
+            _TLSC-RLEN !
+            \ A record in clear carries its bytes in TLS-RECV-REC: they are
+            \ taken before the record is consumed.
+            _TLSC-CTX @ TLS-RECV-REC _TLSC-RLEN @ TLS-CLIENT-RECORD
+            DUP TLS-CREC-FAILED = IF
+                TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
+                DROP 2DROP TLS-PLAIN-WIPE _TLSC-FAIL EXIT
+            THEN
+            TLS-CREC-SKIP = IF
+                2DROP
+            ELSE
+                _TLSC-CTX @ -ROT TLS-PROCESS-HS-MSGS IF
+                    TLS-CONNECT-E-HANDSHAKE-PROCESS TLS-CONNECT-LAST-ERROR !
+                    TLS-PLAIN-WIPE _TLSC-FAIL EXIT
+                THEN
+            THEN
+            _TLSC-RLEN @ TLS-RBUF-CONSUME
+            TLS-PLAIN-WIPE
+            \ TLS 1.3 keeps nothing in clear behind its ServerHello.
+            _TLSC-PRIOR @ TLSH-CLIENT-HELLO-SENT =
+            _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-SERVER-HELLO-RCVD = AND
+            TLS-HS-RBUF-LEN @ 0<> AND IF
+                TLS-CONNECT-E-SERVER-PROCESS TLS-CONNECT-LAST-ERROR !
+                _TLSC-FAIL EXIT
+            THEN
         THEN
     REPEAT
     TLS-HS-RBUF-ERROR @ TLS-HS-RBUF-LEN @ 0<> OR IF
         TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
         _TLSC-FAIL EXIT
     THEN
-    \ 9. Send client Finished + install app keys
-    _TLSC-CTX @  TLS-SEND-REC  TLS-HANDSHAKE-COMPLETE
-    DUP 0= IF
-        TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
-        DROP _TLSC-FAIL EXIT
+    \ 8. TLS 1.3 sends its Finished and installs its application keys;
+    \ TLS 1.2 sent its Finished with its flight.
+    _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-SERVER-FINISHED = IF
+        _TLSC-CTX @  TLS-SEND-REC  TLS-HANDSHAKE-COMPLETE
+        DUP 0= IF
+            TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
+            DROP _TLSC-FAIL EXIT
+        THEN
+        DUP _TLSC-RLEN !
+        _TLSC-CTX @  TLS-SEND-REC  ROT
+        TCP-EXACT-WAIT-POLLS _TLS-OWNER-SEND-EXACT-WAIT
+        _TLSC-RLEN @ <> IF
+            TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
+            _TLSC-FAIL EXIT
+        THEN
     THEN
-    DUP _TLSC-RLEN !
-    _TLSC-CTX @  TLS-SEND-REC  ROT
-    TCP-EXACT-WAIT-POLLS _TLS-OWNER-SEND-EXACT-WAIT
-    _TLSC-RLEN @ <> IF
-        TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
-        _TLSC-FAIL EXIT
-    THEN
+    \ 9. Publish the connection.
     _TLSC-CTX @ TLS-HANDSHAKE-PUBLISH IF
         TLS-CONNECT-E-AUTH TLS-CONNECT-LAST-ERROR !
         _TLSC-FAIL EXIT
@@ -18562,7 +19228,7 @@ VARIABLE SOCK-TABLE   0 SOCK-TABLE !
 \
 \  Budget: we reserve up to 25% of XMEM for networking tables.
 \    Logical cost = /TCB + /TLS-CTX + /TLS-RX-WORKSPACE
-\                 + 2×/SOCK = 238328 bytes per connection.
+\                 + 2×/SOCK = 238440 bytes per connection.
 \    XMEM normalizes each table allocation independently to 16 bytes, so
 \    capacity uses the exact aggregate rather than flooring this quotient.
 \

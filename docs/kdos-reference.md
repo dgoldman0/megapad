@@ -4548,9 +4548,9 @@ derived from 25% of XMEM. The 256 ceiling is an implementation policy limit,
 not a wire or architectural requirement. The standard networking loader
 requires XMEM. A guarded one-connection Bank-0 allocation path remains for
 manually composed builds, but it is not a qualified deployment profile. The
-logical TLS-capable table cost is 238,328 bytes per connection; backing
+logical TLS-capable table cost is 238,440 bytes per connection; backing
 allocator alignment rounds the four allocations independently. Exact XMEM
-totals are 238,336, 476,656, and 714,992 bytes for one through three
+totals are 238,448, 476,880, and 715,328 bytes for one through three
 connections.
 
 Do not read the current fields as a general sliding window. The qualified data
@@ -4587,9 +4587,9 @@ universal capacity claim; making it caller/configuration-derived remains later
 capacity work.
 
 Attached transport authority is `(TCB address, generation, owner)`. A
-1,000-byte TLS context stores the TCB generation at +968, its own incarnation
-at +976, its reciprocal socket owner at +984, and slot/close lifecycle at
-+992. `TLS-CLOSE-FREE` marks a released slot while preserving its last
+1,112-byte TLS context stores the TCB generation at +968, its own incarnation
+at +976, its reciprocal socket owner at +984, slot/close lifecycle at +992,
+and a TLS 1.2 handshake's two randoms and master secret from +1000. `TLS-CLOSE-FREE` marks a released slot while preserving its last
 generation, so one claim creates exactly one live incarnation. A 344-byte
 socket descriptor stores the common generation at +32; its +40...+343 tail is
 used only by secure listeners for copied credential/policy state, including the
@@ -4913,8 +4913,10 @@ through HCONN application I/O and close. Broader protocol profiles and parallel
 TLS execution remain separate maturity work.
 The exporter uses 8,224 bytes of global staged-output
 and intermediate scratch; its complete HkdfLabel scratch is 514 bytes. The TLS
-context is 1,000 bytes: attached TCB generation at +968, context generation at
-+976, reciprocal socket owner at +984, and slot/close lifecycle at +992.
+context is 1,112 bytes: attached TCB generation at +968, context generation at
++976, reciprocal socket owner at +984, slot/close lifecycle at +992, and a TLS
+1.2 handshake's client random, server random and master secret at +1000,
++1032 and +1064.
 `TLS-CLOSE-FREE` distinguishes a released slot while retaining its generation;
 the next successful claim increments that generation and creates one live
 incarnation.
@@ -4938,7 +4940,7 @@ into connection-owned or caller storage and scrub their complete global
 staging buffer before releasing ownership.  The raw `TLS-DECRYPT-RECORD` word
 writes to its caller-selected output and does not scrub that output.  Together
 with the 5,952-byte TCB and two 344-byte socket
-descriptors, the logical network-table cost is 238,328 bytes per connection,
+descriptors, the logical network-table cost is 238,440 bytes per connection,
 before backing-allocator rounding.  Capacity is derived from the exact four
 normalized table allocations rather than this logical quotient.
 
