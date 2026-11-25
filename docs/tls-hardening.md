@@ -879,24 +879,32 @@ additional application protocols.
 
 A ServerHello without `supported_versions` negotiates TLS 1.2, which KDOS
 accepts in the client role only, for the public profile, and only on the terms
-of RFC 9325: one of the four offered suites, no compression, the extended
-master secret and an empty `renegotiation_info` both present, `ec_point_formats`
-naming uncompressed points if sent, no extension the client did not ask for
-beyond the SNI acknowledgement, and ALPN on the same rule as TLS 1.3. A server
-random that ends in RFC 8446's downgrade sentinel is refused, since the client
-offered TLS 1.3. The crypto profile follows the sealed suite: AES-128-GCM with
-SHA-256, or AES-256-GCM with SHA-384.
+of RFC 9325: one of the two offered suites, ECDHE_RSA or ECDHE_ECDSA with
+AES_128_GCM_SHA256, no compression, the extended master secret and an empty
+`renegotiation_info` both present, `ec_point_formats` naming uncompressed
+points if sent, and no extension the client did not ask for beyond the SNI
+acknowledgement. An ALPN answer that is there must be the one name offered,
+as in TLS 1.3, but a TLS 1.2 server may leave ALPN out: HTTPS then runs
+HTTP/1.1, so an offer of `http/1.1` stands as selected, while an offer of any
+other name still needs its answer. A server random that ends in RFC 8446's
+downgrade sentinel is refused, since the client offered TLS 1.3. The crypto
+profile is AES-128-GCM with the SHA-256 PRF. The AES-256-GCM suites are not
+offered: AES-128-GCM is RFC 9325's first recommendation, and leaving out their
+SHA-384 PRF keeps one HMAC for TLS 1.2.
 
 The server's flight comes in clear after its ServerHello. Its Certificate
 message has the TLS 1.2 form and goes through the same path search and host
 check as TLS 1.3's, one signature per call. Its ServerKeyExchange must name
-X25519 and carry a signature by the leaf's key over both randoms and the
-parameters, with a scheme the leaf's key kind allows: ECDSA with SHA-256 or
-SHA-384, RSA-PSS, or PKCS #1 with SHA-256, SHA-384 or SHA-512; SHA-1 is
-refused. That signature authenticates the server. A CertificateRequest ends
+one of the two offered groups, x25519 with its 32-byte point or secp256r1 with
+a 65-byte uncompressed point that lies on the curve, and carry a signature by
+the leaf's key over both randoms and the parameters, with a scheme the leaf's
+key kind allows: ECDSA with SHA-256 or SHA-384, RSA-PSS, or PKCS #1 with
+SHA-256, SHA-384 or SHA-512; SHA-1 is refused. That signature authenticates the server. A CertificateRequest ends
 the handshake, since the client presents no certificate, and so does any
 message out of place. At ServerHelloDone the client's flight is due:
-`TLS12-CLIENT-FLIGHT` makes a fresh X25519 key pair, derives the extended
+`TLS12-CLIENT-FLIGHT` makes a fresh key pair of the server's group, takes
+the X25519 shared secret or the x of the secp256r1 shared point as the
+premaster secret (RFC 8422 5.10), derives the extended
 master secret over the transcript through ClientKeyExchange, expands the key
 block with the TLS 1.2 PRF, and builds ClientKeyExchange, ChangeCipherSpec and
 the sealed Finished as three records in one buffer. `TLS12-SERVER-CCS` takes
@@ -904,7 +912,11 @@ the server's ChangeCipherSpec, after which its records are sealed from
 sequence 0, and the server's Finished is checked in constant time before the
 connection is published. The two randoms and the master secret live in the
 context at +1000, +1032 and +1064, and the master secret is wiped with the
-handshake secrets.
+handshake secrets. The group and a secp256r1 point live at +1112 and +1120
+until the flight. Both secp256r1 multiplications, the client's point and the
+shared one, run on the fixed-schedule secret path that ECDSA signing uses,
+with the complete Renes-Costello-Batina formulas over any validated base
+point; a scalar outside [1, n-1] is drawn again.
 
 Records are AES-GCM with the 4-byte salt from the key block and the sequence
 number as the explicit 8-byte nonce, and with the sequence number, type,
@@ -913,20 +925,26 @@ record of either version's handshake for both drivers, the blocking
 `TLS-CONNECT` loop and Akashic's polled transport. After the handshake a
 HelloRequest, like any other handshake message, ends the connection.
 
-Two of the offered suites cannot finish yet: the SHA-384 profile's HMAC is
-not built, so a server that picks AES_256_GCM_SHA384 fails the handshake at
-the key derivation. With X25519 as the only offered group, a server whose
-certificate is ECDSA refuses the handshake, since RFC 8422 requires that
-certificate's curve among the client's groups, and so does a server that can
-only do P-256 key exchange.
+Offering secp256r1 also lets a TLS 1.2 server present a P-256 ECDSA
+certificate, whose curve RFC 8422 requires among the client's groups. A
+certificate on P-384 stays out of reach, since the client offers no P-384 key
+exchange. The groups are listed in the ClientHello both versions share, but
+TLS 1.3's key_share stays x25519's alone, and KDOS refuses every
+HelloRetryRequest: a TLS 1.3 server that would rather use secp256r1 and asks
+for it that way ends the handshake, where RFC 8446 4.1.4 expects a second
+ClientHello. Servers that take an x25519 share they support, as OpenSSL,
+BoringSSL, Go and rustls do, never ask.
 
 `tests/test_kdos_tls12.py` checks the profiles, records against Python's
 AES-GCM, the PRF against an independent P_SHA256, ServerHello acceptance and
-its refusals, and ServerKeyExchange schemes, tampering and key kinds.
-`tests/test_kdos_tls12_slirp.py` runs KDOS on the simulator over slirp against
-this host's OpenSSL: TLS 1.2 with an RSA certificate, TLS 1.3 when offered,
-and the servers RFC 9325 rules out, with the ECDSA certificates marked as
-expected failures.
+its refusals, the ALPN answer TLS 1.2 may leave out, ServerKeyExchange schemes,
+tampering and key kinds, secp256r1 points on and off the curve, and the secret
+path's multiplications against Python's ECDH. `tests/test_kdos_tls12_slirp.py`
+runs KDOS on the simulator over slirp against this host's OpenSSL: TLS 1.2
+with RSA and P-256 certificates over x25519 and secp256r1 key exchange, TLS
+1.3 when offered, a KeyUpdate exchange with the openssl command's server, and
+the servers RFC 9325 rules out, AES-256-GCM alone among them, with the P-384
+certificate marked as an expected failure.
 
 ### TLS exporters and serialized ownership
 
@@ -1024,17 +1042,18 @@ public descriptor pointer is likewise a caller-held lifetime token.
 
 Ordinary `TLS-CONNECT`, `TLS-CONNECT-NAMED`, and the HTTP compatibility wrapper
 use the interoperable public profile. It offers TLS 1.3 with
-`TLS_AES_128_GCM_SHA256`, then TLS 1.2 with the four suites RFC 9325
-recommends, ECDHE_RSA and ECDHE_ECDSA with AES_128_GCM_SHA256 before
-AES_256_GCM_SHA384, as `supported_versions` 0x0304 then 0x0303, with X25519 as
-its only group. Its `signature_algorithms` extension is
+`TLS_AES_128_GCM_SHA256`, then TLS 1.2 with two of the suites RFC 9325
+recommends, ECDHE_RSA and ECDHE_ECDSA with AES_128_GCM_SHA256, as
+`supported_versions` 0x0304 then 0x0303, with the groups x25519 and then
+secp256r1, whose key exchange is TLS 1.2's only; TLS 1.3's key share is
+x25519's. Its `signature_algorithms` extension is
 `0x0403, 0x0503, 0x0804, 0x0805, 0x0806` and then the PKCS #1 schemes
 `0x0401, 0x0501, 0x0601` that a TLS 1.2 ServerKeyExchange may use, which TLS
 1.3's CertificateVerify still refuses; `signature_algorithms_cert` is
 `0x0403, 0x0503, 0x0401, 0x0501, 0x0601`. For TLS 1.2 it also sends
 `ec_point_formats` naming uncompressed points only, `extended_master_secret`,
 and an empty `renegotiation_info`. Without SNI and ALPN the standard extension
-block is 112 bytes.
+block is 114 bytes.
 
 `TLS-CONNECT-HYBRID` and `TLS-CONNECT-HYBRID-NAMED` explicitly select MegaPad's
 private X25519 plus ML-KEM-512 profile. The temporary hybrid HTTP wrapper uses

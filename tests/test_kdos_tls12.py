@@ -1,18 +1,21 @@
-"""KDOS TLS 1.2 client pieces: the suites' profiles, the AEAD records and
-the PRF, each checked against Python's own AES-GCM and HMAC.
+"""KDOS TLS 1.2 client pieces: the suites' profiles, the AEAD records, the
+ServerHello and its ALPN answer, ServerKeyExchange with x25519 or
+secp256r1, the fixed-schedule P-256 multiplication its ECDHE uses, and the
+PRF, each checked against Python's own AES-GCM, ECDH and HMAC.
 
-TLS 1.2 is offered only as RFC 9325 recommends it: ECDHE with AES-GCM, the
-suite sealed into a client context, never a server's.  These classes run on
-the KDOS + networking snapshot that tests/test_system.py builds, as their
-own unit.
+TLS 1.2 is offered only as RFC 9325 recommends it: ECDHE with AES-128-GCM,
+the suite sealed into a client context, never a server's.  These classes
+run on the KDOS + networking snapshot that tests/test_system.py builds, as
+their own unit.
 """
 
 import hashlib
 import hmac
+import os
 import re
 import unittest
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -82,11 +85,12 @@ class TestKDOSTLS12Profiles(_KDOSNetworkTestBase):
             '." K1=" c @ TLS-KEY-LEN .',
             "TLS-SUITE-ECDHE-ECDSA-AES128 c @ TLS-CTX.SUITE !",
             '." P2=" c @ TLS-CRYPTO-PROFILE .',
-            "TLS-SUITE-ECDHE-ECDSA-AES256 c @ TLS-CTX.SUITE !",
-            "TLS-HASH-SHA384 c @ TLS-CTX.HASH-ID !",
+            # The AES-256-GCM suites are not offered and seal nothing.
+            "49196 c @ TLS-CTX.SUITE !",
             '." P3=" c @ TLS-CRYPTO-PROFILE . ." K3=" c @ TLS-KEY-LEN .',
             # A suite with another suite's hash seals nothing.
-            "TLS-HASH-SHA256 c @ TLS-CTX.HASH-ID !",
+            "TLS-SUITE-ECDHE-RSA-AES128 c @ TLS-CTX.SUITE !",
+            "TLS-HASH-SHA3-256 c @ TLS-CTX.HASH-ID !",
             '." P4=" c @ TLS-CRYPTO-PROFILE . ." R4=" c @ TLS-RECORD-12? .',
             # A server never holds a TLS 1.2 suite.
             "TLS-ROLE-SERVER c @ TLS-CTX.ROLE !",
@@ -95,6 +99,7 @@ class TestKDOSTLS12Profiles(_KDOSNetworkTestBase):
             # TLS 1.3's suite keeps its own profile and records.
             "TLS-ROLE-CLIENT c @ TLS-CTX.ROLE !",
             "TLS-SUITE-AES128-SHA256 c @ TLS-CTX.SUITE !",
+            "TLS-HASH-SHA256 c @ TLS-CTX.HASH-ID !",
             '." P6=" c @ TLS-CRYPTO-PROFILE . ." R6=" c @ TLS-RECORD-12? . CR',
         ] + _CTX_END
         text = self._run_kdos(lines)
@@ -102,8 +107,8 @@ class TestKDOSTLS12Profiles(_KDOSNetworkTestBase):
         self.assertEqual(_number(text, "R1"), -1)
         self.assertEqual(_number(text, "K1"), 16)
         self.assertEqual(_number(text, "P2"), 3)
-        self.assertEqual(_number(text, "P3"), 4)
-        self.assertEqual(_number(text, "K3"), 32)
+        self.assertEqual(_number(text, "P3"), 0)
+        self.assertEqual(_number(text, "K3"), 0)
         self.assertEqual(_number(text, "P4"), 0)
         self.assertEqual(_number(text, "R4"), 0)
         self.assertEqual(_number(text, "P5"), 0)
@@ -204,27 +209,35 @@ class TestKDOSTLS12ServerHello(_KDOSNetworkTestBase):
     renegotiation_info, uncompressed points and nothing unasked; a random
     ending in TLS 1.3's downgrade sentinel is refused."""
 
-    def _process(self, hello: bytes, *, hybrid: bool = False) -> str:
+    def _process(self, hello: bytes, *, hybrid: bool = False,
+                 alpn: bytes | None = None) -> str:
+        """HELLO's processing after a ClientHello that offers ALPN, the one
+        name given, or none."""
+
+        offer = [] if alpn is None else _forth_bytes("offer", alpn) + [
+            f"c @ offer {len(alpn)} TLS-ALPN-CONFIGURE THROW"]
         lines = _CTX + [
             "0 TLS-SNI-LEN !",
             "TLS-ROLE-CLIENT c @ TLS-CTX.ROLE !",
             ("TLS-HELLO-HYBRID" if hybrid else "TLS-HELLO-STANDARD")
             + " c @ TLS-CTX.HELLO-PROFILE !",
+        ] + offer + [
             "c @ TLS-BUILD-CLIENT-HELLO 2DROP",
         ] + _forth_bytes("sh", hello) + [
             f'." FLAG=" c @ sh {len(hello)} TLS-PROCESS-HS-MSG . CR',
             '." SUITE=" c @ TLS-CTX.SUITE @ . ." HASH=" c @ TLS-CTX.HASH-ID @ .',
             '." HS=" c @ TLS-CTX.HS-STATE @ . CR',
+            '." SEL=" c @ TLS-CTX.ALPN-SELECTED-LEN @ . CR',
             _dump("SR", "c @ TLS-CTX.SERVER-RANDOM", "32"),
         ] + _CTX_END
         return self._run_kdos(lines, max_steps=2_000_000_000)
 
     def test_a_tls12_hello_seals_its_suite_and_keeps_the_random(self):
         random = bytes(range(100, 132))
-        text = self._process(_server_hello(0xC030, random=random))
+        text = self._process(_server_hello(0xC02F, random=random))
         self.assertEqual(_number(text, "FLAG"), 0)
-        self.assertEqual(_number(text, "SUITE"), 0xC030)
-        self.assertEqual(_number(text, "HASH"), 3)          # SHA-384
+        self.assertEqual(_number(text, "SUITE"), 0xC02F)
+        self.assertEqual(_number(text, "HASH"), 1)          # SHA-256
         self.assertEqual(_number(text, "HS"), 20)           # TLSH-12-SERVER-HELLO
         self.assertEqual(_dumped(text, "SR"), random)
         # Points may be offered in several formats, uncompressed among them.
@@ -247,6 +260,8 @@ class TestKDOSTLS12ServerHello(_KDOSNetworkTestBase):
             "a key share": _server_hello(
                 extensions=RI + EMS + _ext(51, bytes(36))),
             "a suite not offered": _server_hello(0x009C),
+            "AES-256-GCM, no longer offered": _server_hello(0xC030),
+            "ECDSA's AES-256-GCM": _server_hello(0xC02C),
             "TLS 1.3's suite": _server_hello(0x1301),
             "the downgrade sentinel": _server_hello(
                 random=bytes(24) + b"DOWNGRD\x01"),
@@ -258,6 +273,29 @@ class TestKDOSTLS12ServerHello(_KDOSNetworkTestBase):
                 text = self._process(hello)
                 self.assertEqual(_number(text, "FLAG"), -1)
                 self.assertEqual(_number(text, "SUITE"), 0)
+
+    def test_a_tls12_server_may_leave_out_alpn_for_http11(self):
+        """RFC 9325 B: TLS 1.3 requires the ALPN answer, but a TLS 1.2 server
+        may send none, and HTTPS then runs HTTP/1.1, so an offer of
+        http/1.1 stands as selected.  An answer that is there must be the
+        name offered, and an offer of another name needs its answer."""
+
+        def answer(name: bytes) -> bytes:
+            names = bytes([len(name)]) + name
+            return _ext(16, len(names).to_bytes(2, "big") + names)
+
+        cases = (
+            ("http/1.1 left out", b"http/1.1", RI + EMS + EPF, 0, 8),
+            ("http/1.1 answered", b"http/1.1", RI + EMS + EPF + answer(b"http/1.1"), 0, 8),
+            ("another name answered", b"http/1.1", RI + EMS + EPF + answer(b"h2"), -1, 0),
+            ("h2 left out", b"h2", RI + EMS + EPF, -1, 0),
+            ("nothing offered, an answer", None, RI + EMS + EPF + answer(b"http/1.1"), -1, 0),
+        )
+        for label, offer, extensions, flag, selected in cases:
+            with self.subTest(label):
+                text = self._process(_server_hello(extensions=extensions), alpn=offer)
+                self.assertEqual(_number(text, "FLAG"), flag)
+                self.assertEqual(_number(text, "SEL"), selected)
 
     def test_the_private_hybrid_hello_never_negotiates_tls12(self):
         text = self._process(_server_hello(), hybrid=True)
@@ -284,14 +322,18 @@ def _signed(key, scheme: int, content: bytes) -> bytes:
 class TestKDOSTLS12KeyExchange(_KDOSNetworkTestBase):
     """TLS 1.2's Certificate, without TLS 1.3's request context and entry
     extensions, authenticates the leaf; ServerKeyExchange's signature over
-    both randoms and the x25519 parameters must verify under the leaf's key
-    with a scheme ClientHello offered, never SHA-1."""
+    both randoms and the ECDHE parameters, x25519's or secp256r1's, must
+    verify under the leaf's key with a scheme ClientHello offered, never
+    SHA-1, and a secp256r1 point must lie on the curve."""
 
     CLIENT_RANDOM = bytes(range(0x40, 0x60))
     SERVER_RANDOM = bytes(range(0x80, 0xA0))
     POINT = bytes(range(0xC0, 0xE0))
 
-    def _check(self, kind: str, schemes: dict[str, tuple[int, bool]]) -> str:
+    def _check(self, kind: str, schemes: dict[str, tuple]) -> str:
+        """Each of SCHEMES, a label for (scheme, tamper) or (scheme, tamper,
+        params), signs a ServerKeyExchange of x25519's parameters or the
+        PARAMS given, which the client checks in turn."""
         root_key = _key("rsa2048")
         root = make_cert(_name("TLS12 Root"), root_key, ca=True)
         leaf_key = _key(kind)
@@ -328,7 +370,9 @@ class TestKDOSTLS12KeyExchange(_KDOSNetworkTestBase):
             "WHILE DROP REPEAT ;",
             '." CERT=" tv-cert . ." HS=" c @ TLS-CTX.HS-STATE @ . CR',
         ]
-        for label, (scheme, tamper) in schemes.items():
+        for label, (scheme, tamper, *given) in schemes.items():
+            params = given[0] if given else b"\x03\x00\x1d\x20" + self.POINT
+            content = self.CLIENT_RANDOM + self.SERVER_RANDOM + params
             ec_scheme = scheme in (0x0403, 0x0503)
             if ec_scheme == kind.startswith("rsa"):
                 # A scheme for the other kind of key: refused before any
@@ -345,7 +389,9 @@ class TestKDOSTLS12KeyExchange(_KDOSNetworkTestBase):
             lines += _forth_bytes(name, ske) + [
                 f'." {label}=" c @ {name} {len(ske)} TLS12-VERIFY-KEY-EXCHANGE . CR',
             ]
-        lines += [_dump("POINT", "c @ TLS-CTX.PEER-PUBKEY", "32")] + _CTX_END
+        lines += [_dump("POINT", "c @ TLS-CTX.PEER-PUBKEY", "32"),
+                  _dump("P256", "c @ TLS-CTX.PEER-POINT", "64"),
+                  '." GROUP=" c @ TLS-CTX.KX-GROUP @ . CR'] + _CTX_END
         return self._run_kdos(lines, max_steps=3_000_000_000)
 
     def test_rsa_leaf_signs_with_pss_or_pkcs1(self):
@@ -363,6 +409,26 @@ class TestKDOSTLS12KeyExchange(_KDOSNetworkTestBase):
         for label in ("TAMPERED", "SHA1", "ECDSA"):
             self.assertEqual(_number(text, label), -1, label)
         self.assertEqual(_dumped(text, "POINT"), self.POINT)
+        self.assertEqual(_number(text, "GROUP"), 29)
+
+    def test_a_secp256r1_point_on_the_curve_is_kept(self):
+        server = ec.generate_private_key(ec.SECP256R1())
+        point = server.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        off = point[:-1] + bytes([point[-1] ^ 1])
+        text = self._check("rsa2048", {
+            "OFF": (0x0804, False, b"\x03\x00\x17\x41" + off),
+            "P384": (0x0804, False, b"\x03\x00\x18\x41" + point),
+            "SHORT": (0x0804, False, b"\x03\x00\x17\x40" + point[1:]),
+            "COMPRESSED": (0x0804, False, b"\x03\x00\x17\x21"
+                           + bytes([2 + (point[-1] & 1)]) + point[1:33]),
+            "CURVE": (0x0804, False, b"\x03\x00\x17\x41" + point),
+        })
+        for label in ("OFF", "P384", "SHORT", "COMPRESSED"):
+            self.assertEqual(_number(text, label), -1, label)
+        self.assertEqual(_number(text, "CURVE"), 0)
+        self.assertEqual(_number(text, "GROUP"), 23)
+        self.assertEqual(_dumped(text, "P256"), point[1:33][::-1] + point[33:][::-1])
 
     def test_ecdsa_leaves_sign_with_either_hash(self):
         for kind in ("p256", "p384"):
@@ -376,6 +442,43 @@ class TestKDOSTLS12KeyExchange(_KDOSNetworkTestBase):
                 self.assertEqual(_number(text, "E384"), 0)
                 self.assertEqual(_number(text, "TAMPERED"), -1)
                 self.assertEqual(_number(text, "PSS"), -1)
+
+
+class TestKDOSTLS12P256(_KDOSNetworkTestBase):
+    """secp256r1's ECDHE runs on the fixed-schedule secret path: a scalar
+    times the base point gives the client's point and times the server's
+    point the shared one, whose x Python's ECDH agrees on; a scalar outside
+    [1, n-1] leaves the outputs as they were."""
+
+    def test_the_secret_path_multiplies_the_base_and_a_peer_point(self):
+        n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+        k = int.from_bytes(os.urandom(32), "big") % (n - 1) + 1
+        client = ec.derive_private_key(k, ec.SECP256R1())
+        server = ec.generate_private_key(ec.SECP256R1())
+        shared = client.exchange(ec.ECDH(), server.public_key())
+        mine = client.public_key().public_numbers()
+        peer = server.public_key().public_numbers()
+        le = lambda value: value.to_bytes(32, "little")
+        lines = _CTX + _forth_bytes("k", le(k)) + _forth_bytes("zero", bytes(32)) + (
+            _forth_bytes("qx", le(peer.x))) + _forth_bytes("qy", le(peer.y)) + [
+            "CREATE gx 32 ALLOT  CREATE gy 32 ALLOT",
+            "CREATE sx 32 ALLOT  CREATE sy 32 ALLOT",
+            "sx 32 7 FILL  sy 32 7 FILL",
+            '." BASE=" k gx gy _P256-SECRET-BASE-MUL-CHECKED . CR',
+            '." PEER=" k qx qy sx sy _P256-SECRET-MUL-CHECKED . CR',
+            _dump("GX", "gx", "32"), _dump("GY", "gy", "32"), _dump("SX", "sx", "32"),
+            '." ZERO=" zero qx qy sx sy _P256-SECRET-MUL-CHECKED . CR',
+            _dump("AFTER", "sx", "32"),
+            '." SCALAR=" _P256S-E-SCALAR . CR',
+        ]
+        text = self._run_kdos(lines, max_steps=3_000_000_000)
+        self.assertEqual(_number(text, "BASE"), 0)
+        self.assertEqual(_number(text, "PEER"), 0)
+        self.assertEqual(_dumped(text, "GX"), le(mine.x))
+        self.assertEqual(_dumped(text, "GY"), le(mine.y))
+        self.assertEqual(_dumped(text, "SX"), shared[::-1])
+        self.assertEqual(_number(text, "ZERO"), _number(text, "SCALAR"))
+        self.assertEqual(_dumped(text, "AFTER"), shared[::-1])
 
 
 class TestKDOSTLS12PRF(_KDOSNetworkTestBase):

@@ -24414,7 +24414,7 @@ class TestKDOSTLSRecord(_KDOSNetworkTestBase):
             '." SZ=" /TLS-CTX .',
         ])
         self.assertIn("S=0 ", text)        # TLSS-NONE
-        self.assertIn("SZ=1112 ", text)
+        self.assertIn("SZ=1184 ", text)
 
     def test_tls_status_display(self):
         """.TLS-STATUS prints human-readable state."""
@@ -32957,20 +32957,20 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
             '0 TLS-CTX@ TLS-RXW@ - .',
             '."  END=" 0 TLS-CTX@ TLS-RXW.SERVER-META '
             'TLS-SERVER-META-CAPACITY + 0 TLS-CTX@ TLS-RXW@ - .',
-            '."  CAP0=" 238447 NET-XMEM-CAPACITY .',
-            '."  CAP1=" 238448 NET-XMEM-CAPACITY .',
-            '."  EDGE1=" 476879 NET-XMEM-CAPACITY .',
-            '."  CAP2=" 476880 NET-XMEM-CAPACITY .',
+            '."  CAP0=" 238511 NET-XMEM-CAPACITY .',
+            '."  CAP1=" 238512 NET-XMEM-CAPACITY .',
+            '."  EDGE1=" 477023 NET-XMEM-CAPACITY .',
+            '."  CAP2=" 477024 NET-XMEM-CAPACITY .',
             '." MAX=" TLS-MAX-CTX .',
             '." FIRST=" 0 TLS-CTX@ TLS-RXW@ TLS-RX-WORKSPACES @ = .',
         ])
-        self.assertIn("CTX=1112 ", text)
+        self.assertIn("CTX=1184 ", text)
         self.assertIn("RX=230688 ", text)
         self.assertIn("STRIDE=230688 ", text)
-        self.assertIn("COST=238440 ", text)
-        self.assertIn("PHYS1=238448 ", text)
-        self.assertIn("PHYS2=476880 ", text)
-        self.assertIn("PHYS3=715328 ", text)
+        self.assertIn("COST=238512 ", text)
+        self.assertIn("PHYS1=238512 ", text)
+        self.assertIn("PHYS2=477024 ", text)
+        self.assertIn("PHYS3=715536 ", text)
         self.assertIn("CHCAP=131146 ", text)
         self.assertIn("BITMAP=8192 ", text)
         self.assertIn("LEDGER=512 ", text)

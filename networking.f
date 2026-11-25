@@ -6403,12 +6403,19 @@ _P256-SECRET-WORK /P256-SECRET-WORK 0 FILL
 \ allocation ends exactly after the final 32-byte hardware cleanup sink; no
 \ unrelated reserve or product-capacity limit is hidden in this workspace.
 
+\ The base point the secret path multiplies, affine and little-endian:
+\ P256-GX and P256-GY, or a peer's point already validated on the curve.
+\ Zero means the curve's base point.
+VARIABLE _P256S-BASE-X
+VARIABLE _P256S-BASE-Y
+
 -4301 CONSTANT _P256S-E-RANGE
 -4302 CONSTANT _P256S-E-ALIAS
 -4303 CONSTANT _P256S-E-SCALAR
 
 : _P256S-METADATA-WIPE ( -- )
-    0 _P256S-IN ! 0 _P256S-OUT-X ! 0 _P256S-OUT-Y ! ;
+    0 _P256S-IN ! 0 _P256S-OUT-X ! 0 _P256S-OUT-Y !
+    0 _P256S-BASE-X ! 0 _P256S-BASE-Y ! ;
 
 : _P256S-WORK-WIPE ( -- )
     _P256-SECRET-WORK /P256-SECRET-WORK 0 FILL ;
@@ -6425,8 +6432,8 @@ _P256-SECRET-WORK /P256-SECRET-WORK 0 FILL
     _P256S-OUT-Y ! _P256S-OUT-X ! _P256S-IN !
     _EC-ONE _P256S-ONE 32 MOVE
     P256-B  _P256S-B   32 MOVE
-    P256-GX _P256S-GX  32 MOVE
-    P256-GY _P256S-GY  32 MOVE ;
+    _P256S-BASE-X @ ?DUP 0= IF P256-GX THEN _P256S-GX 32 MOVE
+    _P256S-BASE-Y @ ?DUP 0= IF P256-GY THEN _P256S-GY 32 MOVE ;
 
 \ Fixed 32-byte range qualification and copy.  The final borrow from k-n is
 \ one exactly when k<n.  An all-byte OR rejects zero.  Invalid scalar bytes
@@ -8465,9 +8472,11 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 \  +1000   CLIENT-RANDOM  32    ClientHello.random, kept for TLS 1.2
 \  +1032   SERVER-RANDOM  32    ServerHello.random of a TLS 1.2 handshake
 \  +1064   MASTER         48    TLS 1.2 master secret (extended, RFC 7627)
-\  Total: 1112 bytes
+\  +1112   KX-GROUP       8     TLS 1.2 ECDHE group the server chose
+\  +1120   PEER-POINT     64    Its secp256r1 point: x, then y, little-endian
+\  Total: 1184 bytes
 
-1112 CONSTANT /TLS-CTX
+1184 CONSTANT /TLS-CTX
 16 VALUE TLS-MAX-CTX              \ set by NET-TABLES-INIT
 
 : TLS-CTX.STATE       ( ctx -- addr )       ;  \ +0
@@ -8518,6 +8527,8 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 : TLS-CTX.CLIENT-RANDOM ( ctx -- addr ) 1000 + ;
 : TLS-CTX.SERVER-RANDOM ( ctx -- addr ) 1032 + ;
 : TLS-CTX.MASTER     ( ctx -- addr ) 1064 + ;
+: TLS-CTX.KX-GROUP   ( ctx -- addr ) 1112 + ;
+: TLS-CTX.PEER-POINT ( ctx -- addr ) 1120 + ;
 
 -1 CONSTANT TLS-CLOSE-FREE
 0 CONSTANT TLS-CLOSE-NONE
@@ -9083,7 +9094,9 @@ VARIABLE _TAAS-NAME-LEN
 \ and expose only an opaque generational handle.  Inputs and outputs are
 \ little-endian Field values.  Scalar contents with admitted, non-aliasing
 \ spans run the same full path; an invalid scalar runs that path with the
-\ dummy scalar one and leaves both output spans unchanged.
+\ dummy scalar one and leaves both output spans unchanged.  The base point
+\ is the curve's, or for ECDH a peer's point its caller validated on the
+\ curve; the complete formulas take any such point.
 : _P256S-ARGS-STATUS ( scalar out-x out-y -- ior )
     _P256S-OUT-Y ! _P256S-OUT-X ! _P256S-IN !
     _P256S-IN @ 32 CALLER-SPAN-STATUS IF _P256S-E-RANGE EXIT THEN
@@ -9117,7 +9130,11 @@ VARIABLE _TAAS-NAME-LEN
     _P256S-OUT-Y @ 32 TLS-OWNER-CORE
     TLS-OWNER-DEPTH 1 CELLS + TLS-OWNER-CORE - _P256S-RANGES-OVERLAP? OR
     _P256S-OUT-X @ _P256S-OUTPUT-STATIC-ALIAS? OR
-    _P256S-OUT-Y @ _P256S-OUTPUT-STATIC-ALIAS? OR ;
+    _P256S-OUT-Y @ _P256S-OUTPUT-STATIC-ALIAS? OR
+    _P256S-BASE-X @ 32 _P256-SECRET-WORK /P256-SECRET-WORK
+    _P256S-RANGES-OVERLAP? OR
+    _P256S-BASE-Y @ 32 _P256-SECRET-WORK /P256-SECRET-WORK
+    _P256S-RANGES-OVERLAP? OR ;
 
 : _P256S-UNWIND ( throw -- )
     >R _P256S-CLEANUP TLS-OWNER-RELEASE R> THROW ;
@@ -9125,9 +9142,14 @@ VARIABLE _TAAS-NAME-LEN
 : _P256S-FINISH ( ior -- ior )
     >R _P256S-CLEANUP TLS-OWNER-RELEASE R> ;
 
-: _P256-SECRET-BASE-MUL-CHECKED ( scalar out-x out-y -- ior )
-    TLS-OWNER-TRY IF 2DROP DROP TLS-E-BUSY EXIT THEN
+: _P256-SECRET-MUL-CHECKED ( scalar base-x base-y out-x out-y -- ior )
+    TLS-OWNER-TRY IF 2DROP 2DROP DROP TLS-E-BUSY EXIT THEN
+    2SWAP _P256S-BASE-Y ! _P256S-BASE-X !
     _P256S-ARGS-STATUS DUP IF _P256S-FINISH EXIT THEN DROP
+    _P256S-BASE-X @ 32 CALLER-SPAN-STATUS
+    _P256S-BASE-Y @ 32 CALLER-SPAN-STATUS OR IF
+        _P256S-E-RANGE _P256S-FINISH EXIT
+    THEN
     _P256S-ARGS-ALIAS? IF _P256S-E-ALIAS _P256S-FINISH EXIT THEN
     ['] _P256S-SECRET-RUN CATCH DUP IF _P256S-UNWIND THEN DROP
     _P256S-RANGE-ACC @ IF
@@ -9138,6 +9160,9 @@ VARIABLE _TAAS-NAME-LEN
         _P256S-E-SCALAR
     THEN
     _P256S-FINISH ;
+
+: _P256-SECRET-BASE-MUL-CHECKED ( scalar out-x out-y -- ior )
+    >R >R P256-GX P256-GY R> R> _P256-SECRET-MUL-CHECKED ;
 
 \ --- RFC 6979 ECDSA-P256-SHA256 signing substrate ---
 \
@@ -10673,15 +10698,15 @@ VARIABLE _TDR-CLEN
 65281 CONSTANT TLS-SUITE-X25519-SHA3     \ 0xFF01 private
 
 \ TLS 1.2 suites a client may negotiate: RFC 9325's recommended set, ECDHE
-\ with AES-GCM and nothing else.  Each is offered after TLS 1.3's suite and
-\ is sealed only for a client context (TLS-CRYPTO-PROFILE).
+\ with AES-GCM, here its two AES-128-GCM suites with the SHA-256 PRF.  Each
+\ is offered after TLS 1.3's suite and is sealed only for a client context
+\ (TLS-CRYPTO-PROFILE).
 49199 CONSTANT TLS-SUITE-ECDHE-RSA-AES128     \ 0xC02F ..._RSA_WITH_AES_128_GCM_SHA256
 49195 CONSTANT TLS-SUITE-ECDHE-ECDSA-AES128   \ 0xC02B ..._ECDSA_WITH_AES_128_GCM_SHA256
-49200 CONSTANT TLS-SUITE-ECDHE-RSA-AES256     \ 0xC030 ..._RSA_WITH_AES_256_GCM_SHA384
-49196 CONSTANT TLS-SUITE-ECDHE-ECDSA-AES256   \ 0xC02C ..._ECDSA_WITH_AES_256_GCM_SHA384
 
 \ --- Named Groups for key_share ---
 29    CONSTANT TLS-GROUP-X25519       \ 0x001D
+23    CONSTANT TLS-GROUP-SECP256R1    \ 0x0017, TLS 1.2's ECDHE only
 65024 CONSTANT TLS-GROUP-HYBRID-PQ   \ 0xFE00 private X25519+ML-KEM-512
 
 0 CONSTANT TLS-HELLO-STANDARD
@@ -10703,29 +10728,23 @@ CREATE TLS-HS-KYBER-CT  768 ALLOT      \ peer Kyber ciphertext (from SH)
 0 CONSTANT TLS-HASH-NONE
 1 CONSTANT TLS-HASH-SHA256
 2 CONSTANT TLS-HASH-SHA3-256
-3 CONSTANT TLS-HASH-SHA384
 
 0 CONSTANT TLS-CRYPTO-NONE
 1 CONSTANT TLS-CRYPTO-AES128-SHA256
 2 CONSTANT TLS-CRYPTO-AES256-SHA3
-\ TLS 1.2: AES-128-GCM with the SHA-256 PRF, AES-256-GCM with SHA-384's.
+\ TLS 1.2: AES-128-GCM with the SHA-256 PRF.
 3 CONSTANT TLS-CRYPTO-12-AES128-SHA256
-4 CONSTANT TLS-CRYPTO-12-AES256-SHA384
 
 \ The TLS 1.2 profile a client's sealed suite and hash name, or none.
 : _TLS-CRYPTO-12-PROFILE ( ctx -- profile )
     DUP TLS-CTX.ROLE @ TLS-ROLE-CLIENT <> IF DROP TLS-CRYPTO-NONE EXIT THEN
     DUP TLS-CTX.SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES128 =
     SWAP TLS-SUITE-ECDHE-ECDSA-AES128 = OR
-    OVER TLS-CTX.HASH-ID @ TLS-HASH-SHA256 = AND IF
-        DROP TLS-CRYPTO-12-AES128-SHA256 EXIT
-    THEN
-    DUP TLS-CTX.SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES256 =
-    SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR
-    SWAP TLS-CTX.HASH-ID @ TLS-HASH-SHA384 = AND IF
-        TLS-CRYPTO-12-AES256-SHA384 EXIT
-    THEN
-    TLS-CRYPTO-NONE ;
+    SWAP TLS-CTX.HASH-ID @ TLS-HASH-SHA256 = AND IF
+        TLS-CRYPTO-12-AES128-SHA256
+    ELSE
+        TLS-CRYPTO-NONE
+    THEN ;
 
 : TLS-CRYPTO-PROFILE ( ctx -- profile )
     DUP 0= IF DROP TLS-CRYPTO-NONE EXIT THEN
@@ -10742,8 +10761,7 @@ CREATE TLS-HS-KYBER-CT  768 ALLOT      \ peer Kyber ciphertext (from SH)
     _TLS-CRYPTO-12-PROFILE ;
 
 \ Whether PROFILE is one of TLS 1.2's.
-: TLS-CRYPTO-12?  ( profile -- flag )
-    DUP TLS-CRYPTO-12-AES128-SHA256 = SWAP TLS-CRYPTO-12-AES256-SHA384 = OR ;
+: TLS-CRYPTO-12?  ( profile -- flag )  TLS-CRYPTO-12-AES128-SHA256 = ;
 
 VARIABLE _TCD-CTX
 VARIABLE _TCD-A
@@ -10779,9 +10797,6 @@ VARIABLE _TCD-CU
         DROP _TCD-A @ _TCD-AU @ _TCD-C @ SHA256
         EXIT
     THEN
-    DUP TLS-CRYPTO-12-AES256-SHA384 = IF
-        DROP _TCD-A @ _TCD-AU @ _TCD-C @ SHA384 EXIT
-    THEN
     TLS-CRYPTO-AES256-SHA3 = IF
         _TCD-A @ _TCD-AU @ _TCD-C @ SHA3 EXIT
     THEN
@@ -10794,8 +10809,6 @@ VARIABLE _TCD-CU
         DROP _TCD-A @ _TCD-AU @ _TCD-B @ _TCD-BU @ _TCD-C @
         HMAC-SHA256 EXIT
     THEN
-    \ WIP piece 6: HMAC-SHA384 waits on the shared SHA-2 HMAC decision.
-    DUP TLS-CRYPTO-12-AES256-SHA384 = IF DROP TLS-E-STATE EXIT THEN
     TLS-CRYPTO-AES256-SHA3 = IF
         _TCD-A @ _TCD-AU @ _TCD-B @ _TCD-BU @ _TCD-C @ HMAC EXIT
     THEN
@@ -10850,8 +10863,7 @@ VARIABLE _TCD-CU
     OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP TLS-OWNER-RELEASE 16 EXIT
     THEN
-    DUP TLS-CRYPTO-AES256-SHA3 =
-    SWAP TLS-CRYPTO-12-AES256-SHA384 = OR IF 32 ELSE 0 THEN
+    TLS-CRYPTO-AES256-SHA3 = IF 32 ELSE 0 THEN
     >R TLS-OWNER-RELEASE R> ;
 
 : (TLS-SET-AES-MODE) ( ctx -- ior )
@@ -10861,8 +10873,7 @@ VARIABLE _TCD-CU
     OVER TLS-CRYPTO-12-AES128-SHA256 = OR IF
         DROP 1 AES-KEY-MODE! TLS-E-OK _TLS-OWNER-RETURN EXIT
     THEN
-    DUP TLS-CRYPTO-AES256-SHA3 =
-    SWAP TLS-CRYPTO-12-AES256-SHA384 = OR IF
+    TLS-CRYPTO-AES256-SHA3 = IF
         0 AES-KEY-MODE! TLS-E-OK _TLS-OWNER-RETURN EXIT
     THEN
     TLS-E-STATE _TLS-OWNER-RETURN ;
@@ -10874,8 +10885,8 @@ VARIABLE _TCD-CU
 
 \ --- TLS 1.2 PRF (RFC 5246 section 5) ---
 \ TLS12-PRF ( ctx secret slen label llen seed seedlen out olen -- status )
-\   PRF(secret, label, seed) = P_hash(secret, label || seed), with the HMAC
-\   of the context's TLS 1.2 profile, SHA-256 or SHA-384:
+\   PRF(secret, label, seed) = P_hash(secret, label || seed), with
+\   HMAC-SHA-256, the hash of both suites a TLS 1.2 context may hold:
 \     A(1) = HMAC(secret, label || seed),  A(i+1) = HMAC(secret, A(i)),
 \     output = HMAC(secret, A(1) || label || seed) || HMAC(secret, A(2) ...
 \   cut to OLEN bytes.  Label and seed together take at most
@@ -10884,38 +10895,34 @@ VARIABLE _TCD-CU
 \   two randoms, and Finished's label and transcript hash.  Answers 0, or
 \   TLS-E-STATE for a context that holds no TLS 1.2 profile, or a bound.
 128 CONSTANT TLS12-PRF-INPUT-MAX
-CREATE _T12P-AB 48 TLS12-PRF-INPUT-MAX + ALLOT   \ A(i) || label || seed
-CREATE _T12P-OUT 48 ALLOT
+CREATE _T12P-AB 32 TLS12-PRF-INPUT-MAX + ALLOT   \ A(i) || label || seed
+CREATE _T12P-OUT 32 ALLOT
 VARIABLE _T12P-CTX
 VARIABLE _T12P-S
 VARIABLE _T12P-SU
-VARIABLE _T12P-H         \ the PRF hash's length
 VARIABLE _T12P-LSU       \ label || seed length
 VARIABLE _T12P-O
 VARIABLE _T12P-OU
 
 : _T12P-WIPE  ( -- )
-    _T12P-AB 48 TLS12-PRF-INPUT-MAX + 0 FILL  _T12P-OUT 48 0 FILL
+    _T12P-AB 32 TLS12-PRF-INPUT-MAX + 0 FILL  _T12P-OUT 32 0 FILL
     0 _T12P-CTX ! 0 _T12P-S ! 0 _T12P-SU ! 0 _T12P-O ! 0 _T12P-OU ! ;
 
 : _T12P-HMAC  ( msg mlen -- status )
     >R >R _T12P-CTX @ _T12P-S @ _T12P-SU @ R> R> _T12P-OUT TLS-HMAC ;
 
 : (TLS12-PRF)  ( -- status )
-    _T12P-CTX @ TLS-CRYPTO-PROFILE
-    DUP TLS-CRYPTO-12-AES128-SHA256 = IF DROP 32
-    ELSE TLS-CRYPTO-12-AES256-SHA384 = IF 48 ELSE TLS-E-STATE EXIT THEN
-    THEN _T12P-H !
+    _T12P-CTX @ TLS-CRYPTO-PROFILE TLS-CRYPTO-12? 0= IF TLS-E-STATE EXIT THEN
     \ A(1)
-    _T12P-AB _T12P-H @ + _T12P-LSU @ _T12P-HMAC ?DUP IF EXIT THEN
-    _T12P-OUT _T12P-AB _T12P-H @ CMOVE
+    _T12P-AB 32 + _T12P-LSU @ _T12P-HMAC ?DUP IF EXIT THEN
+    _T12P-OUT _T12P-AB 32 CMOVE
     BEGIN _T12P-OU @ 0> WHILE
-        _T12P-AB _T12P-H @ _T12P-LSU @ + _T12P-HMAC ?DUP IF EXIT THEN
-        _T12P-OUT _T12P-O @ _T12P-OU @ _T12P-H @ MIN CMOVE
-        _T12P-OU @ _T12P-H @ MIN DUP _T12P-O +!  NEGATE _T12P-OU +!
+        _T12P-AB 32 _T12P-LSU @ + _T12P-HMAC ?DUP IF EXIT THEN
+        _T12P-OUT _T12P-O @ _T12P-OU @ 32 MIN CMOVE
+        _T12P-OU @ 32 MIN DUP _T12P-O +!  NEGATE _T12P-OU +!
         _T12P-OU @ 0> IF
-            _T12P-AB _T12P-H @ _T12P-HMAC ?DUP IF EXIT THEN
-            _T12P-OUT _T12P-AB _T12P-H @ CMOVE
+            _T12P-AB 32 _T12P-HMAC ?DUP IF EXIT THEN
+            _T12P-OUT _T12P-AB 32 CMOVE
         THEN
     REPEAT 0 ;
 
@@ -10928,20 +10935,14 @@ VARIABLE _T12P-OU
     _T12P-SU @ 0< OR 3 PICK 0< OR OVER 0< OR IF
         2DROP 2DROP _T12P-WIPE TLS-E-STATE EXIT
     THEN
-    \ label || seed after the slot of the largest A(i); the slot used is
-    \ the profile's hash length, so the input moves next to it.
-    2SWAP DUP >R _T12P-AB 48 + SWAP CMOVE
-    _T12P-AB 48 + R> + SWAP CMOVE
-    \ Move label || seed down to follow a 32-byte A(i) when SHA-256 is used.
-    _T12P-CTX @ TLS-CRYPTO-PROFILE TLS-CRYPTO-12-AES128-SHA256 = IF
-        _T12P-AB 48 + _T12P-AB 32 + _T12P-LSU @ CMOVE
-    THEN
+    \ label || seed after the slot of A(i).
+    2SWAP DUP >R _T12P-AB 32 + SWAP CMOVE
+    _T12P-AB 32 + R> + SWAP CMOVE
     (TLS12-PRF) _T12P-WIPE ;
 
-\ The TLS 1.2 PRF hash's length for CTX: 32, 48, or 0 for no TLS 1.2 profile.
+\ The TLS 1.2 PRF hash's length for CTX: 32, or 0 for no TLS 1.2 profile.
 : TLS12-HASH-LEN  ( ctx -- n )
-    TLS-CRYPTO-PROFILE DUP TLS-CRYPTO-12-AES128-SHA256 = IF DROP 32 EXIT THEN
-    TLS-CRYPTO-12-AES256-SHA384 = IF 48 ELSE 0 THEN ;
+    TLS-CRYPTO-PROFILE TLS-CRYPTO-12? IF 32 ELSE 0 THEN ;
 
 \ --- Scratch Buffers for Handshake ---
 \ RFC 8446 HkdfLabel: uint16 length + uint8 label + uint8 context.
@@ -10954,7 +10955,7 @@ VARIABLE TLS-HS-TR-LEN
 VARIABLE TLS-HS-TR-ERROR
 
 \ The handshake transcript's hash with the PRF's hash, in _T12-HASH.
-CREATE _T12-HASH 48 ALLOT
+CREATE _T12-HASH 32 ALLOT
 : _T12-TRANSCRIPT-HASH  ( ctx -- status )
     TLS-HS-TR-ERROR @ IF DROP TLS-E-STATE EXIT THEN
     TLS-HS-TRANSCRIPT TLS-HS-TR-LEN @ _T12-HASH TLS-HASH ;
@@ -12970,7 +12971,7 @@ CREATE _TLS-SUPPLIED-HASH 32 ALLOT
         DUP TLS-CTX.S-HS-TRAFFIC 32 0 FILL
         TLS-CTX.MASTER 48 0 FILL
     THEN
-    _T12-HASH 48 0 FILL
+    _T12-HASH 32 0 FILL
     TLS-TEMP-SECRET 32 0 FILL TLS-TEMP-SECRET2 32 0 FILL
     _TLS-SUPPLIED-HASH 32 0 FILL
     TLS-FINISHED-KEY 32 0 FILL TLS-VERIFY-DATA 32 0 FILL
@@ -13234,14 +13235,18 @@ VARIABLE _TCV-PKCS1                   \ RSA signs with PKCS #1 v1.5, not PSS
 
 \ --- TLS 1.2 ServerKeyExchange (RFC 5246 7.4.3, RFC 8422 5.4) ---
 \ TLS12-VERIFY-KEY-EXCHANGE ( ctx msg mlen -- flag )
-\   ECDHE parameters: named_curve (3) with x25519, the only group ClientHello
-\   offers, and its 32-byte point; then a signature over client_random,
-\   server_random and those parameters, by a scheme ClientHello offered:
-\   ECDSA with SHA-256 or SHA-384 under the leaf's EC key, whichever its
-\   curve, or RSA-PSS or PKCS #1 v1.5 with SHA-256, -384 or -512 under its
-\   RSA key.  Nothing signs with SHA-1.  On success the server's point is
-\   kept as the peer's public key.  Answers 0, or -1.
+\   ECDHE parameters: named_curve (3) with one of the groups ClientHello
+\   offers, x25519 and its 32-byte point or secp256r1 and its 65-byte
+\   uncompressed point, which must lie on the curve; then a signature over
+\   client_random, server_random and those parameters, by a scheme
+\   ClientHello offered: ECDSA with SHA-256 or SHA-384 under the leaf's EC
+\   key, whichever its curve, or RSA-PSS or PKCS #1 v1.5 with SHA-256, -384
+\   or -512 under its RSA key.  Nothing signs with SHA-1.  On success the
+\   group and the server's point are kept for the client's flight.
+\   Answers 0, or -1.
 VARIABLE _T12K-KIND      \ 1 an EC key, 2 an RSA key
+VARIABLE _T12K-PU        \ the server's point's length
+CREATE _T12K-POINT-LE 64 ALLOT   \ a secp256r1 point: x, then y, little-endian
 
 \ The scheme's digest length, key kind and whether RSA signs with PKCS #1
 \ v1.5; 0 0 0 for a scheme ClientHello did not offer.
@@ -13261,27 +13266,46 @@ VARIABLE _T12K-KIND      \ 1 an EC key, 2 an RSA key
     DUP X509-KEY-P256 = OVER X509-KEY-P384 = OR IF DROP 1 EXIT THEN
     X509-KEY-RSA = IF 2 ELSE 0 THEN ;
 
+\ The server's point, at offset 8: x25519's 32 bytes, or secp256r1's 65,
+\ checked on the curve and kept little-endian.  Answers its length, or 0.
+: _T12K-POINT  ( -- u )
+    _TCV-MSG @ 5 + _BE16@ DUP TLS-GROUP-X25519 = IF
+        DROP _TCV-MSG @ 7 + C@ 32 = IF 32 ELSE 0 THEN EXIT
+    THEN
+    TLS-GROUP-SECP256R1 <> IF 0 EXIT THEN
+    _TCV-MSG @ 7 + C@ 65 <> IF 0 EXIT THEN
+    _TCV-MSG @ 8 + _EPV-PUBKEY-VALID? 0= IF 0 EXIT THEN
+    _EPV-QX _T12K-POINT-LE 32 MOVE  _EPV-QY _T12K-POINT-LE 32 + 32 MOVE
+    65 ;
+
 : TLS12-VERIFY-KEY-EXCHANGE  ( ctx msg mlen -- flag )
     _TCV-MLEN ! _TCV-MSG ! _TCV-CTX !
     _TCV-MLEN @ 52 < IF -1 EXIT THEN
     _TCV-MSG @ C@ TLSHT-SERVER-KEY-EXCHANGE <> IF -1 EXIT THEN
     _TCV-MSG @ 1+ _BE24@ _TCV-MLEN @ 4 - <> IF -1 EXIT THEN
     _TCV-MSG @ 4 + C@ 3 <> IF -1 EXIT THEN                \ named_curve
-    _TCV-MSG @ 5 + _BE16@ TLS-GROUP-X25519 <> IF -1 EXIT THEN
-    _TCV-MSG @ 7 + C@ 32 <> IF -1 EXIT THEN
-    _TCV-MSG @ 40 + _BE16@ _T12K-SCHEME _TCV-PKCS1 ! _T12K-KIND ! _TCV-HU !
-    _TCV-HU @ 0= IF -1 EXIT THEN
-    _TCV-MSG @ 42 + _BE16@ _TCV-SIG-U !
-    _TCV-SIG-U @ 44 + _TCV-MLEN @ <> IF -1 EXIT THEN
-    _TCV-MSG @ 44 + _TCV-SIG-A !
+    \ The point and the signature's scheme and length lie in the message.
+    _TCV-MSG @ 7 + C@ 12 + _TCV-MLEN @ > IF -1 EXIT THEN
+    _T12K-POINT DUP _T12K-PU ! 0= IF -1 EXIT THEN
+    _TCV-MSG @ 8 + _T12K-PU @ +
+    DUP _BE16@ _T12K-SCHEME _TCV-PKCS1 ! _T12K-KIND ! _TCV-HU !
+    _TCV-HU @ 0= IF DROP -1 EXIT THEN
+    2 + DUP _BE16@ _TCV-SIG-U !  2 + _TCV-SIG-A !
+    _TCV-SIG-U @ _T12K-PU @ 12 + + _TCV-MLEN @ <> IF -1 EXIT THEN
     _T12K-LEAF-KIND _T12K-KIND @ <> IF -1 EXIT THEN
     _TLS-SERVER-PUBKEY-ALGO @ _TCV-KEY !
     _TCV-SIG-LENGTH? 0= IF -1 EXIT THEN
     \ client_random || server_random lie together in the context.
-    _TCV-CTX @ TLS-CTX.CLIENT-RANDOM 64  _TCV-MSG @ 4 + 36
+    _TCV-CTX @ TLS-CTX.CLIENT-RANDOM 64  _TCV-MSG @ 4 + _T12K-PU @ 4 +
     _TCV-HASH _TCV-HU @ _RSA-HASH2 IF -1 EXIT THEN
     _TCV-VERIFY DUP IF EXIT THEN DROP
-    _TCV-MSG @ 8 + _TCV-CTX @ TLS-CTX.PEER-PUBKEY 32 CMOVE
+    _T12K-PU @ 32 = IF
+        _TCV-MSG @ 8 + _TCV-CTX @ TLS-CTX.PEER-PUBKEY 32 CMOVE
+        TLS-GROUP-X25519
+    ELSE
+        _T12K-POINT-LE _TCV-CTX @ TLS-CTX.PEER-POINT 64 CMOVE
+        TLS-GROUP-SECP256R1
+    THEN _TCV-CTX @ TLS-CTX.KX-GROUP !
     0 ;
 
 \ --- Transcript Management ---
@@ -14270,10 +14294,10 @@ VARIABLE _TBCH-FIXED
     DUP 0< SWAP TLS-ALPN-NAME-MAX > OR IF 0 0 EXIT THEN
     \ Compute and bound the complete record before changing any TLS state.
     \ Fixed extension bytes, then the fixed body.  The standard hello also
-    \ offers TLS 1.2: four more suites, a second version, PKCS #1 schemes
-    \ for a ServerKeyExchange, and ec_point_formats, extended_master_secret
-    \ and renegotiation_info.
-    _TBCH-HYBRID @ IF 927 77 ELSE 112 83 THEN
+    \ offers TLS 1.2: two more suites, a second version, PKCS #1 schemes
+    \ for a ServerKeyExchange, secp256r1 for its ECDHE, and
+    \ ec_point_formats, extended_master_secret and renegotiation_info.
+    _TBCH-HYBRID @ IF 927 77 ELSE 114 79 THEN
     _TBCH-FIXED !
     TLS-SNI-LEN @ 0> IF TLS-SNI-LEN @ 9 + + THEN
     _TBCH-CTX @ TLS-CTX.ALPN-NAME-LEN @ ?DUP IF 7 + + THEN
@@ -14316,7 +14340,7 @@ VARIABLE _TBCH-FIXED
     32 _TBCH-C!                                    \ [43] sid_len=32
     32 0 DO RANDOM8 _TBCH-C! LOOP                 \ [44-75] sid
     0 _TBCH-C!
-    _TBCH-HYBRID @ IF 4 ELSE 10 THEN _TBCH-C!     \ cipher suites length
+    _TBCH-HYBRID @ IF 4 ELSE 6 THEN _TBCH-C!      \ cipher suites length
     19 _TBCH-C!  1 _TBCH-C!                       \ [78-79] 0x1301 (standard)
     _TBCH-HYBRID @ IF
         255 _TBCH-C!  1 _TBCH-C!                  \ 0xFF01 private suite
@@ -14324,8 +14348,6 @@ VARIABLE _TBCH-FIXED
         \ TLS 1.2's suites, ECDHE_RSA with AES-128 first (RFC 9325 4.2.1).
         TLS-SUITE-ECDHE-RSA-AES128 _TBCH-W!
         TLS-SUITE-ECDHE-ECDSA-AES128 _TBCH-W!
-        TLS-SUITE-ECDHE-RSA-AES256 _TBCH-W!
-        TLS-SUITE-ECDHE-ECDSA-AES256 _TBCH-W!
     THEN
     1 _TBCH-C!                                     \ comp_len=1
     0 _TBCH-C!                                     \ null compression
@@ -14413,16 +14435,19 @@ VARIABLE _TBCH-FIXED
     4 _TBCH-C!  1  _TBCH-C!                       \ RSA-PKCS1-SHA256 (0x0401)
     5 _TBCH-C!  1  _TBCH-C!                       \ RSA-PKCS1-SHA384 (0x0501)
     6 _TBCH-C!  1  _TBCH-C!                       \ RSA-PKCS1-SHA512 (0x0601)
-    \ 6. supported_groups (0x000A)
+    \ 6. supported_groups (0x000A): two groups in either hello
     0 _TBCH-C!  10 _TBCH-C!                       \ type = 0x000A
-    0 _TBCH-C!  _TBCH-HYBRID @ IF 6 ELSE 4 THEN _TBCH-C!
-    0 _TBCH-C!  _TBCH-HYBRID @ IF 4 ELSE 2 THEN _TBCH-C!
+    0 _TBCH-C!  6 _TBCH-C!                        \ ext_len = 6
+    0 _TBCH-C!  4 _TBCH-C!                        \ list_len = 4
     _TBCH-HYBRID @ IF
         TLS-GROUP-HYBRID-PQ DUP 8 RSHIFT _TBCH-C!
         255 AND _TBCH-C!
     THEN
     0 _TBCH-C!  29 _TBCH-C!                       \ x25519 (0x001D)
     _TBCH-HYBRID @ 0= IF
+        \ TLS 1.2's ECDHE may also use secp256r1 (RFC 9325 4.2.1), after
+        \ x25519; TLS 1.3's key_share stays x25519's alone.
+        0 _TBCH-C!  23 _TBCH-C!                   \ secp256r1 (0x0017)
         \ For TLS 1.2 (RFC 9325 3.5, 4.2.1): uncompressed points only,
         \ the extended master secret, and an empty renegotiation_info.
         0 _TBCH-C!  11 _TBCH-C!                   \ ec_point_formats (0x000B)
@@ -14488,14 +14513,13 @@ VARIABLE _TPSH-SEEN-KEYSHARE
 
 \ --- TLS 1.2 ServerHello (RFC 5246 7.4.1.3, RFC 9325) ---
 \ A ServerHello without supported_versions negotiates TLS 1.2, which this
-\ client accepts only with one of the four suites it offered, no
+\ client accepts only with one of the two suites it offered, no
 \ compression, the extended master secret and an empty
 \ renegotiation_info, and only extensions it asked for.  A server random
 \ that ends in RFC 8446's downgrade sentinel is refused, since this client
 \ offered TLS 1.3.
 : TLS-SUITE-12?  ( suite -- flag )
-    DUP TLS-SUITE-ECDHE-RSA-AES128 = OVER TLS-SUITE-ECDHE-ECDSA-AES128 = OR
-    OVER TLS-SUITE-ECDHE-RSA-AES256 = OR SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR ;
+    DUP TLS-SUITE-ECDHE-RSA-AES128 = SWAP TLS-SUITE-ECDHE-ECDSA-AES128 = OR ;
 
 CREATE TLS12-DOWNGRADE  68 C, 79 C, 87 C, 78 C, 71 C, 82 C, 68 C,  \ "DOWNGRD"
 
@@ -14539,6 +14563,15 @@ VARIABLE _T12SH-P
     DROP 2DROP 0 ;
 
 \ Every extension of the ServerHello's block, under TLS 1.2's rules.
+\ Whether the one name ClientHello offered is http/1.1.
+: _T12SH-HTTP11-OFFERED?  ( -- flag )
+    _TPSH-CTX @ TLS-CTX.ALPN-NAME-LEN @ /TLS-ALPN-HTTP11-NAME = IF
+        _TPSH-CTX @ TLS-CTX.ALPN-NAME TLS-ALPN-HTTP11-NAME
+        /TLS-ALPN-HTTP11-NAME _XC-BYTES=
+    ELSE
+        0
+    THEN ;
+
 : _T12SH-EXTS  ( -- flag )
     0 _T12SH-SEEN ! 0 _T12SH-ALPN-LEN !
     _TPSH-EEND @ _TPSH-EXTLEN @ - _T12SH-P !
@@ -14553,6 +14586,12 @@ VARIABLE _T12SH-P
     REPEAT
     _T12SH-SEEN @ _T12SH-EMS AND 0= IF -1 EXIT THEN
     _T12SH-SEEN @ _T12SH-RI AND 0= IF -1 EXIT THEN
+    \ A TLS 1.2 server may answer no ALPN, and HTTPS then runs HTTP/1.1, so
+    \ an offer of http/1.1 stands as selected.  An answer the server does
+    \ send must still be the one name offered, as in TLS 1.3.
+    _T12SH-SEEN @ _T12SH-ALPN AND 0= _T12SH-HTTP11-OFFERED? AND IF
+        _TPSH-CTX @ -1 /TLS-ALPN-HTTP11-NAME _TLS-ALPN-SETTLE EXIT
+    THEN
     _TPSH-CTX @ _T12SH-SEEN @ _T12SH-ALPN AND 0<> _T12SH-ALPN-LEN @
     _TLS-ALPN-SETTLE ;
 
@@ -14565,12 +14604,7 @@ VARIABLE _T12SH-P
     _T12SH-EXTS IF -1 EXIT THEN
     _TPSH-MSG @ 6 + _TPSH-CTX @ TLS-CTX.SERVER-RANDOM 32 CMOVE
     \ HASH-ID first and SUITE last, as for TLS 1.3.
-    _TPSH-SUITE @ DUP TLS-SUITE-ECDHE-RSA-AES256 =
-    SWAP TLS-SUITE-ECDHE-ECDSA-AES256 = OR IF
-        TLS-HASH-SHA384
-    ELSE
-        TLS-HASH-SHA256
-    THEN _TPSH-CTX @ TLS-CTX.HASH-ID !
+    TLS-HASH-SHA256 _TPSH-CTX @ TLS-CTX.HASH-ID !
     _TPSH-SUITE @ _TPSH-CTX @ TLS-CTX.SUITE !
     0 ;
 
@@ -15089,8 +15123,9 @@ VARIABLE _TPHM-NEXT
 \ (RFC 5246 6.3, 7.4.7, 7.4.9 and 8.1; RFC 7627; RFC 8422 5.7)
 \ Once ServerHelloDone arrived, TLS12-CLIENT-FLIGHT ( ctx rec -- reclen )
 \ builds the client's whole flight into REC: ClientKeyExchange with a fresh
-\ X25519 point, ChangeCipherSpec, and Finished sealed under the new keys.
-\ The premaster secret is the X25519 shared secret; the master secret is
+\ point of the group the server chose, ChangeCipherSpec, and Finished sealed
+\ under the new keys.  The premaster secret is the shared secret: X25519's,
+\ or the x of secp256r1's shared point (RFC 8422 5.10); the master secret is
 \ the extended one, PRF(premaster, "extended master secret",
 \ Hash(ClientHello .. ClientKeyExchange)); the key block gives each
 \ direction its AES key and its 4-byte GCM salt.  The read keys serve only
@@ -15099,7 +15134,13 @@ VARIABLE _TPHM-NEXT
 CREATE _T12F-KB 80 ALLOT      \ key block: two keys of up to 32 bytes, two salts
 CREATE _T12F-SEED 64 ALLOT    \ server_random || client_random
 CREATE _T12F-PMS 32 ALLOT
-CREATE _T12F-CKE 37 ALLOT     \ ClientKeyExchange
+CREATE _T12F-CKE 70 ALLOT     \ ClientKeyExchange, its point up to 65 bytes
+VARIABLE _T12F-CKE-U
+CREATE _T12F-K 32 ALLOT       \ a secp256r1 scalar, little-endian
+CREATE _T12F-QX 32 ALLOT      \ its point k*G
+CREATE _T12F-QY 32 ALLOT
+CREATE _T12F-SX 32 ALLOT      \ the shared point k*Q
+CREATE _T12F-SY 32 ALLOT
 CREATE _T12F-FIN 16 ALLOT     \ client Finished
 CREATE _T12F-HDR 5 ALLOT
 CREATE _T12-EXPECT 12 ALLOT   \ the server Finished's verify_data
@@ -15112,7 +15153,8 @@ VARIABLE _T12V-OUT
 
 : _T12F-WIPE  ( -- )
     _T12F-KB 80 0 FILL  _T12F-SEED 64 0 FILL  _T12F-PMS 32 0 FILL
-    _T12F-FIN 16 0 FILL  X25519-PRIV 32 0 FILL  X25519-SHARED 32 0 FILL ;
+    _T12F-FIN 16 0 FILL  X25519-PRIV 32 0 FILL  X25519-SHARED 32 0 FILL
+    _T12F-K 32 0 FILL  _T12F-SX 32 0 FILL  _T12F-SY 32 0 FILL ;
 
 \ verify_data for LABEL over the transcript so far: 12 bytes at OUT.
 : _T12-VERIFY-DATA  ( ctx label-a label-u out -- status )
@@ -15143,6 +15185,45 @@ VARIABLE _T12V-OUT
     0 _T12F-CTX @ TLS-CTX.WR-SEQ !  0 _T12F-CTX @ TLS-CTX.RD-SEQ !
     0 ;
 
+\ 32 bytes from SRC to DST in the other byte order.
+: _T12F-REVERSE  ( src dst -- )
+    32 0 DO OVER 31 I - + C@ OVER I + C! LOOP 2DROP ;
+
+\ x25519: a fresh key pair, the shared secret, and ClientKeyExchange with
+\ the client's 32-byte point.  Answers 0, or -1.
+: _T12F-X25519  ( -- flag )
+    X25519-KEYGEN
+    _T12F-CTX @ TLS-CTX.PEER-PUBKEY X25519-DH
+    X25519-SHARED _BN256-ZERO? IF -1 EXIT THEN
+    X25519-SHARED _T12F-PMS 32 CMOVE
+    TLSHT-CLIENT-KEY-EXCHANGE _T12F-CKE C!
+    0 _T12F-CKE 1+ C!  0 _T12F-CKE 2 + C!  33 _T12F-CKE 3 + C!
+    32 _T12F-CKE 4 + C!  X25519-PUB _T12F-CKE 5 + 32 CMOVE
+    37 _T12F-CKE-U !  0 ;
+
+\ secp256r1: a fresh scalar, drawn again when it falls outside [1, n-1],
+\ multiplied by the base point for the client's point and by the server's
+\ point for the shared one, both on the fixed-schedule secret path; the
+\ premaster secret is the shared point's x, and ClientKeyExchange carries
+\ the client's point uncompressed.  Answers 0, or -1.
+: _T12F-P256  ( -- flag )
+    BEGIN
+        32 0 DO RANDOM8 _T12F-K I + C! LOOP
+        _T12F-K _T12F-QX _T12F-QY _P256-SECRET-BASE-MUL-CHECKED
+        DUP _P256S-E-SCALAR =
+    WHILE DROP REPEAT
+    IF -1 EXIT THEN
+    _T12F-K _T12F-CTX @ TLS-CTX.PEER-POINT DUP 32 +
+    _T12F-SX _T12F-SY _P256-SECRET-MUL-CHECKED IF -1 EXIT THEN
+    _T12F-SX _BN256-ZERO? IF -1 EXIT THEN
+    _T12F-SX _T12F-PMS _T12F-REVERSE
+    TLSHT-CLIENT-KEY-EXCHANGE _T12F-CKE C!
+    0 _T12F-CKE 1+ C!  0 _T12F-CKE 2 + C!  66 _T12F-CKE 3 + C!
+    65 _T12F-CKE 4 + C!  4 _T12F-CKE 5 + C!
+    _T12F-QX _T12F-CKE 6 + _T12F-REVERSE
+    _T12F-QY _T12F-CKE 38 + _T12F-REVERSE
+    70 _T12F-CKE-U !  0 ;
+
 : _T12F-PUT  ( a u -- )  _T12F-REC @ _T12F-POS @ + SWAP DUP _T12F-POS +! CMOVE ;
 
 : _T12F-HEADER  ( type u -- )
@@ -15158,16 +15239,16 @@ VARIABLE _T12V-OUT
     _T12F-CTX @ TLS-RECORD-12? 0= IF 0 EXIT THEN
     \ ServerHelloDone ends the server's flight: nothing may follow it.
     TLS-HS-RBUF-LEN @ IF 0 EXIT THEN
-    \ A fresh X25519 key pair and the premaster secret.
-    X25519-KEYGEN
-    _T12F-CTX @ TLS-CTX.PEER-PUBKEY X25519-DH
-    X25519-SHARED _BN256-ZERO? IF _T12F-WIPE 0 EXIT THEN
-    X25519-SHARED _T12F-PMS 32 CMOVE
-    \ ClientKeyExchange carries the client's point.
-    TLSHT-CLIENT-KEY-EXCHANGE _T12F-CKE C!
-    0 _T12F-CKE 1+ C!  0 _T12F-CKE 2 + C!  33 _T12F-CKE 3 + C!
-    32 _T12F-CKE 4 + C!  X25519-PUB _T12F-CKE 5 + 32 CMOVE
-    _T12F-CKE 37 TLS-TR-APPEND TLS-HS-TR-ERROR @ IF _T12F-WIPE 0 EXIT THEN
+    \ A fresh key pair of the server's group, the premaster secret, and
+    \ ClientKeyExchange with the client's point.
+    _T12F-CTX @ TLS-CTX.KX-GROUP @ CASE
+        TLS-GROUP-X25519 OF _T12F-X25519 ENDOF
+        TLS-GROUP-SECP256R1 OF _T12F-P256 ENDOF
+        >R -1 R>
+    ENDCASE
+    _T12F-CTX @ TLS-CTX.PEER-POINT 64 0 FILL
+    IF _T12F-WIPE 0 EXIT THEN
+    _T12F-CKE _T12F-CKE-U @ TLS-TR-APPEND TLS-HS-TR-ERROR @ IF _T12F-WIPE 0 EXIT THEN
     _T12F-MASTER IF _T12F-WIPE 0 EXIT THEN
     _T12F-KEYS IF _T12F-WIPE 0 EXIT THEN
     \ Finished over the transcript through ClientKeyExchange; the server's
@@ -15179,7 +15260,7 @@ VARIABLE _T12V-OUT
     THEN
     _T12F-FIN 16 TLS-TR-APPEND TLS-HS-TR-ERROR @ IF _T12F-WIPE 0 EXIT THEN
     \ The flight: ClientKeyExchange in clear, ChangeCipherSpec, Finished.
-    TLS-CT-HANDSHAKE 37 _T12F-HEADER  _T12F-CKE 37 _T12F-PUT
+    TLS-CT-HANDSHAKE _T12F-CKE-U @ _T12F-HEADER  _T12F-CKE _T12F-CKE-U @ _T12F-PUT
     TLS-CT-CCS 1 _T12F-HEADER  1 _T12F-HDR C!  _T12F-HDR 1 _T12F-PUT
     _T12F-CTX @ TLS-CT-HANDSHAKE _T12F-FIN 16 _T12F-REC @ _T12F-POS @ +
     (TLS-ENCRYPT-RECORD) DUP 0= IF _T12F-WIPE EXIT THEN _T12F-POS +!
@@ -19315,7 +19396,7 @@ VARIABLE SOCK-TABLE   0 SOCK-TABLE !
 \
 \  Budget: we reserve up to 25% of XMEM for networking tables.
 \    Logical cost = /TCB + /TLS-CTX + /TLS-RX-WORKSPACE
-\                 + 2×/SOCK = 238440 bytes per connection.
+\                 + 2×/SOCK = 238512 bytes per connection.
 \    XMEM normalizes each table allocation independently to 16 bytes, so
 \    capacity uses the exact aggregate rather than flooring this quotient.
 \

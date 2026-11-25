@@ -3,8 +3,8 @@
 The guest boots KDOS with its network stack on the simulator, trusts a test
 root of these tests' own, and connects with TLS-CONNECT to a server on this
 host's loopback, which Python's ssl module runs: TLS 1.2 with each kind of
-key the recommended suites take, TLS 1.3, and servers the client must
-refuse.  It sends a request, reads the reply and closes.  The openssl
+key the recommended suites take, its ECDHE on x25519 or secp256r1, TLS
+1.3, and servers the client must refuse.  It sends a request, reads the reply and closes.  The openssl
 command's own server runs one more TLS 1.3 connection, which updates its
 keys and asks the client to update its own between two requests, since
 Python's ssl module sends no KeyUpdate.  Nothing here reaches the internet:
@@ -120,7 +120,8 @@ def _identity(kind: str):
 class _Server:
     """One TLS connection on this host's loopback, served by OpenSSL."""
 
-    def __init__(self, tmp: Path, kind: str, *, minimum, maximum, ciphers=None):
+    def __init__(self, tmp: Path, kind: str, *, minimum, maximum, ciphers=None,
+                 group: str = "X25519"):
         leaf, leaf_key, root, self.trust = _identity(kind)
         chain = tmp / "chain.pem"
         chain.write_bytes(_pem(leaf) + _pem(root))
@@ -134,7 +135,7 @@ class _Server:
         self.context.load_cert_chain(chain, key)
         if ciphers is not None:
             self.context.set_ciphers(ciphers)
-        self.context.set_ecdh_curve("X25519")
+        self.context.set_ecdh_curve(group)
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -278,23 +279,24 @@ class _KeyUpdateServer:
 
 
 # An ECDSA certificate's curve must be among the client's supported_groups
-# in TLS 1.2 (RFC 8422 section 5.1.1), and this client offers x25519 alone,
-# so OpenSSL will not use such a certificate: open, P-256 and P-384 to add.
-_ECDSA_CURVE_NOT_OFFERED = pytest.mark.xfail(
+# in TLS 1.2 (RFC 8422 section 5.1.1), and this client offers x25519 and
+# secp256r1, so OpenSSL will not use a P-384 certificate.
+_P384_CURVE_NOT_OFFERED = pytest.mark.xfail(
     strict=True,
-    reason="supported_groups names x25519 only, so OpenSSL picks no ECDSA certificate")
+    reason="supported_groups names x25519 and secp256r1, so OpenSSL picks no P-384 certificate")
 
 
-@pytest.mark.parametrize("kind, ciphers, suite", [
-    ("rsa2048", "ECDHE-RSA-AES128-GCM-SHA256", 0xC02F),
-    pytest.param("p256", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B,
-                 marks=_ECDSA_CURVE_NOT_OFFERED),
-    pytest.param("p384", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B,
-                 marks=_ECDSA_CURVE_NOT_OFFERED),
+@pytest.mark.parametrize("kind, ciphers, suite, group", [
+    ("rsa2048", "ECDHE-RSA-AES128-GCM-SHA256", 0xC02F, "X25519"),
+    ("rsa2048", "ECDHE-RSA-AES128-GCM-SHA256", 0xC02F, "prime256v1"),
+    ("p256", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B, "X25519"),
+    ("p256", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B, "prime256v1"),
+    pytest.param("p384", "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02B, "X25519",
+                 marks=_P384_CURVE_NOT_OFFERED),
 ])
-def test_tls12_with_openssl(tmp_path, kind, ciphers, suite):
+def test_tls12_with_openssl(tmp_path, kind, ciphers, suite, group):
     server = _Server(tmp_path, kind, minimum=ssl.TLSVersion.TLSv1_2,
-                     maximum=ssl.TLSVersion.TLSv1_2, ciphers=ciphers)
+                     maximum=ssl.TLSVersion.TLSv1_2, ciphers=ciphers, group=group)
     outcome = _connect(tmp_path, server)
     assert outcome["trust"] == 0
     assert outcome["ctx"] != 0, outcome
@@ -349,6 +351,8 @@ def test_tls13_follows_openssl_key_updates(tmp_path):
     (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2, "ECDHE-RSA-AES128-SHA256"),
     # Static RSA key transport alone.
     (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2, "AES128-GCM-SHA256"),
+    # AES-256-GCM alone: the client offers AES-128-GCM's two suites.
+    (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2, "ECDHE-RSA-AES256-GCM-SHA384"),
     # TLS 1.1 at most.
     (ssl.TLSVersion.TLSv1_1, ssl.TLSVersion.TLSv1_1, "ALL:@SECLEVEL=0"),
 ])
