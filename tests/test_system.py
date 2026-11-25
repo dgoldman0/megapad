@@ -32004,7 +32004,8 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
         self.assertIn("R=0 ", text)
 
     def test_tls_recv_discards_coalesced_new_session_tickets(self):
-        """Complete authenticated tickets are validated, discarded, and skipped."""
+        """Complete authenticated tickets are validated and discarded, and the
+        same receive reads on to the application data behind them."""
         ticket_a = self._new_session_ticket(
             nonce=b"\xaa\xbb", ticket=b"one",
             extensions=(
@@ -32017,23 +32018,23 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
             ("TLS-CT-APP-DATA", b"OK"),
         ]) + [
             "CREATE ph-out 8 ALLOT",
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  ticket=" .',
+            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  app=" .',
             'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
             'test-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
             'test-ctx @ TLS-CTX.ERROR @ ."  error=" .',
             'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  held=" .',
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  app=" .',
             'ph-out C@ ."  first=" . ph-out 1+ C@ ."  second=" .',
+            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  after=" .',
         ]
         text = self._run_kdos(lines)
-        self.assertIn("ticket=0 ", text)
+        self.assertIn("app=2 ", text)
         self.assertIn("state=2 ", text)
         self.assertIn("auth=1 ", text)
         self.assertIn("error=0 ", text)
         self.assertIn("held=0 ", text)
-        self.assertIn("app=2 ", text)
         self.assertIn("first=79 ", text)
         self.assertIn("second=75 ", text)
+        self.assertIn("after=0 ", text)
 
     def test_tls_socket_recv_processes_post_handshake_under_descriptor_owner(self):
         """Socket receive uses the owner-held post-handshake core, not the raw gate."""
@@ -32066,6 +32067,52 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
         ):
             self.assertIn(token, text)
 
+    def test_tls_socket_recv_reads_past_tickets_to_the_reply(self):
+        """A ticket record ahead of application data in TCP's ring, as a TLS
+        1.3 server's tickets come ahead of its reply, costs the socket
+        receive nothing: one RECV returns the reply.  With only a ticket
+        buffered, RECV returns 0 and the socket does not read ready, so a
+        ready zero-length read stays reserved for close_notify."""
+        ticket = self._new_session_ticket(nonce=b"n", ticket=b"t")
+        for label, records, result, ready in (
+                ("ticket then reply",
+                 [("TLS-CT-HANDSHAKE", ticket), ("TLS-CT-APP-DATA", b"REPLY")],
+                 "5", "0"),
+                ("ticket alone", [("TLS-CT-HANDSHAKE", ticket)], "0", "0")):
+            with self.subTest(label=label):
+                lines = ["TCP-INIT-ALL"] + self._TLS_ESTAB_SETUP
+                lines += self._encrypted_record_stream(records)
+                lines += [
+                    # The records arrive through TCP's ring, as from a
+                    # server, rather than in the context's workspace.
+                    "0 test-ctx @ TLS-CTX.RX-REC-LEN !",
+                    "test-ctx @ 0 TCB-N TCPS-ESTABLISHED tls-test-attach",
+                ]
+                lines += [
+                    f"0 TCB-N ph-rec{index} ph-rlen{index} @ (TCP-RX-PUSH) DROP"
+                    for index in range(len(records))
+                ]
+                lines += [
+                    "VARIABLE te-sd SOCK-TYPE-TLS SOCKET te-sd !",
+                    "te-sd @ SOCK-CONNECT-CLAIM DROP",
+                    "TLS-OWNER-TRY DROP",
+                    "te-sd @ test-ctx @ SOCK-TLS-PUBLISH 0= IF -1 THROW THEN",
+                    "TLS-OWNER-RELEASE",
+                    "CREATE te-out 16 ALLOT",
+                    'te-sd @ te-out 16 RECV ."  result=" .',
+                    'te-sd @ SOCKET-READY? ."  ready=" .',
+                    'te-sd @ SOCK-TLS-IO-STATUS ."  status=" .',
+                    'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
+                    'te-out 5 TYPE',
+                ]
+                text = self._run_kdos(lines)
+                self.assertIn(f"result={result} ", text)
+                self.assertIn(f"ready={ready} ", text)
+                self.assertIn("status=0 ", text)
+                self.assertIn("state=2 ", text)
+                if result == "5":
+                    self.assertIn("REPLY", text)
+
     def test_tls_recv_reassembles_fragmented_new_session_ticket(self):
         """An authenticated ticket may span headers and protected records."""
         ticket = self._new_session_ticket(
@@ -32077,25 +32124,27 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
             ("TLS-CT-APP-DATA", b"NEXT"),
         ]) + [
             "CREATE ph-out 8 ALLOT",
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  part1=" .',
-            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  held1=" .',
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  part2=" .',
-            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  held2=" .',
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  part3=" .',
-            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  held3=" .',
+            # Only the first two fragments have arrived: the receive takes
+            # them and holds the partial ticket.
+            "ph-rlen0 @ ph-rlen1 @ + test-ctx @ TLS-CTX.RX-REC-LEN !",
+            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  early=" .',
+            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  held=" .',
+            # The rest arrives: the receive completes the ticket and reads
+            # on to the data behind it.
+            "ph-rec2 test-ctx @ TLS-RXW.RECORD ph-rlen2 @ CMOVE",
+            "ph-rec3 test-ctx @ TLS-RXW.RECORD ph-rlen2 @ + ph-rlen3 @ CMOVE",
+            "ph-rlen2 @ ph-rlen3 @ + test-ctx @ TLS-CTX.RX-REC-LEN !",
+            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  app=" .',
+            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  done=" .',
             'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
             'test-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
             'test-ctx @ TLS-CTX.ERROR @ ."  error=" .',
-            'test-ctx @ ph-out 8 TLS-RECV-DATA ."  app=" .',
             'ph-out 4 TYPE',
         ]
         text = self._run_kdos(lines)
-        self.assertIn("part1=0 ", text)
-        self.assertIn("held1=3 ", text)
-        self.assertIn("part2=0 ", text)
-        self.assertIn("held2=11 ", text)
-        self.assertIn("part3=0 ", text)
-        self.assertIn("held3=0 ", text)
+        self.assertIn("early=0 ", text)
+        self.assertIn("held=11 ", text)
+        self.assertIn("done=0 ", text)
         self.assertIn("state=2 ", text)
         self.assertIn("auth=1 ", text)
         self.assertIn("error=0 ", text)
@@ -32110,6 +32159,8 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
             ("TLS-CT-HANDSHAKE", ticket_a + ticket_b[:5]),
             ("TLS-CT-HANDSHAKE", ticket_b[5:]),
         ]) + [
+            # Only the first record has arrived.
+            "ph-rlen0 @ test-ctx @ TLS-CTX.RX-REC-LEN !",
             "TLS-PLAIN-BUF 16640 90 FILL",
             "CREATE scrub_out 8 ALLOT",
             'test-ctx @ scrub_out 8 TLS-RECV-DATA ."  FIRST=" .',
@@ -32118,6 +32169,8 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
             'test-ctx @ TLS-CTX.RX-HS-LEN @ + C@ ."  TAIL=" .',
             'TLS-PLAIN-BUF C@ ."  P0=" .',
             'TLS-PLAIN-BUF 16639 + C@ ."  PLAST=" .',
+            "ph-rec1 test-ctx @ TLS-RXW.RECORD ph-rlen1 @ CMOVE",
+            "ph-rlen1 @ test-ctx @ TLS-CTX.RX-REC-LEN !",
             'test-ctx @ scrub_out 8 TLS-RECV-DATA ."  SECOND=" .',
             'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  DONE=" .',
         ]
@@ -32180,29 +32233,38 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                 self.assertIn("auth=0 ", text)
 
     def test_tls_recv_rejects_unsupported_post_handshake_messages(self):
-        """KeyUpdate, CertificateRequest, unknown, and empty messages fail closed."""
+        """KeyUpdate, CertificateRequest, unknown, and empty messages fail
+        closed, also when a receive meets them after reading past a ticket,
+        and the data behind them is not delivered."""
         cases = {
             "KeyUpdate": b"\x18\x00\x00\x01\x00",
             "CertificateRequest": b"\x0d\x00\x00\x03\x00\x00\x00",
             "unknown": b"\x63\x00\x00\x00",
             "empty record": b"",
         }
+        ticket = self._new_session_ticket(ticket=b"before")
         for label, message in cases.items():
-            with self.subTest(label=label):
-                lines = self._TLS_ESTAB_SETUP + self._encrypted_record_stream([
-                    ("TLS-CT-HANDSHAKE", message),
-                ]) + [
-                    "CREATE ph-out 8 ALLOT",
-                    'test-ctx @ ph-out 8 TLS-RECV-DATA ."  result=" .',
-                    'test-ctx @ TLS-CTX.ERROR @ ."  error=" .',
-                    'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
-                    'test-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
-                ]
-                text = self._run_kdos(lines)
-                self.assertIn("result=-1 ", text)
-                self.assertIn("error=-4202 ", text)
-                self.assertIn("state=3 ", text)
-                self.assertIn("auth=0 ", text)
+            for behind_ticket in (False, True):
+                with self.subTest(label=label, behind_ticket=behind_ticket):
+                    records = [("TLS-CT-HANDSHAKE", message),
+                               ("TLS-CT-APP-DATA", b"LATE")]
+                    if behind_ticket:
+                        records.insert(0, ("TLS-CT-HANDSHAKE", ticket))
+                    lines = self._TLS_ESTAB_SETUP + self._encrypted_record_stream(
+                        records) + [
+                        "CREATE ph-out 8 ALLOT  ph-out 8 0 FILL",
+                        'test-ctx @ ph-out 8 TLS-RECV-DATA ."  result=" .',
+                        'test-ctx @ TLS-CTX.ERROR @ ."  error=" .',
+                        'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
+                        'test-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
+                        'ph-out C@ ."  out0=" .',
+                    ]
+                    text = self._run_kdos(lines)
+                    self.assertIn("result=-1 ", text)
+                    self.assertIn("error=-4202 ", text)
+                    self.assertIn("state=3 ", text)
+                    self.assertIn("auth=0 ", text)
+                    self.assertIn("out0=0 ", text)
 
     def test_tls_recv_rejects_non_handshake_during_ticket_fragment(self):
         """Application data and alerts cannot abandon a partial ticket."""
@@ -32216,14 +32278,12 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                     (content_type, payload),
                 ]) + [
                     "CREATE ph-out 8 ALLOT",
-                    'test-ctx @ ph-out 8 TLS-RECV-DATA ."  fragment=" .',
                     'test-ctx @ ph-out 8 TLS-RECV-DATA ."  result=" .',
                     'test-ctx @ TLS-CTX.ERROR @ ."  error=" .',
                     'test-ctx @ TLS-CTX.STATE @ ."  state=" .',
                     'test-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
                 ]
                 text = self._run_kdos(lines)
-                self.assertIn("fragment=0 ", text)
                 self.assertIn("result=-1 ", text)
                 self.assertIn("error=-4202 ", text)
                 self.assertIn("state=3 ", text)
@@ -32577,21 +32637,32 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                 ("TLS-CT-HANDSHAKE", ticket_b[split_b:]),
                 ("TLS-CT-APP-DATA", b"TWO"),
             ])
-        lines += self._preload_context_records("test-ctx @", "post_a", 3)
-        lines += self._preload_context_records("test-ctx-b @", "post_b", 3)
+        # Only each context's first record has arrived.
+        lines += self._preload_context_records("test-ctx @", "post_a", 1)
+        lines += self._preload_context_records("test-ctx-b @", "post_b", 1)
         lines += [
             "CREATE post_a_out 8 ALLOT CREATE post_b_out 8 ALLOT",
             'test-ctx @ post_a_out 8 TLS-RECV-DATA ."  A1=" .',
             'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  AH1=" .',
             'test-ctx-b @ post_b_out 8 TLS-RECV-DATA ."  B1=" .',
             'test-ctx-b @ TLS-CTX.RX-HS-LEN @ ."  BH1=" .',
-            'test-ctx @ post_a_out 8 TLS-RECV-DATA ."  A2=" .',
-            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  AH2=" .',
-            'test-ctx-b @ post_b_out 8 TLS-RECV-DATA ."  B2=" .',
-            'test-ctx-b @ TLS-CTX.RX-HS-LEN @ ."  BH2=" .',
+        ]
+        # The rest of each context's records arrive.
+        for context, prefix in (("test-ctx @", "post_a"),
+                                ("test-ctx-b @", "post_b")):
+            lines += [
+                f"{prefix}_rec1 {context} TLS-RXW.RECORD {prefix}_rlen1 @ CMOVE",
+                f"{prefix}_rec2 {context} TLS-RXW.RECORD {prefix}_rlen1 @ + "
+                f"{prefix}_rlen2 @ CMOVE",
+                f"{prefix}_rlen1 @ {prefix}_rlen2 @ + "
+                f"{context} TLS-CTX.RX-REC-LEN !",
+            ]
+        lines += [
             'test-ctx @ post_a_out 8 TLS-RECV-DATA ."  APP-A=" .',
-            'post_a_out C@ ."  AA0=" . post_a_out 2 + C@ ."  AA2=" .',
+            'test-ctx @ TLS-CTX.RX-HS-LEN @ ."  AH2=" .',
             'test-ctx-b @ post_b_out 8 TLS-RECV-DATA ."  APP-B=" .',
+            'test-ctx-b @ TLS-CTX.RX-HS-LEN @ ."  BH2=" .',
+            'post_a_out C@ ."  AA0=" . post_a_out 2 + C@ ."  AA2=" .',
             'post_b_out C@ ."  BB0=" . post_b_out 2 + C@ ."  BB2=" .',
         ]
         text = self._run_kdos(lines)
@@ -32599,9 +32670,7 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
         self.assertIn(f"AH1={split_a} ", text)
         self.assertIn("B1=0 ", text)
         self.assertIn(f"BH1={split_b} ", text)
-        self.assertIn("A2=0 ", text)
         self.assertIn("AH2=0 ", text)
-        self.assertIn("B2=0 ", text)
         self.assertIn("BH2=0 ", text)
         self.assertIn("APP-A=3 ", text)
         self.assertIn("AA0=79 ", text)   # O

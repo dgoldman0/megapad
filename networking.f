@@ -17651,6 +17651,83 @@ VARIABLE _TPA-LEN
     TLS-E-POST-HANDSHAKE OVER TLS-CTX.ERROR !
     _TLS-CONNECTION-REVOKE -1 ;
 
+\ _TLS-RECV-RECORD ( -- result done? )
+\   Read, open and act on one record of _TRD-CTX's stream.  DONE? is false
+\   only when the record carried a post-handshake message the connection
+\   accepts, a NewSessionTicket or a fragment of one, and the receive goes
+\   on to the next record; RESULT is then 0.  Otherwise RESULT is the
+\   receive's answer: the application bytes delivered, 0 when no complete
+\   record has arrived or after a close_notify, or -1 when the record, an
+\   alert or a post-handshake message the client refuses ended the
+\   connection.
+: _TLS-RECV-RECORD  ( -- result done? )
+    \ Non-blocking record read — caller polls via TCP-POLL NET-IDLE
+    _TRD-CTX @ TLS-APP-READ-RECORD-NB
+    DUP 0= IF
+        DROP _TRD-CTX @ TLS-CTX.RX-REC-ERROR @ IF
+            _TRD-CTX @ _TLS-RECORD-FAIL
+        ELSE
+            \ TCP EOF without an authenticated close_notify is TLS
+            \ truncation, not a clean end-of-stream.  The caller drained
+            \ retained plaintext before this transport-state check.
+            _TRD-CTX @ _TLS-CTX>TCB ?DUP IF
+                TCB.STATE @ TCPS-CLOSE-WAIT = IF
+                    TLS-E-RECORD _TRD-CTX @ TLS-CTX.ERROR !
+                    _TRD-CTX @ _TLS-CONNECTION-REVOKE -1
+                ELSE
+                    0
+                THEN
+            ELSE
+                0
+            THEN
+        THEN
+        -1 EXIT
+    THEN
+    _TRD-RLEN !
+    \ Decrypt
+    TLS-PLAIN-WIPE
+    _TRD-CTX @  _TRD-CTX @ TLS-RXW.RECORD
+    _TRD-RLEN @  TLS-PLAIN-BUF
+    (TLS-DECRYPT-RECORD)
+    _TRD-CTX @ _TRD-RLEN @ TLS-APP-RBUF-CONSUME
+    \ Stack: ctype plen  (or -1 0)
+    DUP 0= IF
+        OVER TLS-CT-HANDSHAKE = IF
+            2DROP TLS-PLAIN-WIPE
+            _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL -1 EXIT
+        THEN
+        2DROP TLS-PLAIN-WIPE
+        _TRD-CTX @ _TLS-RECORD-FAIL -1 EXIT
+    THEN
+    \ A fragmented NewSessionTicket must be completed by HANDSHAKE records;
+    \ accepting application data or alerts here would silently abandon an
+    \ authenticated but structurally incomplete post-handshake message.
+    _TRD-CTX @ TLS-CTX.RX-HS-LEN @ 0<>
+    2 PICK TLS-CT-HANDSHAKE <> AND IF
+        2DROP TLS-PLAIN-WIPE
+        _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL -1 EXIT
+    THEN
+    OVER TLS-CT-HANDSHAKE = IF
+        SWAP DROP DUP _TRD-PLEN !
+        _TRD-CTX @ TLS-PLAIN-BUF ROT (TLS-PROCESS-POST-HANDSHAKE)
+        >R TLS-PLAIN-WIPE R>
+        IF _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL -1 ELSE 0 0 THEN EXIT
+    THEN
+    OVER TLS-CT-ALERT = IF
+        SWAP DROP DUP _TRD-PLEN !
+        \ The receive entry already retains TLS ownership.  Enter the internal
+        \ alert transition so socket-owned contexts do not cross the raw API.
+        _TRD-CTX @ TLS-PLAIN-BUF ROT (TLS-PROCESS-ALERT)
+        >R TLS-PLAIN-WIPE R> -1 EXIT
+    THEN
+    OVER TLS-CT-APP-DATA <> IF
+        2DROP TLS-PLAIN-WIPE
+        _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL -1 EXIT
+    THEN
+    SWAP DROP
+    \ Copy one caller-sized slice and retain any remainder for later calls.
+    >R _TRD-CTX @ _TRD-DST @ _TRD-MAXLEN @ R> _TLS-APP-DELIVER -1 ;
+
 : (TLS-RECV-DATA) ( ctx addr maxlen -- actual | -1 )
     _TRD-MAXLEN !  _TRD-DST !  _TRD-CTX !
     _TRD-CTX @ TLS-CTX-MEMBER? 0= IF 0 EXIT THEN
@@ -17676,73 +17753,10 @@ VARIABLE _TPA-LEN
         THEN
         _TRD-COPY @ EXIT
     THEN
-    \ Non-blocking record read — caller polls via TCP-POLL NET-IDLE
-    _TRD-CTX @ TLS-APP-READ-RECORD-NB
-    DUP 0= IF
-        DROP _TRD-CTX @ TLS-CTX.RX-REC-ERROR @ IF
-            _TRD-CTX @ _TLS-RECORD-FAIL
-        ELSE
-            \ TCP EOF without an authenticated close_notify is TLS
-            \ truncation, not a clean end-of-stream.  Retained plaintext was
-            \ drained above before this transport-state check.
-            _TRD-CTX @ _TLS-CTX>TCB ?DUP IF
-                TCB.STATE @ TCPS-CLOSE-WAIT = IF
-                    TLS-E-RECORD _TRD-CTX @ TLS-CTX.ERROR !
-                    _TRD-CTX @ _TLS-CONNECTION-REVOKE -1
-                ELSE
-                    0
-                THEN
-            ELSE
-                0
-            THEN
-        THEN
-        EXIT
-    THEN
-    _TRD-RLEN !
-    \ Decrypt
-    TLS-PLAIN-WIPE
-    _TRD-CTX @  _TRD-CTX @ TLS-RXW.RECORD
-    _TRD-RLEN @  TLS-PLAIN-BUF
-    (TLS-DECRYPT-RECORD)
-    _TRD-CTX @ _TRD-RLEN @ TLS-APP-RBUF-CONSUME
-    \ Stack: ctype plen  (or -1 0)
-    DUP 0= IF
-        OVER TLS-CT-HANDSHAKE = IF
-            2DROP TLS-PLAIN-WIPE
-            _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL EXIT
-        THEN
-        2DROP TLS-PLAIN-WIPE
-        _TRD-CTX @ _TLS-RECORD-FAIL EXIT
-    THEN
-    \ A fragmented NewSessionTicket must be completed by HANDSHAKE records;
-    \ accepting application data or alerts here would silently abandon an
-    \ authenticated but structurally incomplete post-handshake message.
-    _TRD-CTX @ TLS-CTX.RX-HS-LEN @ 0<>
-    2 PICK TLS-CT-HANDSHAKE <> AND IF
-        2DROP TLS-PLAIN-WIPE
-        _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL EXIT
-    THEN
-    OVER TLS-CT-HANDSHAKE = IF
-        SWAP DROP DUP _TRD-PLEN !
-        _TRD-CTX @ TLS-PLAIN-BUF ROT (TLS-PROCESS-POST-HANDSHAKE)
-        >R TLS-PLAIN-WIPE R>
-        IF _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL ELSE 0 THEN EXIT
-    THEN
-    OVER TLS-CT-ALERT = IF
-        SWAP DROP DUP _TRD-PLEN !
-        \ The receive entry already retains TLS ownership.  Enter the internal
-        \ alert transition so socket-owned contexts do not cross the raw API.
-        _TRD-CTX @ TLS-PLAIN-BUF ROT (TLS-PROCESS-ALERT)
-        >R TLS-PLAIN-WIPE R> EXIT
-    THEN
-    OVER TLS-CT-APP-DATA <> IF
-        2DROP TLS-PLAIN-WIPE
-        _TRD-CTX @ _TLS-POST-HANDSHAKE-FAIL EXIT
-    THEN
-    SWAP DROP
-    \ Copy one caller-sized slice and retain any remainder for later calls.
-    >R _TRD-CTX @ _TRD-DST @ _TRD-MAXLEN @ R> _TLS-APP-DELIVER
-;
+    \ A post-handshake message carries no application data, so the receive
+    \ reads on past it: a zero answer then means no complete record waits,
+    \ and a socket that reads ready after it has reached close_notify.
+    BEGIN _TLS-RECV-RECORD 0= WHILE DROP REPEAT ;
 
 : TLS-RECV-DATA ( ctx addr maxlen -- actual | -1 )
     TLS-OWNER-TRY IF 2DROP DROP 0 EXIT THEN
