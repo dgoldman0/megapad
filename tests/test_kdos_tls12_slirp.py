@@ -4,15 +4,19 @@ The guest boots KDOS with its network stack on the simulator, trusts a test
 root of these tests' own, and connects with TLS-CONNECT to a server on this
 host's loopback, which Python's ssl module runs: TLS 1.2 with each kind of
 key the recommended suites take, TLS 1.3, and servers the client must
-refuse.  It sends a request, reads the reply and closes.  Nothing here
-reaches the internet: the slirp network reaches this host only with local
-access on.
+refuse.  It sends a request, reads the reply and closes.  The openssl
+command's own server runs one more TLS 1.3 connection, which updates its
+keys and asks the client to update its own between two requests, since
+Python's ssl module sends no KeyUpdate.  Nothing here reaches the internet:
+the slirp network reaches this host only with local access on.
 """
 
 from __future__ import annotations
 
+import shutil
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -56,7 +60,10 @@ VARIABLE TL-ERROR
 VARIABLE TL-SUITE
 VARIABLE TL-SENT
 VARIABLE TL-LEN
+VARIABLE TL-WANT
 VARIABLE TL-DONE
+\\ How many requests the connection carries, each read to its whole reply.
+VARIABLE TL-ROUNDS  1 TL-ROUNDS !
 \\ TLS-SEND answers 0 while TCP still holds an unacknowledged record, as it
 \\ does right after a TLS 1.3 handshake, whose client Finished is the last
 \\ record the client sends, so the request goes out once TCP has taken it.
@@ -67,6 +74,15 @@ VARIABLE TL-DONE
         DUP TL-SENT ! IF LEAVE THEN
         TCP-POLL NET-IDLE
     LOOP ;
+: TL-ROUND  ( -- )
+    TL-SEND-REQUEST
+    TL-LEN @ """ + str(len(REPLY)).encode() + b""" + TL-WANT !
+    600 0 DO
+        TCP-POLL NET-IDLE
+        TL-CTX @ TL-REPLY TL-LEN @ + 256 TL-LEN @ - TLS-RECV
+        DUP 0> IF TL-LEN +! ELSE DROP THEN
+        TL-LEN @ TL-WANT @ >= IF LEAVE THEN
+    LOOP ;
 : TL-ROOT  ( -- )
     DHCP-START TL-DHCP !
     TL-TRUST """ + str(len(trust)).encode() + b""" TLS-TRUST-LOAD TL-TRUST-STATUS !
@@ -75,14 +91,8 @@ VARIABLE TL-DONE
     TL-HOST TL-PORT @ 0 TLS-CONNECT DUP TL-CTX !
     IF
         TL-CTX @ TLS-CTX.SUITE @ TL-SUITE !
-        TL-SEND-REQUEST
         0 TL-LEN !
-        600 0 DO
-            TCP-POLL NET-IDLE
-            TL-CTX @ TL-REPLY TL-LEN @ + 256 TL-LEN @ - TLS-RECV
-            DUP 0> IF TL-LEN +! ELSE DROP THEN
-            TL-LEN @ """ + str(len(REPLY)).encode() + b""" >= IF LEAVE THEN
-        LOOP
+        TL-ROUNDS @ 0 DO TL-ROUND LOOP
         TL-CTX @ TLS-CLOSE DROP
     ELSE
         TLS-CONNECT-LAST-ERROR @ TL-ERROR !
@@ -162,11 +172,12 @@ class _Server:
         self.listener.close()
 
 
-def _connect(tmp_path: Path, server: _Server) -> dict:
+def _connect(tmp_path: Path, server, *, rounds: int = 1) -> dict:
     runtime, card = _network_machine(tmp_path, local_access=True,
                                      words=_words(server.trust))
     try:
         runtime.memory.write64(runtime.find("TL-PORT").body_address, server.port)
+        runtime.memory.write64(runtime.find("TL-ROUNDS").body_address, rounds)
         _run_guest(runtime, "TL-ROOT", "TL-DONE", seconds=120)
         reply = runtime.memory.read_bytes(runtime.find("TL-REPLY").body_address,
                                           _cell(runtime, "TL-LEN"))
@@ -181,6 +192,89 @@ def _connect(tmp_path: Path, server: _Server) -> dict:
     finally:
         card.stop()
         server.close()
+
+
+class _KeyUpdateServer:
+    """One TLS 1.3 connection on this host's loopback, served by the openssl
+    command's s_server, which sends a KeyUpdate with update_requested when
+    its input reads K.  After the first request it updates its keys, asks
+    the client to update its own and answers under the new keys; it answers
+    the second request too.  Its -msg trace names each KeyUpdate it sends
+    (>>>) and receives (<<<), and it prints the requests it decrypts."""
+
+    def __init__(self, tmp: Path):
+        leaf, leaf_key, root, self.trust = _identity("rsa2048")
+        (tmp / "leaf.pem").write_bytes(_pem(leaf))
+        (tmp / "root.pem").write_bytes(_pem(root))
+        (tmp / "key.pem").write_bytes(leaf_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        self.port = probe.getsockname()[1]
+        probe.close()
+        # Line-buffered, so the trace arrives as the server writes it.
+        self.process = subprocess.Popen(
+            ["stdbuf", "-oL", "openssl", "s_server",
+             "-accept", f"127.0.0.1:{self.port}", "-naccept", "1",
+             "-cert", str(tmp / "leaf.pem"), "-cert_chain", str(tmp / "root.pem"),
+             "-key", str(tmp / "key.pem"), "-tls1_3", "-groups", "X25519",
+             "-msg"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT)
+        self.output = b""
+        self.closed = False
+        self.changed = threading.Condition()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+        assert self._wait_for(b"ACCEPT", 1, 30), self.output
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _read(self) -> None:
+        for line in iter(self.process.stdout.readline, b""):
+            with self.changed:
+                self.output += line
+                self.changed.notify_all()
+        with self.changed:
+            self.closed = True
+            self.changed.notify_all()
+
+    def _wait_for(self, text: bytes, count: int, seconds: float = 120) -> bool:
+        with self.changed:
+            self.changed.wait_for(
+                lambda: self.output.count(text) >= count or self.closed,
+                seconds)
+            return self.output.count(text) >= count
+
+    def _write(self, data: bytes) -> None:
+        self.process.stdin.write(data)
+        self.process.stdin.flush()
+
+    def _serve(self) -> None:
+        try:
+            if not self._wait_for(REQUEST, 1):
+                return
+            # K must reach s_server in a read of its own, or the reply
+            # behind it in the same read is dropped.
+            self._write(b"K\n")
+            if not self._wait_for(b"SSL_do_handshake -> 1", 1, 30):
+                return
+            self._write(REPLY)
+            if not self._wait_for(REQUEST, 2):
+                return
+            self._write(REPLY)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        self.thread.join(timeout=150)
+        try:
+            self.process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.reader.join(timeout=10)
 
 
 # An ECDSA certificate's curve must be among the client's supported_groups
@@ -223,6 +317,31 @@ def test_tls13_still_wins_when_offered(tmp_path):
     assert server.request == REQUEST
     assert outcome["sent"] == len(REQUEST)
     assert outcome["reply"] == REPLY
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None or shutil.which("stdbuf") is None,
+                    reason="needs the openssl and stdbuf commands")
+def test_tls13_follows_openssl_key_updates(tmp_path):
+    """OpenSSL's server updates its keys after the first request and asks
+    the client to update its own: the client reads the reply under the
+    server's new keys, sends its own KeyUpdate ahead of the second request,
+    and OpenSSL decrypts that request under the client's new keys."""
+    server = _KeyUpdateServer(tmp_path)
+    outcome = _connect(tmp_path, server, rounds=2)
+    trace = server.output
+    assert outcome["ctx"] != 0, (outcome, trace)
+    assert outcome["suite"] == 0x1301
+    assert outcome["sent"] == len(REQUEST)
+    assert outcome["reply"] == REPLY * 2, (outcome, trace)
+    sent = b">>> TLS 1.3, Handshake [length 0005], KeyUpdate"
+    received = b"<<< TLS 1.3, Handshake [length 0005], KeyUpdate"
+    assert trace.count(sent) == 1, trace
+    assert trace.count(received) == 1, trace
+    assert trace.count(REQUEST) == 2, trace
+    first = trace.index(REQUEST)
+    second = trace.index(REQUEST, first + 1)
+    assert first < trace.index(sent) < trace.index(received) < second, trace
+    assert b"fatal" not in trace, trace
 
 
 @pytest.mark.parametrize("minimum, maximum, ciphers", [
