@@ -142,7 +142,8 @@ The current implementation is a complete listening server for the documented
 bounded TLS 1.3 profile. KDOS
 admits and retains a full-width ClientHello, applies the pinned credential
 policy, obtains one checked 64-byte entropy transaction, constructs exact
-ServerHello and EncryptedExtensions messages, performs X25519, hashes
+ServerHello and EncryptedExtensions messages, the ServerHello echoing the
+client's session id, performs X25519, hashes
 ClientHello || ServerHello, and installs role-correct handshake epochs as one
 atomic phase. A second transaction streams the exact pinned Certificate chain
 into the transcript, signs the RFC 8446 server CertificateVerify context,
@@ -931,7 +932,9 @@ certificate on P-384 stays out of reach, since the client offers no P-384 key
 exchange. The groups are listed in the ClientHello both versions share, and
 TLS 1.3's first key share is x25519's alone, so a TLS 1.3 server that would
 rather use secp256r1, or wants a cookie back, answers with a
-HelloRetryRequest.
+HelloRetryRequest. Every TLS 1.3 ServerHello must echo the session id the
+client sent, as RFC 8446 4.1.3 requires and KDOS's own server does; a TLS 1.2
+ServerHello names the server's own and is not checked against it.
 
 ### HelloRetryRequest
 

@@ -14710,6 +14710,15 @@ CREATE TLS-HRR-RANDOM
     THEN
     _TPSH-SEEN-KEYSHARE @ 0= IF -1 EXIT THEN
     _TPSH-SUITE @ TLS-SUITE-12? IF -1 EXIT THEN
+    \ TLS 1.3's ServerHello echoes the session id the client sent, which
+    \ the ClientHello in TLS-CH-BUF holds (RFC 8446 4.1.3); TLS 1.2's names
+    \ the server's own.
+    _TPSH-SIDLEN @ TLS-CH-BUF 43 + C@ <> IF -1 EXIT THEN
+    _TPSH-SIDLEN @ IF
+        _TPSH-MSG @ 39 + TLS-CH-BUF 44 + _TPSH-SIDLEN @ _XC-BYTES= 0= IF
+            -1 EXIT
+        THEN
+    THEN
     \ After a HelloRetryRequest, its suite (RFC 8446 4.1.4).
     _TPSH-CTX @ TLS-CTX.HRR-SUITE @ ?DUP IF
         _TPSH-SUITE @ <> IF -1 EXIT THEN

@@ -539,6 +539,8 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "TLS-ROLE-CLIENT test-ctx @ TLS-CTX.ROLE !",
             "TLS-HELLO-HYBRID test-ctx @ TLS-CTX.HELLO-PROFILE !",
+            # The ClientHello these answer sent an empty session id.
+            "TLS-CH-BUF 76 0 FILL",
             "CREATE sh-buf 96 ALLOT",
             "sh-buf 96 0 FILL",
             # Handshake header
@@ -603,12 +605,49 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
         self.assertIn("LSUITE=0 ", text)
         self.assertIn("LHASH=0 ", text)
 
+    def test_parse_sh_requires_the_session_id_echo(self):
+        """TLS 1.3's ServerHello must echo the session id the client sent
+        (RFC 8446 4.1.3); TLS 1.2's names the server's own and is not
+        checked here.  The ClientHello sent sits in TLS-CH-BUF."""
+        sid = bytes(range(0x20, 0x40))
+        extensions = (b"\x00\x2b\x00\x02\x03\x04"
+                      + b"\x00\x33\x00\x24\x00\x1d\x00\x20" + bytes(range(66, 98)))
+        body = (b"\x03\x03" + bytes(32) + b"\x20" + sid + b"\x13\x01\x00"
+                + len(extensions).to_bytes(2, "big") + extensions)
+        hello = b"\x02" + len(body).to_bytes(3, "big") + body
+        lines = [
+            "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
+            "TLS-ROLE-CLIENT test-ctx @ TLS-CTX.ROLE !",
+            "TLS-HELLO-STANDARD test-ctx @ TLS-CTX.HELLO-PROFILE !",
+            f"CREATE sh {len(hello)} ALLOT",
+        ] + [f"{byte} sh {index} + C!" for index, byte in enumerate(hello)] + [
+            ": reset  0 test-ctx @ TLS-CTX.SUITE !  0 test-ctx @ TLS-CTX.HASH-ID ! ;",
+            # The client sent this session id.
+            "TLS-CH-BUF 76 0 FILL  32 TLS-CH-BUF 43 + C!",
+            "sh 39 + TLS-CH-BUF 44 + 32 CMOVE",
+            f'test-ctx @ sh {len(hello)} TLS-PARSE-SERVER-HELLO ." SAME=" . reset',
+            # Another session id, one byte apart.
+            "TLS-CH-BUF 75 + DUP C@ 1 XOR SWAP C!",
+            f'test-ctx @ sh {len(hello)} TLS-PARSE-SERVER-HELLO ." OTHER=" . reset',
+            # None sent.
+            "0 TLS-CH-BUF 43 + C!",
+            f'test-ctx @ sh {len(hello)} TLS-PARSE-SERVER-HELLO ." NONE=" .',
+            '." SUITE=" test-ctx @ TLS-CTX.SUITE @ .',
+        ]
+        text = self._run_kdos(lines, max_steps=2_000_000_000)
+        self.assertIn("SAME=0 ", text)
+        self.assertIn("OTHER=-1 ", text)
+        self.assertIn("NONE=-1 ", text)
+        self.assertIn("SUITE=0 ", text)
+
     def test_parse_sh_bad_suite_rejected(self):
         """ServerHello with wrong cipher suite is rejected."""
         lines = [
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "TLS-ROLE-CLIENT test-ctx @ TLS-CTX.ROLE !",
             "TLS-HELLO-HYBRID test-ctx @ TLS-CTX.HELLO-PROFILE !",
+            # The ClientHello these answer sent an empty session id.
+            "TLS-CH-BUF 76 0 FILL",
             "CREATE sh-buf 96 ALLOT",
             "sh-buf 96 0 FILL",
             "2 sh-buf C!",
@@ -1027,6 +1066,8 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "TLS-ROLE-CLIENT test-ctx @ TLS-CTX.ROLE !",
             "TLS-HELLO-HYBRID test-ctx @ TLS-CTX.HELLO-PROFILE !",
+            # The ClientHello this answers sent an empty session id.
+            "TLS-CH-BUF 76 0 FILL",
             "CREATE sh-buf 900 ALLOT",
             "sh-buf 900 0 FILL",
             # Handshake header
@@ -1095,6 +1136,8 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
             "VARIABLE test-ctx  0 TLS-CTX@ test-ctx !",
             "TLS-ROLE-CLIENT test-ctx @ TLS-CTX.ROLE !",
             "TLS-HELLO-HYBRID test-ctx @ TLS-CTX.HELLO-PROFILE !",
+            # The ClientHello these answer sent an empty session id.
+            "TLS-CH-BUF 76 0 FILL",
             "CREATE sh-buf 96 ALLOT",
             "sh-buf 96 0 FILL",
             "2 sh-buf C!",
