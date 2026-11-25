@@ -756,10 +756,10 @@ class TestKDOSTLSHandshake(_KDOSNetworkTestBase):
 
     def test_ctx_size_updated(self):
         """TLS context includes transport and socket incarnation authority,
-        and TLS 1.2's two randoms, master secret, ECDHE group and secp256r1
-        point."""
+        TLS 1.2's two randoms and master secret, the ECDHE group and
+        secp256r1 point, and a HelloRetryRequest's suite."""
         text = self._run_kdos(['." SZ=" /TLS-CTX .'])
-        self.assertIn("SZ=1184 ", text)
+        self.assertIn("SZ=1192 ", text)
 
     def test_label_strings_correct(self):
         """TLS label constants contain correct ASCII bytes."""

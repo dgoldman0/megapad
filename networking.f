@@ -8472,11 +8472,13 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 \  +1000   CLIENT-RANDOM  32    ClientHello.random, kept for TLS 1.2
 \  +1032   SERVER-RANDOM  32    ServerHello.random of a TLS 1.2 handshake
 \  +1064   MASTER         48    TLS 1.2 master secret (extended, RFC 7627)
-\  +1112   KX-GROUP       8     TLS 1.2 ECDHE group the server chose
-\  +1120   PEER-POINT     64    Its secp256r1 point: x, then y, little-endian
-\  Total: 1184 bytes
+\  +1112   KX-GROUP       8     The ECDHE group, when not x25519 alone: TLS 1.2's
+\                               ServerKeyExchange's, or a HelloRetryRequest's
+\  +1120   PEER-POINT     64    The server's secp256r1 point: x, then y, little-endian
+\  +1184   HRR-SUITE      8     The suite a HelloRetryRequest named, zero before one
+\  Total: 1192 bytes
 
-1184 CONSTANT /TLS-CTX
+1192 CONSTANT /TLS-CTX
 16 VALUE TLS-MAX-CTX              \ set by NET-TABLES-INIT
 
 : TLS-CTX.STATE       ( ctx -- addr )       ;  \ +0
@@ -8529,6 +8531,7 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 : TLS-CTX.MASTER     ( ctx -- addr ) 1064 + ;
 : TLS-CTX.KX-GROUP   ( ctx -- addr ) 1112 + ;
 : TLS-CTX.PEER-POINT ( ctx -- addr ) 1120 + ;
+: TLS-CTX.HRR-SUITE  ( ctx -- addr ) 1184 + ;
 
 -1 CONSTANT TLS-CLOSE-FREE
 0 CONSTANT TLS-CLOSE-NONE
@@ -8643,6 +8646,10 @@ DEFER _TLS-OWNER-HELD?
 23 CONSTANT TLSH-12-FLIGHT-DUE
 24 CONSTANT TLSH-12-FLIGHT-SENT
 25 CONSTANT TLSH-12-SERVER-CCS
+\ After a HelloRetryRequest the second ClientHello is due; the driver sends
+\ TLS-HELLO-RETRY's record, and TLS-HELLO-RETRY-SENT returns the state to
+\ TLSH-CLIENT-HELLO-SENT.
+26 CONSTANT TLSH-CH2-DUE
 
 0 CONSTANT TLS-E-OK
 -4201 CONSTANT TLS-E-PEER-ALERT
@@ -14661,11 +14668,21 @@ CREATE TLS-HRR-RANDOM
             DUP TLS-HS-GROUP !
             SWAP 2 + _BE16@ _TPSH-KLEN !
             _TPSH-KLEN @ 4 + _TPSH-ELEN @ <> IF DROP -1 EXIT THEN
+            \ After a HelloRetryRequest the share is of the group it named.
+            DUP _TPSH-CTX @ TLS-CTX.KX-GROUP @ ?DUP 0= IF TLS-GROUP-X25519 THEN <>
+            _TPSH-CTX @ TLS-CTX.HRR-SUITE @ 0<> AND IF DROP -1 EXIT THEN
             DUP TLS-GROUP-X25519 = IF
                 DROP
                 _TPSH-KLEN @ 32 <> IF -1 EXIT THEN
                 _TPSH-MSG @ _TPSH-POS @ 4 + +
                 _TPSH-CTX @ TLS-CTX.PEER-PUBKEY 32 CMOVE
+            ELSE DUP TLS-GROUP-SECP256R1 = IF
+                DROP
+                _TPSH-CTX @ TLS-CTX.HRR-SUITE @ 0= IF -1 EXIT THEN
+                _TPSH-KLEN @ 65 <> IF -1 EXIT THEN
+                _TPSH-MSG @ _TPSH-POS @ 4 + + _EPV-PUBKEY-VALID? 0= IF -1 EXIT THEN
+                _EPV-QX _TPSH-CTX @ TLS-CTX.PEER-POINT 32 MOVE
+                _EPV-QY _TPSH-CTX @ TLS-CTX.PEER-POINT 32 + 32 MOVE
             ELSE TLS-GROUP-HYBRID-PQ = IF
                 _TPSH-CTX @ TLS-CTX.HELLO-PROFILE @ TLS-HELLO-HYBRID <>
                 IF -1 EXIT THEN
@@ -14675,7 +14692,7 @@ CREATE TLS-HRR-RANDOM
                 32 + TLS-HS-KYBER-CT 768 CMOVE
             ELSE
                 -1 EXIT
-            THEN THEN
+            THEN THEN THEN
         THEN
 
         _TPSH-ETYPE @ 43 = IF
@@ -14686,10 +14703,17 @@ CREATE TLS-HRR-RANDOM
         THEN
         _TPSH-POS @ _TPSH-ELEN @ + _TPSH-POS !
     REPEAT
-    \ No supported_versions: TLS 1.2.
-    _TPSH-SEEN-VERSION @ 0= IF _TLS12-SH-ACCEPT EXIT THEN
+    \ No supported_versions: TLS 1.2, which a HelloRetryRequest rules out.
+    _TPSH-SEEN-VERSION @ 0= IF
+        _TPSH-CTX @ TLS-CTX.HRR-SUITE @ IF -1 EXIT THEN
+        _TLS12-SH-ACCEPT EXIT
+    THEN
     _TPSH-SEEN-KEYSHARE @ 0= IF -1 EXIT THEN
     _TPSH-SUITE @ TLS-SUITE-12? IF -1 EXIT THEN
+    \ After a HelloRetryRequest, its suite (RFC 8446 4.1.4).
+    _TPSH-CTX @ TLS-CTX.HRR-SUITE @ ?DUP IF
+        _TPSH-SUITE @ <> IF -1 EXIT THEN
+    THEN
     \ Publish HASH-ID first and SUITE last.  SUITE is the sealed marker read
     \ by TLS-CRYPTO-PROFILE, so no caller can observe a half-selected pair.
     _TPSH-SUITE @ TLS-SUITE-AES128-SHA256 = IF
@@ -15327,6 +15351,203 @@ VARIABLE _T12V-OUT
     THEN
     -1 ;
 
+\ --- HelloRetryRequest (RFC 8446 4.1.4, 4.4.1) ---
+\ A ServerHello whose random is TLS-HRR-RANDOM asks for a second
+\ ClientHello.  The standard hello takes one, and only one: it must echo
+\ the client's session id, name TLS 1.3 and TLS_AES_128_GCM_SHA256, and
+\ ask for a change, secp256r1's key share, the one offered group the client
+\ did not send a share of, a cookie, or both.  Any other extension, group,
+\ suite, version, or a repeat ends the handshake.  The second ClientHello
+\ is the first with its key share replaced by one of secp256r1, from a
+\ fresh scalar on the fixed-schedule secret path, and the cookie added
+\ last.  TLS-CH-BUF holds it, and bounds it: a cookie too long to fit
+\ beside the rest ends the handshake.  The transcript then restarts as
+\ message_hash, the ClientHello's hash, the HelloRetryRequest and the
+\ second ClientHello, and TLSH-CH2-DUE asks the driver to send it.
+VARIABLE TLS-CH2-LEN      \ the second ClientHello's record length
+VARIABLE _HRR-CTX
+VARIABLE _HRR-MSG
+VARIABLE _HRR-END
+VARIABLE _HRR-POS
+VARIABLE _HRR-SEEN        \ the extensions seen, as _HRR-SV, -KS and -CK bits
+VARIABLE _HRR-GROUP
+VARIABLE _HRR-COOKIE-A
+VARIABLE _HRR-COOKIE-U
+VARIABLE _HRR-OUT         \ the second ClientHello's length so far
+VARIABLE _HRR-EXTS        \ the offset of its extensions' length
+VARIABLE _HRR-P           \ the walk over the first ClientHello's extensions
+1 CONSTANT _HRR-SV
+2 CONSTANT _HRR-KS
+4 CONSTANT _HRR-CK
+CREATE _HRR-B 2 ALLOT
+CREATE _HRR-T 32 ALLOT
+CREATE _HRR-QX 32 ALLOT
+CREATE _HRR-QY 32 ALLOT
+CREATE _HRR-HASH 32 ALLOT
+CREATE _HRR-MH  254 C, 0 C, 0 C, 32 C,     \ message_hash, 32 bytes
+
+\ Whether the ServerHello message A U is a HelloRetryRequest.
+: TLS-HRR?  ( a u -- flag )
+    38 < IF DROP 0 EXIT THEN  6 + TLS-HRR-RANDOM 32 _XC-BYTES= ;
+
+\ One extension of the HelloRetryRequest, TYPE with body A U: 0 when it
+\ is one the request may carry, once.
+: _HRR-EXT  ( type a u -- flag )
+    ROT DUP 43 = IF
+        DROP _HRR-SEEN @ _HRR-SV AND IF 2DROP -1 EXIT THEN
+        _HRR-SEEN @ _HRR-SV OR _HRR-SEEN !
+        2 <> IF DROP -1 EXIT THEN
+        _BE16@ 772 <> EXIT
+    THEN
+    DUP 51 = IF
+        DROP _HRR-SEEN @ _HRR-KS AND IF 2DROP -1 EXIT THEN
+        _HRR-SEEN @ _HRR-KS OR _HRR-SEEN !
+        2 <> IF DROP -1 EXIT THEN
+        _BE16@ _HRR-GROUP !  0 EXIT
+    THEN
+    44 = IF
+        _HRR-SEEN @ _HRR-CK AND IF 2DROP -1 EXIT THEN
+        _HRR-SEEN @ _HRR-CK OR _HRR-SEEN !
+        \ cookie<1..2^16-1> fills the extension.
+        DUP 3 < IF 2DROP -1 EXIT THEN
+        OVER _BE16@ 2 + OVER <> IF 2DROP -1 EXIT THEN
+        2 - _HRR-COOKIE-U !  2 + _HRR-COOKIE-A !  0 EXIT
+    THEN
+    2DROP -1 ;
+
+\ The HelloRetryRequest between _HRR-MSG and _HRR-END, at least 76 bytes:
+\ 0 when it is one this client answers.
+: _HRR-PARSE  ( -- flag )
+    _HRR-MSG @ 4 + _BE16@ 771 <> IF -1 EXIT THEN
+    _HRR-MSG @ 38 + C@ 32 <> IF -1 EXIT THEN
+    _HRR-MSG @ 39 + TLS-HS-TRANSCRIPT 39 + 32 _XC-BYTES= 0= IF -1 EXIT THEN
+    _HRR-MSG @ 71 + _BE16@ TLS-SUITE-AES128-SHA256 <> IF -1 EXIT THEN
+    _HRR-MSG @ 73 + C@ IF -1 EXIT THEN
+    _HRR-MSG @ 74 + _BE16@ 76 + _HRR-MSG @ + _HRR-END @ <> IF -1 EXIT THEN
+    76 _HRR-POS !
+    BEGIN _HRR-MSG @ _HRR-POS @ + _HRR-END @ < WHILE
+        _HRR-MSG @ _HRR-POS @ + 4 + _HRR-END @ > IF -1 EXIT THEN
+        _HRR-MSG @ _HRR-POS @ + DUP _BE16@ SWAP 2 + _BE16@        ( type u )
+        _HRR-MSG @ _HRR-POS @ + 4 + OVER + _HRR-END @ > IF 2DROP -1 EXIT THEN
+        _HRR-MSG @ _HRR-POS @ + 4 + SWAP                            ( type a u )
+        DUP 4 + _HRR-POS +!
+        _HRR-EXT IF -1 EXIT THEN
+    REPEAT
+    _HRR-SEEN @ _HRR-SV AND 0= IF -1 EXIT THEN
+    _HRR-SEEN @ _HRR-KS AND IF
+        _HRR-GROUP @ TLS-GROUP-SECP256R1 <> IF -1 EXIT THEN
+    ELSE
+        _HRR-SEEN @ _HRR-CK AND 0= IF -1 EXIT THEN
+    THEN 0 ;
+
+\ A U appended to the second ClientHello in TLS-CH-BUF: 0 while it fits.
+: _HRR-PUT  ( a u -- flag )
+    DUP _HRR-OUT @ + TLS-CH-BUF-CAPACITY > IF 2DROP -1 EXIT THEN
+    TLS-CH-BUF _HRR-OUT @ + SWAP DUP _HRR-OUT +! CMOVE 0 ;
+: _HRR-PUT8  ( u -- flag )  _HRR-B C!  _HRR-B 1 _HRR-PUT ;
+: _HRR-PUT16  ( u -- flag )  _HRR-B NW16!  _HRR-B 2 _HRR-PUT ;
+: _HRR-PUT-BE  ( le -- flag )  _HRR-T _T12F-REVERSE  _HRR-T 32 _HRR-PUT ;
+
+\ The first ClientHello, which the transcript holds alone: the address of
+\ its extensions' length, or 0.
+: _HRR-CH1-EXTS  ( -- a | 0 )
+    TLS-HS-TRANSCRIPT
+    DUP C@ TLSHT-CLIENT-HELLO <> IF DROP 0 EXIT THEN
+    DUP 1+ _BE24@ 4 + TLS-HS-TR-LEN @ <> IF DROP 0 EXIT THEN
+    DUP 38 + C@ 39 + +
+    DUP _BE16@ 2 + +
+    DUP C@ 1+ +
+    DUP _BE16@ 2 + OVER + TLS-HS-TRANSCRIPT TLS-HS-TR-LEN @ + <> IF DROP 0 THEN ;
+
+\ secp256r1's key share: a fresh scalar in MY-PRIVKEY, drawn again when it
+\ falls outside [1, n-1], and its point, uncompressed.
+: _HRR-KEY-SHARE  ( -- flag )
+    BEGIN
+        32 0 DO RANDOM8 _HRR-CTX @ TLS-CTX.MY-PRIVKEY I + C! LOOP
+        _HRR-CTX @ TLS-CTX.MY-PRIVKEY _HRR-QX _HRR-QY
+        _P256-SECRET-BASE-MUL-CHECKED
+        DUP _P256S-E-SCALAR =
+    WHILE DROP REPEAT
+    IF -1 EXIT THEN
+    51 _HRR-PUT16 IF -1 EXIT THEN  71 _HRR-PUT16 IF -1 EXIT THEN
+    69 _HRR-PUT16 IF -1 EXIT THEN
+    TLS-GROUP-SECP256R1 _HRR-PUT16 IF -1 EXIT THEN
+    65 _HRR-PUT16 IF -1 EXIT THEN  4 _HRR-PUT8 IF -1 EXIT THEN
+    _HRR-QX _HRR-PUT-BE IF -1 EXIT THEN  _HRR-QY _HRR-PUT-BE ;
+
+\ The second ClientHello's record in TLS-CH-BUF, from the first.
+: _HRR-BUILD  ( -- flag )
+    _HRR-CH1-EXTS DUP 0= IF DROP -1 EXIT THEN _HRR-P !
+    0 _HRR-OUT !
+    \ The headers; their lengths are known at the end.  A record after a
+    \ HelloRetryRequest names version 0x0303 (RFC 8446 5.1).
+    TLS-CT-HANDSHAKE _HRR-PUT8 IF -1 EXIT THEN
+    771 _HRR-PUT16 IF -1 EXIT THEN  0 _HRR-PUT16 IF -1 EXIT THEN
+    TLSHT-CLIENT-HELLO _HRR-PUT8 IF -1 EXIT THEN
+    0 _HRR-PUT8 IF -1 EXIT THEN  0 _HRR-PUT16 IF -1 EXIT THEN
+    \ The body as it was, up to its extensions.
+    TLS-HS-TRANSCRIPT 4 + _HRR-P @ OVER - _HRR-PUT IF -1 EXIT THEN
+    _HRR-OUT @ _HRR-EXTS !  0 _HRR-PUT16 IF -1 EXIT THEN
+    \ Its extensions as they were, but the key share when it changes.
+    _HRR-P @ 2 + _HRR-P !
+    BEGIN _HRR-P @ TLS-HS-TRANSCRIPT TLS-HS-TR-LEN @ + < WHILE
+        _HRR-P @ _BE16@ 51 =  _HRR-SEEN @ _HRR-KS AND 0<> AND IF
+            _HRR-KEY-SHARE IF -1 EXIT THEN
+        ELSE
+            _HRR-P @ DUP 2 + _BE16@ 4 + _HRR-PUT IF -1 EXIT THEN
+        THEN
+        _HRR-P @ 2 + _BE16@ 4 + _HRR-P +!
+    REPEAT
+    _HRR-SEEN @ _HRR-CK AND IF
+        44 _HRR-PUT16 IF -1 EXIT THEN
+        _HRR-COOKIE-U @ 2 + _HRR-PUT16 IF -1 EXIT THEN
+        _HRR-COOKIE-U @ _HRR-PUT16 IF -1 EXIT THEN
+        _HRR-COOKIE-A @ _HRR-COOKIE-U @ _HRR-PUT IF -1 EXIT THEN
+    THEN
+    \ The lengths: the extensions', the handshake's and the record's.
+    _HRR-OUT @ _HRR-EXTS @ - 2 -  TLS-CH-BUF _HRR-EXTS @ + NW16!
+    _HRR-OUT @ 9 - DUP 16 RSHIFT TLS-CH-BUF 6 + C!
+    TLS-CH-BUF 7 + NW16!
+    _HRR-OUT @ 5 - TLS-CH-BUF 3 + NW16!  0 ;
+
+\ The transcript after the HelloRetryRequest: message_hash with the first
+\ ClientHello's hash, the request, and the second ClientHello.
+: _HRR-TRANSCRIPT  ( -- flag )
+    TLS-HS-TR-ERROR @ IF -1 EXIT THEN
+    TLS-HS-TRANSCRIPT TLS-HS-TR-LEN @ _HRR-HASH SHA256 IF -1 EXIT THEN
+    TLS-TR-RESET
+    _HRR-MH 4 TLS-TR-APPEND  _HRR-HASH 32 TLS-TR-APPEND
+    _HRR-MSG @ _HRR-END @ OVER - TLS-TR-APPEND
+    TLS-CH-BUF 5 + _HRR-OUT @ 5 - TLS-TR-APPEND
+    _HRR-HASH 32 0 FILL
+    TLS-HS-TR-ERROR @ 0<> ;
+
+\ CTX's answer to the HelloRetryRequest MSG MLEN: 0 when the second
+\ ClientHello is due.
+: _TLS-HELLO-RETRY  ( ctx msg mlen -- flag )
+    OVER + _HRR-END ! _HRR-MSG ! _HRR-CTX !
+    _HRR-CTX @ TLS-CTX.HELLO-PROFILE @ TLS-HELLO-STANDARD <> IF -1 EXIT THEN
+    _HRR-CTX @ TLS-CTX.HRR-SUITE @ IF -1 EXIT THEN
+    _HRR-END @ _HRR-MSG @ - 76 < IF -1 EXIT THEN
+    0 _HRR-SEEN ! 0 _HRR-GROUP ! 0 _HRR-COOKIE-A ! 0 _HRR-COOKIE-U !
+    _HRR-PARSE IF -1 EXIT THEN
+    _HRR-BUILD IF -1 EXIT THEN
+    _HRR-TRANSCRIPT IF -1 EXIT THEN
+    _HRR-SEEN @ _HRR-KS AND IF TLS-GROUP-SECP256R1 ELSE 0 THEN
+    _HRR-CTX @ TLS-CTX.KX-GROUP !
+    TLS-SUITE-AES128-SHA256 _HRR-CTX @ TLS-CTX.HRR-SUITE !
+    _HRR-OUT @ TLS-CH2-LEN !
+    TLSH-CH2-DUE _HRR-CTX @ TLS-CTX.HS-STATE !  0 ;
+
+\ The second ClientHello's record while it is due, or 0 0.
+: TLS-HELLO-RETRY  ( ctx -- a u )
+    TLS-CTX.HS-STATE @ TLSH-CH2-DUE = IF TLS-CH-BUF TLS-CH2-LEN @ ELSE 0 0 THEN ;
+
+\ The driver sent it: the second ServerHello comes next.
+: TLS-HELLO-RETRY-SENT  ( ctx -- )
+    DUP TLS-CTX.HS-STATE @ TLSH-CH2-DUE <> IF DROP EXIT THEN
+    TLSH-CLIENT-HELLO-SENT SWAP TLS-CTX.HS-STATE ! ;
+
 : TLS-PROCESS-HS-MSG ( ctx msg mlen -- flag )
     2 PICK _TLS-SERVER-PROTOCOL-OWNED? IF 2DROP DROP -1 EXIT THEN
     _TPHM-MLEN !  _TPHM-MSG !  _TPHM-CTX !
@@ -15335,6 +15556,9 @@ VARIABLE _T12V-OUT
     _TPHM-MSG @ C@ _TPHM-TYPE !
     _TPHM-TYPE @ TLSHT-SERVER-HELLO = IF
         TLSH-CLIENT-HELLO-SENT _TPHM-EXPECT? 0= IF -1 EXIT THEN
+        _TPHM-MSG @ _TPHM-MLEN @ TLS-HRR? IF
+            _TPHM-CTX @ _TPHM-MSG @ _TPHM-MLEN @ _TLS-HELLO-RETRY EXIT
+        THEN
         _TPHM-CTX @ _TPHM-MSG @ _TPHM-MLEN @ TLS-PARSE-SERVER-HELLO
         DUP 0<> IF EXIT THEN DROP
         \ Append SH to transcript
@@ -15355,13 +15579,21 @@ VARIABLE _T12V-OUT
             _PQ-SS-K _PQ-CAT 32 + 32 CMOVE
             _TPHM-CTX @ TLS-CTX.SHARED PQ-DERIVE
             IF -1 EXIT THEN
+        ELSE TLS-HS-GROUP @ TLS-GROUP-SECP256R1 = IF
+            \ secp256r1, after a HelloRetryRequest: the shared point's x.
+            _TPHM-CTX @ TLS-CTX.MY-PRIVKEY
+            _TPHM-CTX @ TLS-CTX.PEER-POINT DUP 32 +  _HRR-QX _HRR-QY
+            _P256-SECRET-MUL-CHECKED IF -1 EXIT THEN
+            _HRR-QX _BN256-ZERO? IF -1 EXIT THEN
+            _HRR-QX _TPHM-CTX @ TLS-CTX.SHARED _T12F-REVERSE
+            _HRR-QX 32 0 FILL  _HRR-QY 32 0 FILL
         ELSE
             \ Plain X25519
             _TPHM-CTX @ TLS-CTX.MY-PRIVKEY X25519-PRIV 32 CMOVE
             _TPHM-CTX @ TLS-CTX.PEER-PUBKEY X25519-DH
             X25519-SHARED _BN256-ZERO? IF -1 EXIT THEN
             X25519-SHARED _TPHM-CTX @ TLS-CTX.SHARED 32 CMOVE
-        THEN
+        THEN THEN
         \ Key schedule phase 1
         _TPHM-CTX @ TLS-KS-HANDSHAKE IF -1 EXIT THEN
         TLSH-SERVER-HELLO-RCVD _TPHM-CTX @ TLS-CTX.HS-STATE !
@@ -18976,7 +19208,15 @@ VARIABLE _TCR-LEN
     _TCR-LEN ! _TCR-REC ! _TCR-CTX !
     _TCR-LEN @ 5 < IF _TCR-FAIL EXIT THEN
     _TCR-CTX @ TLS-CTX.HS-STATE @
-    DUP TLSH-CLIENT-HELLO-SENT = IF DROP _TCR-CLEAR EXIT THEN
+    DUP TLSH-CLIENT-HELLO-SENT = IF
+        DROP
+        \ A server may send its compatibility ChangeCipherSpec after a
+        \ HelloRetryRequest, ahead of its second ServerHello (RFC 8446 D.4).
+        _TCR-CTX @ TLS-CTX.HRR-SUITE @ IF
+            _TCR-REC @ _TCR-LEN @ TLS-COMPAT-CCS? IF 0 0 TLS-CREC-SKIP EXIT THEN
+        THEN
+        _TCR-CLEAR EXIT
+    THEN
     _TCR-CTX @ TLS-RECORD-12? IF
         DUP TLSH-12-SERVER-HELLO = OVER TLSH-12-CERT = OR
         OVER TLSH-12-KEY-EXCHANGE = OR IF DROP _TCR-CLEAR EXIT THEN
@@ -19179,6 +19419,15 @@ VARIABLE _TLSC-CH-LEN
                 TLS-CONNECT-E-FINISHED TLS-CONNECT-LAST-ERROR !
                 _TLSC-FAIL EXIT
             THEN
+        ELSE _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-CH2-DUE = IF
+            \ A HelloRetryRequest asked for the second ClientHello.
+            _TLSC-CTX @ TLS-HELLO-RETRY DUP _TLSC-RLEN !
+            _TLSC-CTX @ -ROT TCP-EXACT-WAIT-POLLS _TLS-OWNER-SEND-EXACT-WAIT
+            _TLSC-RLEN @ <> IF
+                TLS-CONNECT-E-CLIENT-SEND TLS-CONNECT-LAST-ERROR !
+                _TLSC-FAIL EXIT
+            THEN
+            _TLSC-CTX @ TLS-HELLO-RETRY-SENT
         ELSE
             _TLSC-CTX @ TLS-CTX.HS-STATE @ _TLSC-PRIOR !
             _TLSC-TCB @ 100 TCP-WAIT-RX 0= IF
@@ -19208,14 +19457,16 @@ VARIABLE _TLSC-CH-LEN
             THEN
             _TLSC-RLEN @ TLS-RBUF-CONSUME
             TLS-PLAIN-WIPE
-            \ TLS 1.3 keeps nothing in clear behind its ServerHello.
+            \ TLS 1.3 keeps nothing in clear behind its ServerHello or its
+            \ HelloRetryRequest.
             _TLSC-PRIOR @ TLSH-CLIENT-HELLO-SENT =
-            _TLSC-CTX @ TLS-CTX.HS-STATE @ TLSH-SERVER-HELLO-RCVD = AND
+            _TLSC-CTX @ TLS-CTX.HS-STATE @ DUP TLSH-SERVER-HELLO-RCVD =
+            SWAP TLSH-CH2-DUE = OR AND
             TLS-HS-RBUF-LEN @ 0<> AND IF
                 TLS-CONNECT-E-SERVER-PROCESS TLS-CONNECT-LAST-ERROR !
                 _TLSC-FAIL EXIT
             THEN
-        THEN
+        THEN THEN
     REPEAT
     TLS-HS-RBUF-ERROR @ TLS-HS-RBUF-LEN @ 0<> OR IF
         TLS-CONNECT-E-HANDSHAKE-RECORD TLS-CONNECT-LAST-ERROR !
@@ -19396,7 +19647,7 @@ VARIABLE SOCK-TABLE   0 SOCK-TABLE !
 \
 \  Budget: we reserve up to 25% of XMEM for networking tables.
 \    Logical cost = /TCB + /TLS-CTX + /TLS-RX-WORKSPACE
-\                 + 2×/SOCK = 238512 bytes per connection.
+\                 + 2×/SOCK = 238520 bytes per connection.
 \    XMEM normalizes each table allocation independently to 16 bytes, so
 \    capacity uses the exact aggregate rather than flooring this quotient.
 \

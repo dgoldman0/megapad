@@ -4,7 +4,9 @@ The guest boots KDOS with its network stack on the simulator, trusts a test
 root of these tests' own, and connects with TLS-CONNECT to a server on this
 host's loopback, which Python's ssl module runs: TLS 1.2 with each kind of
 key the recommended suites take, its ECDHE on x25519 or secp256r1, TLS
-1.3, and servers the client must refuse.  It sends a request, reads the reply and closes.  The openssl
+1.3, a TLS 1.3 server limited to secp256r1, which must answer the client's
+x25519 share with a HelloRetryRequest, and servers the client must
+refuse.  It sends a request, reads the reply and closes.  The openssl
 command's own server runs one more TLS 1.3 connection, which updates its
 keys and asks the client to update its own between two requests, since
 Python's ssl module sends no KeyUpdate.  Nothing here reaches the internet:
@@ -312,6 +314,21 @@ def test_tls12_with_openssl(tmp_path, kind, ciphers, suite, group):
 def test_tls13_still_wins_when_offered(tmp_path):
     server = _Server(tmp_path, "rsa2048", minimum=ssl.TLSVersion.TLSv1_2,
                      maximum=ssl.TLSVersion.TLSv1_3)
+    outcome = _connect(tmp_path, server)
+    assert outcome["ctx"] != 0, outcome
+    assert outcome["suite"] == 0x1301
+    assert server.version == "TLSv1.3"
+    assert server.request == REQUEST
+    assert outcome["sent"] == len(REQUEST)
+    assert outcome["reply"] == REPLY
+
+
+def test_tls13_answers_a_hello_retry_request(tmp_path):
+    """The client sends x25519's share alone; a server limited to secp256r1
+    asks again, and the second ClientHello's secp256r1 share completes the
+    handshake."""
+    server = _Server(tmp_path, "rsa2048", minimum=ssl.TLSVersion.TLSv1_3,
+                     maximum=ssl.TLSVersion.TLSv1_3, group="prime256v1")
     outcome = _connect(tmp_path, server)
     assert outcome["ctx"] != 0, outcome
     assert outcome["suite"] == 0x1301

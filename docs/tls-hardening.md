@@ -928,13 +928,39 @@ HelloRequest, like any other handshake message, ends the connection.
 Offering secp256r1 also lets a TLS 1.2 server present a P-256 ECDSA
 certificate, whose curve RFC 8422 requires among the client's groups. A
 certificate on P-384 stays out of reach, since the client offers no P-384 key
-exchange. The groups are listed in the ClientHello both versions share, but
-TLS 1.3's key_share stays x25519's alone, and KDOS refuses every
-HelloRetryRequest: a TLS 1.3 server that would rather use secp256r1 and asks
-for it that way ends the handshake, where RFC 8446 4.1.4 expects a second
-ClientHello. Servers that take an x25519 share they support, as OpenSSL,
-BoringSSL, Go and rustls do, never ask.
+exchange. The groups are listed in the ClientHello both versions share, and
+TLS 1.3's first key share is x25519's alone, so a TLS 1.3 server that would
+rather use secp256r1, or wants a cookie back, answers with a
+HelloRetryRequest.
 
+### HelloRetryRequest
+
+The standard client answers one HelloRetryRequest (RFC 8446 4.1.4). It must
+echo the client's session id, name TLS 1.3 by `supported_versions` and the
+suite `TLS_AES_128_GCM_SHA256`, and ask for a change: a key share of
+secp256r1, the one offered group the first ClientHello sent no share of, a
+cookie, or both. A request for any other group, for x25519 again, for no
+change, with any other extension or an extension twice, or a second request
+ends the handshake; the private hybrid profile takes none. The second
+ClientHello is the first with its key share replaced by secp256r1's, from a
+fresh scalar on the fixed-schedule secret path, and the cookie added last, in
+a record of version 0x0303. `TLS-CH-BUF` holds it, so a cookie longer than
+the room left there ends the handshake: 1,296 bytes for a hello without SNI
+or ALPN whose key share changes. The transcript restarts as `message_hash` with the
+first ClientHello's SHA-256, then the request and the second ClientHello
+(RFC 8446 4.4.1). The context records the request's suite at +1184 and its
+group in `KX-GROUP`; the second ServerHello must keep that suite, negotiate
+TLS 1.3 and send a share of that group, a secp256r1 point that lies on the
+curve, whose shared x is the ECDHE secret. `TLSH-CH2-DUE` asks the driver to
+send the record `TLS-HELLO-RETRY` gives, and `TLS-HELLO-RETRY-SENT` returns
+the handshake to waiting for the ServerHello, behind which a compatibility
+ChangeCipherSpec is skipped (RFC 8446 D.4). Both drivers do so: the blocking
+`TLS-CONNECT` loop and Akashic's polled transport. A HelloRetryRequest must
+end its record, as a ServerHello does.
+
+`tests/test_kdos_tls_hello_retry.py` checks the second ClientHello and the
+transcript against Python's reading of RFC 8446, the second ServerHello's
+shared secret against Python's ECDH, and the requests the client refuses.
 `tests/test_kdos_tls12.py` checks the profiles, records against Python's
 AES-GCM, the PRF against an independent P_SHA256, ServerHello acceptance and
 its refusals, the ALPN answer TLS 1.2 may leave out, ServerKeyExchange schemes,
@@ -942,7 +968,8 @@ tampering and key kinds, secp256r1 points on and off the curve, and the secret
 path's multiplications against Python's ECDH. `tests/test_kdos_tls12_slirp.py`
 runs KDOS on the simulator over slirp against this host's OpenSSL: TLS 1.2
 with RSA and P-256 certificates over x25519 and secp256r1 key exchange, TLS
-1.3 when offered, a KeyUpdate exchange with the openssl command's server, and
+1.3 when offered, a TLS 1.3 server limited to secp256r1 that must send a
+HelloRetryRequest, a KeyUpdate exchange with the openssl command's server, and
 the servers RFC 9325 rules out, AES-256-GCM alone among them, with the P-384
 certificate marked as an expected failure.
 
