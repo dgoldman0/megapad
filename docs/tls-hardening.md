@@ -1155,11 +1155,12 @@ staged, not that the connection was published; `TLS-HANDSHAKE-PUBLISH` is the
 separate establishment boundary after complete local-Finished acceptance.
 
 Session resumption is not implemented. Authenticated post-handshake
-`NewSessionTicket` messages are reassembled in the bounded retained-data lane
-owned by their connection, validated through every nested nonce, ticket, and
-extension length, and then discarded; lifetime is capped at seven days, every
-extension type must be unique, and `early_data` requires its exact four-byte
-payload. Either side of a TLS 1.3 connection accepts its peer's KeyUpdate
+`NewSessionTicket` messages to a client are reassembled in the bounded
+retained-data lane owned by their connection, validated through every nested
+nonce, ticket, and extension length, and then discarded; lifetime is capped at
+seven days, every extension type must be unique, and `early_data` requires its
+exact four-byte payload. Only servers send tickets (RFC 8446 4.6.1), so a
+server context ends the connection on one. Either side of a TLS 1.3 connection accepts its peer's KeyUpdate
 (RFC 8446 4.6.3): the one-byte body must be update_not_requested or
 update_requested, and the message must end its record, since the peer seals
 its next record under the next keys. The connection keeps both application

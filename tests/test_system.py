@@ -32451,6 +32451,28 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                          b"\x18\x00\x00\x01\x00\x16")
         self.assertEqual(self._open13(c1, 0, records[1]), b"AAAA\x17")
 
+    def test_tls_server_refuses_a_new_session_ticket(self):
+        """Only servers send NewSessionTickets (RFC 8446 4.6.1), so a server
+        context ends the connection on one, and the data behind it is not
+        delivered."""
+        peer0, local0 = bytes(range(64, 96)), bytes(range(128, 160))
+        ticket = self._new_session_ticket(ticket=b"from-a-client")
+        stream = (self._seal13(peer0, 0, 22, ticket)
+                  + self._seal13(peer0, 1, 23, b"LATE"))
+        lines = ["TCP-INIT-ALL"] + self._key_update_lines(
+            peer0, local0, stream, "TLS-ROLE-SERVER") + [
+            "ku-out 16 0 FILL",
+            'ku-ctx @ ku-out 16 TLS-RECV-DATA ."  result=" .',
+            'ku-ctx @ TLS-CTX.ERROR @ ."  error=" .',
+            'ku-ctx @ TLS-CTX.STATE @ ."  state=" .',
+            'ku-ctx @ TLS-CTX.PEER-AUTH @ ."  auth=" .',
+            'ku-out C@ ."  out0=" .',
+        ]
+        text = self._run_kdos(lines)
+        for token in ("result=-1 ", "error=-4202 ", "state=3 ", "auth=0 ",
+                      "out0=0 "):
+            self.assertIn(token, text)
+
     def test_tls_traffic_secrets_end_with_the_connection(self):
         """The application traffic secrets that KeyUpdate needs live only
         as long as the connection: a peer's close_notify and a fatal

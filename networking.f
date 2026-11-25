@@ -18234,10 +18234,12 @@ VARIABLE _TPPH-OLD
 
     BEGIN _TPPH-CTX @ TLS-CTX.RX-HS-LEN @ 4 >= WHILE
         \ Once the complete handshake header is authenticated, fail closed
-        \ on CertificateRequest and every type but NewSessionTicket and
-        \ KeyUpdate, and on any post-handshake message at all in TLS 1.2.
-        _TPPH-CTX @ TLS-RXW.RETAINED C@ DUP TLSHT-NEW-SESSION-TICKET <>
-        SWAP TLSHT-KEY-UPDATE <> AND
+        \ on CertificateRequest and every type but KeyUpdate and, to a
+        \ client, NewSessionTicket, which only servers send (RFC 8446
+        \ 4.6.1), and on any post-handshake message at all in TLS 1.2.
+        _TPPH-CTX @ TLS-RXW.RETAINED C@ DUP TLSHT-NEW-SESSION-TICKET =
+        _TPPH-CTX @ TLS-CTX.ROLE @ TLS-ROLE-CLIENT = AND
+        SWAP TLSHT-KEY-UPDATE = OR 0=
         _TPPH-CTX @ TLS-RECORD-12? OR IF
             -1 _TPPH-CTX @ TLS-CTX.RX-HS-ERROR ! -1 EXIT
         THEN
