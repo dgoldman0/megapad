@@ -8212,6 +8212,7 @@ VARIABLE TLS-SNI-LEN
 1  CONSTANT TLSHT-CLIENT-HELLO
 2  CONSTANT TLSHT-SERVER-HELLO
 4  CONSTANT TLSHT-NEW-SESSION-TICKET
+24 CONSTANT TLSHT-KEY-UPDATE
 8  CONSTANT TLSHT-ENCRYPTED-EXT
 11 CONSTANT TLSHT-CERTIFICATE
 15 CONSTANT TLSHT-CERT-VERIFY
@@ -8447,7 +8448,7 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 \  +600    APP-LEN        8     Bytes of unread decrypted application data
 \  +608    ALPN-NAME-LEN  8     Exact configured protocol-name length
 \  +616    ALPN-NAME      255   Owned configured protocol-name bytes
-\  +871    PAD            1
+\  +871    KEY-UPDATE-OWED 1    The peer asked for this side's KeyUpdate
 \  +872    ALPN-SELECTED-LEN 8  Exact selected name length, zero until proven
 \  +880    ROLE           8     NONE, CLIENT, or SERVER
 \  +888    SUITE          8     Negotiated cipher suite; zero until sealed
@@ -8500,6 +8501,7 @@ VARIABLE _TPC-FORM-12      \ the message has TLS 1.2's form
 : TLS-CTX.APP-LEN     ( ctx -- addr ) 600 + ;
 : TLS-CTX.ALPN-NAME-LEN ( ctx -- addr ) 608 + ;
 : TLS-CTX.ALPN-NAME   ( ctx -- addr ) 616 + ;
+: TLS-CTX.KEY-UPDATE-OWED ( ctx -- addr ) 871 + ;
 : TLS-CTX.ALPN-SELECTED-LEN ( ctx -- addr ) 872 + ;
 : TLS-CTX.ROLE        ( ctx -- addr ) 880 + ;
 : TLS-CTX.SUITE       ( ctx -- addr ) 888 + ;
@@ -12966,9 +12968,7 @@ CREATE _TLS-SUPPLIED-HASH 32 ALLOT
         DUP TLS-CTX.EARLY 32 0 FILL
         DUP TLS-CTX.C-HS-TRAFFIC 32 0 FILL
         DUP TLS-CTX.S-HS-TRAFFIC 32 0 FILL
-        DUP TLS-CTX.C-AP-TRAFFIC 32 0 FILL
-        DUP TLS-CTX.MASTER 48 0 FILL
-        TLS-CTX.S-AP-TRAFFIC 32 0 FILL
+        TLS-CTX.MASTER 48 0 FILL
     THEN
     _T12-HASH 48 0 FILL
     TLS-TEMP-SECRET 32 0 FILL TLS-TEMP-SECRET2 32 0 FILL
@@ -12990,7 +12990,12 @@ CREATE _TLS-SUPPLIED-HASH 32 ALLOT
     DUP TLS-CTX.RD-IV 16 0 FILL
     TLS-CTX.RD-SEQ 0 SWAP ! ;
 
+: TLS-TRAFFIC-SECRETS-WIPE ( ctx -- )
+    DUP TLS-CTX.C-AP-TRAFFIC 32 0 FILL
+    TLS-CTX.S-AP-TRAFFIC 32 0 FILL ;
+
 : TLS-RECORD-SECRETS-WIPE ( ctx -- )
+    DUP TLS-TRAFFIC-SECRETS-WIPE
     DUP TLS-WRITE-SECRET-WIPE
     TLS-READ-SECRET-WIPE ;
 
@@ -13028,6 +13033,10 @@ CREATE TLS-L-KEY   107 C, 101 C, 121 C,
 
 CREATE TLS-L-IV   105 C, 118 C,
 2 CONSTANT /TLS-L-IV
+
+CREATE TLS-L-TRAFFIC-UPD
+116 C, 114 C, 97 C, 102 C, 102 C, 105 C, 99 C, 32 C, 117 C, 112 C, 100 C,
+11 CONSTANT /TLS-L-TRAFFIC-UPD
 
 CREATE TLS-L-C-AP-TR   99 C, 32 C, 97 C, 112 C, 32 C, 116 C, 114 C, 97 C, 102 C, 102 C, 105 C, 99 C,
 12 CONSTANT /TLS-L-C-AP-TR
@@ -13431,6 +13440,28 @@ VARIABLE _TIS-SECRET
     TLS-EXPAND-LABEL DUP IF EXIT THEN DROP
     0 _TIS-CTX @ TLS-CTX.RD-SEQ !
     TLS-E-OK ;
+
+\ --- TLS 1.3 KeyUpdate (RFC 8446 4.6.3, 7.2) ---
+\ A connection keeps both application traffic secrets for its life.  A
+\ KeyUpdate moves one direction to the next generation,
+\   secret_N+1 = HKDF-Expand-Label(secret_N, "traffic upd", "", Hash.length),
+\ installs that direction's key and IV from it, restarts its sequence at 0
+\ and overwrites the old secret.  Every TLS 1.3 profile here hashes to 32
+\ bytes.
+: _TLS-NEXT-TRAFFIC  ( ctx secret -- status )
+    2DUP TLS-L-TRAFFIC-UPD /TLS-L-TRAFFIC-UPD 0 0 32 TLS-TEMP-SECRET
+    TLS-EXPAND-LABEL ?DUP IF NIP NIP TLS-TEMP-SECRET 32 0 FILL EXIT THEN
+    NIP TLS-TEMP-SECRET SWAP 32 MOVE  TLS-TEMP-SECRET 32 0 FILL  0 ;
+
+\ The peer's traffic, after its KeyUpdate.
+: _TLS-KEY-UPDATE-READ  ( ctx -- status )
+    DUP DUP _TLS-PEER-AP-TRAFFIC _TLS-NEXT-TRAFFIC ?DUP IF NIP EXIT THEN
+    DUP _TLS-PEER-AP-TRAFFIC _TLS-INSTALL-RD-SECRET ;
+
+\ This side's traffic, after it sent its own KeyUpdate.
+: _TLS-KEY-UPDATE-WRITE  ( ctx -- status )
+    DUP DUP _TLS-LOCAL-AP-TRAFFIC _TLS-NEXT-TRAFFIC ?DUP IF NIP EXIT THEN
+    DUP _TLS-LOCAL-AP-TRAFFIC _TLS-INSTALL-WR-SECRET ;
 
 \ --- Key Schedule Phase 1 ---
 \ TLS-KS-HANDSHAKE ( ctx -- status )
@@ -16696,6 +16727,24 @@ VARIABLE _TSD-SRC
 VARIABLE _TSD-LEN
 VARIABLE _TSD-TCB
 
+\ This side's KeyUpdate, update_not_requested, as one handshake record
+\ under the current write keys.  Once TCP has taken the whole record the
+\ write keys move to the next generation; a failed move ends the
+\ connection, since the peer reads every later record under the next
+\ keys.  A record TCP refuses keeps the debt for the next send.
+CREATE TLS-KEY-UPDATE-MSG  24 C, 0 C, 0 C, 1 C, 0 C,
+
+: _TLS-SEND-KEY-UPDATE  ( ctx -- )
+    DUP TLS-CT-HANDSHAKE TLS-KEY-UPDATE-MSG 5 TLS-SEND-REC (TLS-ENCRYPT-RECORD)
+    DUP 0= IF 2DROP EXIT THEN
+    OVER TLS-SEND-REC ROT _TLS-OWNER-SEND-EXACT     ( ctx actual ior )
+    SWAP 0> 0= OR IF -1 SWAP TLS-CTX.WR-SEQ +! EXIT THEN
+    0 OVER TLS-CTX.KEY-UPDATE-OWED C!
+    DUP _TLS-KEY-UPDATE-WRITE IF
+        TLS-E-RECORD OVER TLS-CTX.ERROR !
+        _TLS-CONNECTION-REVOKE EXIT
+    THEN DROP ;
+
 : (TLS-SEND-DATA) ( ctx addr len -- actual )
     _TSD-LEN !  _TSD-SRC !  _TSD-CTX !
     _TSD-CTX @ TLS-CTX-MEMBER? 0= IF 0 EXIT THEN
@@ -16710,6 +16759,11 @@ VARIABLE _TSD-TCB
     \ acknowledged; cooperative callers interpret zero as backpressure.
     _TSD-CTX @ _TLS-OWNER-SEND-READY?
     DUP IF 2DROP 0 EXIT THEN DROP 0= IF 0 EXIT THEN
+    \ A KeyUpdate the peer asked for goes ahead of the next application
+    \ data (RFC 8446 4.6.3); the data then waits for TCP to take it.
+    _TSD-CTX @ TLS-CTX.KEY-UPDATE-OWED C@ IF
+        _TSD-CTX @ _TLS-SEND-KEY-UPDATE 0 EXIT
+    THEN
     _TSD-LEN @ 1400 MIN _TSD-LEN !
     \ Encrypt
     _TSD-CTX @  TLS-CT-APP-DATA  _TSD-SRC @  _TSD-LEN @
@@ -17208,6 +17262,7 @@ HERE CONSTANT _TLS-INGRESS-STATIC-END
     0 _TSCF-CTX @ TLS-CTX.PEER-AUTH !
     _TSCF-CTX @ TLS-EXPORTER-WIPE
     _TSCF-CTX @ TLS-READ-SECRET-WIPE
+    _TSCF-CTX @ TLS-TRAFFIC-SECRETS-WIPE
     _TSCF-CTX @ TLS-HANDSHAKE-SECRETS-WIPE
     _TSCF-CTX @ TLS-CTX.TRANSCRIPT 32 0 FILL
     _TSCF-CTX @ _TLS-SERVER-INGRESS-LANES-WIPE
@@ -17941,6 +17996,7 @@ VARIABLE _TSDP-ACTUAL
     THEN
     _TSDP-CTX @ _TSSE-PENDING-WIPE
     _TSDP-CTX @ TLS-WRITE-SECRET-WIPE
+    _TSDP-CTX @ TLS-TRAFFIC-SECRETS-WIPE
     TLS-SERVER-INGRESS-TERMINAL-COMPLETE
     _TSDP-META @ TSI.STATE + !
     TLS-SERVER-DISPOSITION-COMPLETE _TSDP-PROGRESS !
@@ -17949,6 +18005,7 @@ VARIABLE _TSDP-ACTUAL
 : _TSDP-COMPLETE-NO-RESPONSE  ( -- )
     _TSDP-CTX @ _TSSE-PENDING-WIPE
     _TSDP-CTX @ TLS-WRITE-SECRET-WIPE
+    _TSDP-CTX @ TLS-TRAFFIC-SECRETS-WIPE
     TLS-SERVER-INGRESS-TERMINAL-COMPLETE
     _TSDP-META @ TSI.STATE + !
     TLS-SERVER-DISPOSITION-COMPLETE _TSDP-PROGRESS !
@@ -18139,6 +18196,26 @@ VARIABLE _TPPH-TOTAL
 VARIABLE _TPPH-CTX
 VARIABLE _TPPH-OLD
 
+\ _TLS-POST-KEY-UPDATE ( ctx -- ior )
+\   A complete KeyUpdate heads the context's retained post-handshake
+\   bytes.  RFC 8446 4.6.3: its body is one byte, update_not_requested (0)
+\   or update_requested (1), and it ends its record, since the peer's next
+\   record is sealed under the next keys, so nothing may follow it.  The
+\   read keys move to the next generation; when the peer asked, this side
+\   owes its own KeyUpdate, which its next send carries first.
+: _TLS-POST-KEY-UPDATE  ( ctx -- ior )
+    DUP TLS-CTX.RX-HS-LEN @ 5 <>
+    OVER TLS-RXW.RETAINED 1+ _BE24@ 1 <> OR
+    OVER TLS-RXW.RETAINED 4 + C@ 1 U> OR IF
+        -1 SWAP TLS-CTX.RX-HS-ERROR ! -1 EXIT
+    THEN
+    DUP TLS-RXW.RETAINED 4 + C@ IF
+        1 OVER TLS-CTX.KEY-UPDATE-OWED C!
+    THEN
+    DUP TLS-RXW.RETAINED TLS-HS-RBUF-MAX 0 FILL
+    0 OVER TLS-CTX.RX-HS-LEN !
+    _TLS-KEY-UPDATE-READ IF -1 ELSE 0 THEN ;
+
 : (TLS-PROCESS-POST-HANDSHAKE) ( ctx plain plen -- ior )
     _TPPH-REM ! _TPPH-PTR ! _TPPH-CTX !
     _TPPH-CTX @ TLS-CTX-MEMBER? 0= IF TLS-E-STATE EXIT THEN
@@ -18157,8 +18234,11 @@ VARIABLE _TPPH-OLD
 
     BEGIN _TPPH-CTX @ TLS-CTX.RX-HS-LEN @ 4 >= WHILE
         \ Once the complete handshake header is authenticated, fail closed
-        \ on KeyUpdate, CertificateRequest, and every unsupported type.
-        _TPPH-CTX @ TLS-RXW.RETAINED C@ TLSHT-NEW-SESSION-TICKET <> IF
+        \ on CertificateRequest and every type but NewSessionTicket and
+        \ KeyUpdate, and on any post-handshake message at all in TLS 1.2.
+        _TPPH-CTX @ TLS-RXW.RETAINED C@ DUP TLSHT-NEW-SESSION-TICKET <>
+        SWAP TLSHT-KEY-UPDATE <> AND
+        _TPPH-CTX @ TLS-RECORD-12? OR IF
             -1 _TPPH-CTX @ TLS-CTX.RX-HS-ERROR ! -1 EXIT
         THEN
         _TPPH-CTX @ TLS-RXW.RETAINED 1+ _BE24@ 4 + DUP _TPPH-TOTAL !
@@ -18166,6 +18246,9 @@ VARIABLE _TPPH-OLD
             -1 _TPPH-CTX @ TLS-CTX.RX-HS-ERROR ! -1 EXIT
         THEN
         _TPPH-CTX @ TLS-CTX.RX-HS-LEN @ _TPPH-TOTAL @ < IF 0 EXIT THEN
+        _TPPH-CTX @ TLS-RXW.RETAINED C@ TLSHT-KEY-UPDATE = IF
+            _TPPH-CTX @ _TLS-POST-KEY-UPDATE EXIT
+        THEN
         _TPPH-CTX @ TLS-RXW.RETAINED _TPPH-TOTAL @
         TLS-PARSE-NEW-SESSION-TICKET 0<> IF
             -1 _TPPH-CTX @ TLS-CTX.RX-HS-ERROR ! -1 EXIT
@@ -18235,9 +18318,11 @@ VARIABLE _TPA-LEN
         \ Retain the write epoch only long enough to send the required
         \ close_notify response.  Application I/O and exporters are already
         \ revoked by CLOSING/PEER-AUTH; the local response wipes the epoch.
+        \ No KeyUpdate can follow, so both traffic secrets go now.
         0 _TPA-CTX @ TLS-CTX.PEER-AUTH !
         _TPA-CTX @ TLS-EXPORTER-WIPE
         _TPA-CTX @ TLS-READ-SECRET-WIPE
+        _TPA-CTX @ TLS-TRAFFIC-SECRETS-WIPE
         _TPA-CTX @ _TLS-SERVER-PIN-RELEASE DROP
         _TPA-CTX @ TLS-RX-WIPE
         TLSS-CLOSING _TPA-CTX @ TLS-CTX.STATE ! 0 EXIT

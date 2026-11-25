@@ -32233,14 +32233,20 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                 self.assertIn("auth=0 ", text)
 
     def test_tls_recv_rejects_unsupported_post_handshake_messages(self):
-        """KeyUpdate, CertificateRequest, unknown, and empty messages fail
-        closed, also when a receive meets them after reading past a ticket,
-        and the data behind them is not delivered."""
+        """CertificateRequest, unknown and empty messages, and KeyUpdates
+        with a request other than 0 or 1, a longer body, or more bytes after
+        them in their record, fail closed, also when a receive meets them
+        after reading past a ticket, and the data behind them is not
+        delivered."""
         cases = {
-            "KeyUpdate": b"\x18\x00\x00\x01\x00",
             "CertificateRequest": b"\x0d\x00\x00\x03\x00\x00\x00",
             "unknown": b"\x63\x00\x00\x00",
             "empty record": b"",
+            "KeyUpdate with request 2": b"\x18\x00\x00\x01\x02",
+            "KeyUpdate with a longer body": b"\x18\x00\x00\x02\x00\x00",
+            "KeyUpdate not ending its record": (
+                b"\x18\x00\x00\x01\x00"
+                + self._new_session_ticket(ticket=b"after")),
         }
         ticket = self._new_session_ticket(ticket=b"before")
         for label, message in cases.items():
@@ -32265,6 +32271,209 @@ class TestKDOSTLSAppData(_KDOSNetworkTestBase):
                     self.assertIn("state=3 ", text)
                     self.assertIn("auth=0 ", text)
                     self.assertIn("out0=0 ", text)
+
+    @staticmethod
+    def _expand_label(secret, label, length):
+        """RFC 8446 HKDF-Expand-Label with SHA-256 and an empty context."""
+        info = (struct.pack(">H", length) + bytes([6 + len(label)])
+                + b"tls13 " + label + b"\x00")
+        out, block, counter = b"", b"", 1
+        while len(out) < length:
+            block = hmac.new(secret, block + info + bytes([counter]),
+                             hashlib.sha256).digest()
+            out += block
+            counter += 1
+        return out[:length]
+
+    @classmethod
+    def _seal13(cls, secret, seq, content_type, payload):
+        """One TLS 1.3 AES-128-GCM record under SECRET's traffic keys."""
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key = cls._expand_label(secret, b"key", 16)
+        iv = cls._expand_label(secret, b"iv", 12)
+        nonce = bytes(a ^ b for a, b in zip(iv, seq.to_bytes(12, "big")))
+        inner = payload + bytes([content_type])
+        header = bytes([23, 3, 3]) + (len(inner) + 16).to_bytes(2, "big")
+        return header + AESGCM(key).encrypt(nonce, inner, header)
+
+    @classmethod
+    def _open13(cls, secret, seq, record):
+        """The inner plaintext and content type of a TLS 1.3 record."""
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key = cls._expand_label(secret, b"key", 16)
+        iv = cls._expand_label(secret, b"iv", 12)
+        nonce = bytes(a ^ b for a, b in zip(iv, seq.to_bytes(12, "big")))
+        return AESGCM(key).decrypt(nonce, record[5:], record[:5])
+
+    @staticmethod
+    def _tcp_payloads(frames):
+        """The TCP payload of each captured Ethernet/IPv4 frame that has one."""
+        payloads = []
+        for frame in frames:
+            if len(frame) < 34 or frame[12:14] != b"\x08\x00" or frame[23] != 6:
+                continue
+            ihl = (frame[14] & 15) * 4
+            total = int.from_bytes(frame[16:18], "big")
+            tcp = 14 + ihl
+            offset = (frame[tcp + 12] >> 4) * 4
+            payload = frame[tcp + offset:14 + total]
+            if payload:
+                payloads.append(bytes(payload))
+        return payloads
+
+    _KEY_UPDATE_ROLES = {
+        # role: (the peer's traffic secret field, this side's)
+        "TLS-ROLE-CLIENT": ("TLS-CTX.S-AP-TRAFFIC", "TLS-CTX.C-AP-TRAFFIC"),
+        "TLS-ROLE-SERVER": ("TLS-CTX.C-AP-TRAFFIC", "TLS-CTX.S-AP-TRAFFIC"),
+    }
+
+    def _key_update_lines(self, peer0, local0, stream,
+                          role="TLS-ROLE-CLIENT"):
+        """A public-profile context in ROLE whose application traffic
+        secrets are PEER0 for the peer's records and LOCAL0 for its own,
+        with STREAM in its record lane."""
+        peer_field, local_field = self._KEY_UPDATE_ROLES[role]
+        lines = self._TLS_TCB_FIXTURE + [
+            "VARIABLE ku-ctx 0 TLS-CTX@ ku-ctx !",
+            "ku-ctx @ TLS-CTX-CLAIM 0= IF -1 THROW THEN",
+            f"{role} ku-ctx @ TLS-CTX.ROLE !",
+            "TLS-HASH-SHA256 ku-ctx @ TLS-CTX.HASH-ID !",
+            "TLS-SUITE-AES128-SHA256 ku-ctx @ TLS-CTX.SUITE !",
+        ]
+        lines += self._forth_bytes("ku-peer0", peer0)
+        lines += self._forth_bytes("ku-local0", local0)
+        lines += self._forth_bytes("ku-stream", stream)
+        lines += [
+            f"ku-peer0 ku-ctx @ {peer_field} 32 CMOVE",
+            f"ku-local0 ku-ctx @ {local_field} 32 CMOVE",
+            f"ku-ctx @ DUP {peer_field} _TLS-INSTALL-RD-SECRET DROP",
+            f"ku-ctx @ DUP {local_field} _TLS-INSTALL-WR-SECRET DROP",
+            "1 ku-ctx @ TLS-CTX.PEER-AUTH !",
+            "TLSS-ESTABLISHED ku-ctx @ TLS-CTX.STATE !",
+            "ku-ctx @ TLS-RX-WIPE",
+            f"ku-stream ku-ctx @ TLS-RXW.RECORD {len(stream)} CMOVE",
+            f"{len(stream)} ku-ctx @ TLS-CTX.RX-REC-LEN !",
+            "CREATE ku-out 16 ALLOT",
+            ": ku-dump ( a -- ) 32 0 DO DUP I + C@ . LOOP DROP ;",
+        ]
+        return lines
+
+    def test_tls_recv_takes_a_peer_key_update_and_reads_on(self):
+        """A peer's KeyUpdate moves the read keys to the next generation,
+        derived with "traffic upd" as RFC 8446 7.2 gives it, and the same
+        receive reads the data sealed under them: a server's KeyUpdate to
+        a client, whole, split across two records, or behind a ticket in
+        its record, and a client's KeyUpdate to a server."""
+        peer0, local0 = bytes(range(64, 96)), bytes(range(128, 160))
+        peer1 = self._expand_label(peer0, b"traffic upd", 32)
+        update = b"\x18\x00\x00\x01\x00"
+        data = self._seal13(peer1, 0, 23, b"AFTER")
+        ticket = self._new_session_ticket(ticket=b"before")
+        cases = (
+            ("TLS-ROLE-CLIENT", "whole",
+             self._seal13(peer0, 0, 22, update) + data),
+            ("TLS-ROLE-CLIENT", "split across records",
+             self._seal13(peer0, 0, 22, update[:2])
+             + self._seal13(peer0, 1, 22, update[2:]) + data),
+            ("TLS-ROLE-CLIENT", "behind a ticket",
+             self._seal13(peer0, 0, 22, ticket + update) + data),
+            ("TLS-ROLE-SERVER", "whole",
+             self._seal13(peer0, 0, 22, update) + data),
+        )
+        for role, label, stream in cases:
+            peer_field, local_field = self._KEY_UPDATE_ROLES[role]
+            with self.subTest(role=role, label=label):
+                lines = ["TCP-INIT-ALL"] + self._key_update_lines(
+                    peer0, local0, stream, role) + [
+                    'ku-ctx @ ku-out 16 TLS-RECV-DATA ."  result=" .',
+                    "ku-out 5 TYPE",
+                    'ku-ctx @ TLS-CTX.RD-SEQ @ ."  rdseq=" .',
+                    'ku-ctx @ TLS-CTX.WR-SEQ @ ."  wrseq=" .',
+                    'ku-ctx @ TLS-CTX.KEY-UPDATE-OWED C@ ."  owed=" .',
+                    'ku-ctx @ TLS-CTX.ERROR @ ."  error=" .',
+                    f'."  PEER=" ku-ctx @ {peer_field} ku-dump',
+                    f'."  LOCAL=" ku-ctx @ {local_field} ku-dump',
+                ]
+                text = self._run_kdos(lines)
+                for token in ("result=5 ", "AFTER", "rdseq=1 ", "wrseq=0 ",
+                              "owed=0 ", "error=0 "):
+                    self.assertIn(token, text)
+                self.assertIn(
+                    "PEER=" + " ".join(str(b) for b in peer1) + " ", text)
+                self.assertIn(
+                    "LOCAL=" + " ".join(str(b) for b in local0) + " ", text)
+
+    def test_tls_key_update_request_is_answered_before_the_next_data(self):
+        """When the server asks for an update, the client's next send
+        carries its own KeyUpdate, update_not_requested, under the current
+        write keys and then moves them to the next generation; the data
+        waits until TCP has taken the KeyUpdate and goes under the new keys."""
+        s0, c0 = bytes(range(64, 96)), bytes(range(128, 160))
+        s1 = self._expand_label(s0, b"traffic upd", 32)
+        c1 = self._expand_label(c0, b"traffic upd", 32)
+        stream = (self._seal13(s0, 0, 22, b"\x18\x00\x00\x01\x01")
+                  + self._seal13(s1, 0, 23, b"AFTER"))
+        sent = []
+        lines = ["TCP-INIT-ALL", "ARP-CLEAR"] + self._key_update_lines(
+            s0, c0, stream) + [
+            "10 0 0 2 IP-SET  255 255 255 0 NET-MASK IP!",
+            "CREATE ku-peer 4 ALLOT  10 0 0 77 ku-peer IP!",
+            "CREATE ku-mac 6 ALLOT  ku-mac 6 170 FILL",
+            "ku-peer ku-mac ARP-INSERT",
+            "ku-ctx @ 0 TCB-N TCPS-ESTABLISHED tls-test-attach",
+            "40000 0 TCB-N TCB.LOCAL-PORT !  443 0 TCB-N TCB.REMOTE-PORT !",
+            "ku-peer 0 TCB-N TCB.REMOTE-IP 4 CMOVE",
+            "100 0 TCB-N TCB.SND-UNA !  100 0 TCB-N TCB.SND-NXT !",
+            "4096 0 TCB-N TCB.RCV-WND !  25 0 TCB-N TCB.RTO-VALUE !",
+            "4096 0 TCB-N TCB.SND-WND !  TCP-MSS 0 TCB-N TCB.CWND !",
+            'ku-ctx @ ku-out 16 TLS-RECV-DATA ."  result=" .',
+            'ku-ctx @ TLS-CTX.KEY-UPDATE-OWED C@ ."  owed=" .',
+            "CREATE ku-msg 4 ALLOT  ku-msg 4 65 FILL",
+            'ku-ctx @ ku-msg 4 TLS-SEND-DATA ."  first=" .',
+            'ku-ctx @ TLS-CTX.KEY-UPDATE-OWED C@ ."  paid=" .',
+            'ku-ctx @ TLS-CTX.WR-SEQ @ ."  wrseq=" .',
+            'ku-ctx @ ku-msg 4 TLS-SEND-DATA ."  waiting=" .',
+            # The server acknowledges the KeyUpdate.
+            "0 TCB-N TCB.SND-NXT @ 0 TCB-N TCB.SND-UNA !",
+            "0 0 TCB-N TCB.TX-LEN !",
+            'ku-ctx @ ku-msg 4 TLS-SEND-DATA ."  data=" .',
+            '."  C1=" ku-ctx @ TLS-CTX.C-AP-TRAFFIC ku-dump',
+        ]
+        text = self._run_kdos(
+            lines, nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)))
+        for token in ("result=5 ", "owed=1 ", "first=0 ", "paid=0 ",
+                      "wrseq=0 ", "waiting=0 ", "data=4 "):
+            self.assertIn(token, text)
+        self.assertIn("C1=" + " ".join(str(b) for b in c1) + " ", text)
+        records = self._tcp_payloads(sent)
+        self.assertEqual(len(records), 2, records)
+        self.assertEqual(self._open13(c0, 0, records[0]),
+                         b"\x18\x00\x00\x01\x00\x16")
+        self.assertEqual(self._open13(c1, 0, records[1]), b"AAAA\x17")
+
+    def test_tls_traffic_secrets_end_with_the_connection(self):
+        """The application traffic secrets that KeyUpdate needs live only
+        as long as the connection: a peer's close_notify and a fatal
+        post-handshake message both erase them."""
+        s0, c0 = bytes(range(64, 96)), bytes(range(128, 160))
+        for label, record, result in (
+                ("close_notify", self._seal13(s0, 0, 21, b"\x01\x00"), "0"),
+                ("malformed KeyUpdate",
+                 self._seal13(s0, 0, 22, b"\x18\x00\x00\x01\x02"), "-1")):
+            with self.subTest(label=label):
+                lines = ["TCP-INIT-ALL"] + self._key_update_lines(
+                    s0, c0, record) + [
+                    ": ku-sum ( a -- n ) 0 32 0 DO OVER I + C@ + LOOP NIP ;",
+                    'ku-ctx @ TLS-CTX.C-AP-TRAFFIC ku-sum ."  c-before=" .',
+                    'ku-ctx @ ku-out 16 TLS-RECV-DATA ."  result=" .',
+                    'ku-ctx @ TLS-CTX.C-AP-TRAFFIC ku-sum ."  c=" .',
+                    'ku-ctx @ TLS-CTX.S-AP-TRAFFIC ku-sum ."  s=" .',
+                ]
+                text = self._run_kdos(lines)
+                self.assertIn(f"c-before={sum(c0)} ", text)
+                self.assertIn(f"result={result} ", text)
+                self.assertIn("c=0 ", text)
+                self.assertIn("s=0 ", text)
 
     def test_tls_recv_rejects_non_handshake_during_ticket_fragment(self):
         """Application data and alerts cannot abandon a partial ticket."""

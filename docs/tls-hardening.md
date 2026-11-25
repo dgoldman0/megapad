@@ -1159,10 +1159,24 @@ Session resumption is not implemented. Authenticated post-handshake
 owned by their connection, validated through every nested nonce, ticket, and
 extension length, and then discarded; lifetime is capped at seven days, every
 extension type must be unique, and `early_data` requires its exact four-byte
-payload. KeyUpdate,
-CertificateRequest, other post-handshake
-messages, malformed tickets, and non-handshake records interleaved with a
-ticket fragment fail closed with `TLS-E-POST-HANDSHAKE`.
+payload. Either side of a TLS 1.3 connection accepts its peer's KeyUpdate
+(RFC 8446 4.6.3): the one-byte body must be update_not_requested or
+update_requested, and the message must end its record, since the peer seals
+its next record under the next keys. The connection keeps both application
+traffic secrets from the handshake until it ends; a peer's clean
+`close_notify`, every fatal path and context release erase them. A KeyUpdate
+moves the read direction to the next generation, derived with
+`"traffic upd"`, installs its key and IV, restarts the read sequence at 0 and
+overwrites the old secret. When the peer asks for an update, the next
+`TLS-SEND-DATA` first sends this side's own KeyUpdate, with
+update_not_requested, under the current write keys, moves the write direction
+the same way and answers 0; the data follows once TCP has taken the KeyUpdate.
+Several requests that arrive while this side sends nothing get one answer.
+KDOS never starts an update of its own. `TLS-RECV-DATA` reads on past tickets
+and KeyUpdates within one call. CertificateRequest, other post-handshake
+messages, any post-handshake message on a TLS 1.2 connection, malformed
+tickets and KeyUpdates, and non-handshake records interleaved with a fragment
+fail closed with `TLS-E-POST-HANDSHAKE`.
 
 ## Deployment Reality
 
@@ -1389,8 +1403,6 @@ credential. None enters a product trust bundle or production credential slot.
 - Either keep the reusable raw-context interface internal or replace its bare
   pointer lifetime with an opaque generational handle. Socket-owned TLS
   contexts already use reciprocal generations; raw pointers do not.
-- Add bounded `KeyUpdate` support before long-lived streaming connections are
-  considered production-ready; it is currently rejected fail-closed.
 - Run credential-free live interoperability against every intended endpoint
   after provisioning a reviewed scoped trust bundle.
 - Keep the public and private ClientHello profiles separate; do not assign
