@@ -335,7 +335,8 @@ class TestKDOSECDSA(_KDOSNetworkTestBase):
         mixed = self._forth_definition("_P256S-RCB-MIXED-ADD-G-A3")
         select = self._forth_definition("_P256S-SELECT-R")
         core = self._forth_definition("_P256S-SECRET-G-MUL")
-        wrapper = self._forth_definition("_P256-SECRET-BASE-MUL-CHECKED")
+        wrapper = self._forth_definition("_P256-SECRET-MUL-CHECKED")
+        base_wrapper = self._forth_definition("_P256-SECRET-BASE-MUL-CHECKED")
         cleanup = self._forth_definition("_P256S-FIELD-CLEAR")
 
         fixed_path = "\n".join((validate, bit_load, double, mixed, select, core))
@@ -361,6 +362,10 @@ class TestKDOSECDSA(_KDOSNetworkTestBase):
         self.assertEqual(len(re.findall(r"\bFSUB\b", select)), 3)
         self.assertIn("CATCH", wrapper)
         self.assertIn("_P256S-UNWIND", wrapper)
+        # The generator's product goes through the same checked wrapper.
+        self.assertIsNotNone(
+            re.search(r"\s_P256-SECRET-MUL-CHECKED\s", base_wrapper)
+        )
         self.assertLess(cleanup.index("FINV"), cleanup.index("FMUL-RAW"))
 
     def test_p256_complete_formula_vectors(self):
