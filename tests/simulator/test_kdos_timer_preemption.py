@@ -28,11 +28,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-timer-preemption-7284-7317.f"
+    / "kdos-timer-preemption-7296-7329.f"
 )
 
-FIRST_LINE = 7284
-LAST_LINE = 7317
+FIRST_LINE = 7296
+LAST_LINE = 7329
 SLICE_BYTES = 1_143
 SLICE_SHA256 = (
     "e55c6bf6e2df1fd6f543105822ac24217083dbeebe94bae0f631ac34d6dcd653"

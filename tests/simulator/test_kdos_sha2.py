@@ -38,12 +38,12 @@ from tests.simulator.test_kdos_sha3 import _execute, _load_sha3
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-sha2-1246-1298.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-sha2-1246-1310.f"
 
 FIRST_LINE = 1246
-LAST_LINE = 1298
-SLICE_SHA256 = "ec5c329cc6e61bfbf9d6dce7fcb2c3081325b9d47f603d0218553561054f3bdd"
-SLICE_GIT_BLOB = "6cfec1c5eb762f35afc52fa242c5a9b88142c4fa"
+LAST_LINE = 1310
+SLICE_SHA256 = "cc20744a83a198738dfd1c9e7a06b0f0bc463f09cf2abc82e1a1e98bde609ce9"
+SLICE_GIT_BLOB = "26bb32272810fcc3d70285147bcf546308482962"
 DEFINITIONS = (
     b"HASH",
     b"SHA256-OK",
@@ -58,6 +58,7 @@ DEFINITIONS = (
     b"SHA512-CONTEXT-ALIAS",
     b"SHA512-LENGTH-OVERFLOW",
     b"SHA512",
+    b"SHA384",
 )
 BIOS_WORDS = (
     "SHA2-SPAN-STATUS",
@@ -259,6 +260,7 @@ def test_sha2_slice_is_exact_and_publishes_complete_ledger(
         ("HASH", SHA3_256_ABC, 32),
         ("SHA256", SHA256_ABC, 32),
         ("SHA512", SHA512_ABC, 64),
+        ("SHA384", SHA384_ABC, 48),
     ),
 )
 def test_unchanged_hash_wrappers_match_hard_coded_abc_vectors(
@@ -340,12 +342,12 @@ def test_streaming_padding_rate_and_irregular_split_boundaries_are_pinned(
         assert loaded_sha2.sha2.private_zeroized(algorithm)
 
 
-@pytest.mark.parametrize("word", ("SHA256", "SHA512"))
+@pytest.mark.parametrize("word", ("SHA256", "SHA512", "SHA384"))
 def test_source_sha2_wrappers_propagate_range_and_clean_up(
     loaded_sha2: MegaForthRuntime,
     word: str,
 ) -> None:
-    digest_bytes = 32 if word == "SHA256" else 64
+    digest_bytes = {"SHA256": 32, "SHA512": 64, "SHA384": 48}[word]
     algorithm = word.lower()
     loaded_sha2.memory.fill(OUTPUT_ADDRESS, digest_bytes, 0xA5)
 

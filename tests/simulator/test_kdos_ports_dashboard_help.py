@@ -33,12 +33,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-ports-dashboard-help-9130-9505.f"
+    / "kdos-ports-dashboard-help-9142-9517.f"
 )
 
-FIRST_LINE = 9130
-FIXTURE_LAST_LINE = 9505
-LAST_LINE = 9504
+FIRST_LINE = 9142
+FIXTURE_LAST_LINE = 9517
+LAST_LINE = 9516
 FIXTURE_BYTES = 15_774
 FIXTURE_SHA256 = (
     "90af3e5c11bd7501b0a69f58163ce8be01f68ee543365cf2d388e97707ac9ce5"

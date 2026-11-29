@@ -43,10 +43,10 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-kem-1615-1662.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-kem-1627-1674.f"
 
-FIRST_LINE = 1615
-LAST_LINE = 1662
+FIRST_LINE = 1627
+LAST_LINE = 1674
 SLICE_SHA256 = (
     "58fab7b6c7a7e722ca1d3bddf77046e700ed196084c0fa1a69608222b800f824"
 )
