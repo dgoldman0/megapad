@@ -45293,6 +45293,42 @@ class TestKDOSAutoexec(_KDOSTestBase):
         finally:
             os.unlink(img)
 
+    def test_autoexec_failure_after_userland_rolls_back_both_dictionaries(self):
+        """A boot script that enters userland and then fails is rolled back
+        in both dictionaries and reports its own error, not a dictionary
+        fault from the rollback crossing ENTER-USERLAND."""
+        img = self._make_formatted_image()
+        fs = MP64FS.load(img)
+        fs.inject_file(
+            "autoexec.f",
+            b"ENTER-USERLAND\n"
+            b": RB-PROBE 1 ;\n"
+            b"RB-NO-SUCH-WORD\n",
+            ftype=FTYPE_FORTH,
+        )
+        fs.save(img)
+        try:
+            text = self._run_kdos(
+                [
+                    "FS-LOAD",
+                    "VARIABLE RB-HERE VARIABLE RB-LATEST",
+                    "HERE RB-HERE ! LATEST RB-LATEST !",
+                    "_AUTOEXEC-RUN",
+                    '." ULAND=" ULAND @ . ." HERE-SAME=" HERE RB-HERE @ = .',
+                    '." LATEST-SAME=" LATEST RB-LATEST @ = .',
+                    '." UHERE-BASE=" U-DICT-HERE @ U-DICT-BASE @ = .',
+                ],
+                storage_image=img,
+            )
+            self.assertNotIn("dictionary full", text)
+            self.assertIn("RB-NO-SUCH-WORD", text)
+            self.assertIn("ULAND=0 ", text)
+            self.assertIn("HERE-SAME=-1 ", text)
+            self.assertIn("LATEST-SAME=-1 ", text)
+            self.assertIn("UHERE-BASE=-1 ", text)
+        finally:
+            os.unlink(img)
+
 
 # ---------------------------------------------------------------------------
 #  External Memory Allocator (§1.12a) tests
@@ -46490,6 +46526,124 @@ class TestKDOSUserland(_KDOSTestBase):
         """LEAVE-USERLAND when not in userland is safe (no-op)."""
         text = self._run_kdos(['LEAVE-USERLAND  87654 ULAND @ + .'])
         self.assertIn('87654', text)
+
+    def _rollback_image(self, files):
+        img = self._make_formatted_image()
+        fs = MP64FS.load(img)
+        for name, body in files:
+            fs.inject_file(name, body, ftype=FTYPE_FORTH)
+        fs.save(img)
+        return img
+
+    def test_load_rollback_across_userland_twice(self):
+        """A load that crosses between the dictionaries twice and then fails
+        is rolled back in each, back to the kernel dictionary it began in."""
+        img = self._rollback_image([("cross.f",
+            b": RB-SYSTEM-ONE 1 ;\n"
+            b"ENTER-USERLAND\n"
+            b": RB-USER-ONE 2 ;\n"
+            b"LEAVE-USERLAND\n"
+            b": RB-SYSTEM-TWO 3 ;\n"
+            b"ENTER-USERLAND\n"
+            b": RB-USER-TWO 4 ;\n"
+            b"RB-NO-SUCH-WORD\n")])
+        try:
+            text = self._run_kdos([
+                "FS-LOAD",
+                ": RB-ABSENT? BL WORD FIND NIP 0= ;",
+                "VARIABLE RB-HERE VARIABLE RB-LATEST",
+                "HERE RB-HERE ! LATEST RB-LATEST !",
+                "' LOAD CATCH cross.f",
+                '." CODE=" . ." ULAND=" ULAND @ .',
+                '." HERE-SAME=" HERE RB-HERE @ = .',
+                '." LATEST-SAME=" LATEST RB-LATEST @ = .',
+                '." UHERE-BASE=" U-DICT-HERE @ U-DICT-BASE @ = .',
+                '." GONE=" RB-ABSENT? RB-SYSTEM-ONE RB-ABSENT? RB-USER-ONE AND '
+                'RB-ABSENT? RB-SYSTEM-TWO AND RB-ABSENT? RB-USER-TWO AND .',
+            ], storage_image=img)
+            self.assertNotIn("dictionary full", text)
+            self.assertIn("RB-NO-SUCH-WORD ? (not found)", text)
+            self.assertIn("CODE=1 ", text)
+            self.assertIn("ULAND=0 ", text)
+            self.assertIn("HERE-SAME=-1 ", text)
+            self.assertIn("LATEST-SAME=-1 ", text)
+            self.assertIn("UHERE-BASE=-1 ", text)
+            self.assertIn("GONE=-1 ", text)
+        finally:
+            os.unlink(img)
+
+    def test_load_rollback_begun_in_userland(self):
+        """A load begun in userland that leaves it and fails is rolled back
+        in both dictionaries and ends in userland again."""
+        img = self._rollback_image([("back.f",
+            b": RB-USER-ONE 1 ;\n"
+            b"LEAVE-USERLAND\n"
+            b": RB-SYSTEM-ONE 2 ;\n"
+            b"RB-NO-SUCH-WORD\n")])
+        try:
+            text = self._run_kdos([
+                "FS-LOAD",
+                ": RB-ABSENT? BL WORD FIND NIP 0= ;",
+                "ENTER-USERLAND : RB-KEPT 7 ;",
+                "VARIABLE RB-HERE VARIABLE RB-LATEST VARIABLE RB-SYS",
+                "HERE RB-HERE ! LATEST RB-LATEST ! SYS-HERE-SAVE @ RB-SYS !",
+                "' LOAD CATCH back.f",
+                '." CODE=" . ." ULAND=" ULAND @ .',
+                '." HERE-SAME=" HERE RB-HERE @ = .',
+                '." LATEST-SAME=" LATEST RB-LATEST @ = .',
+                '." SYS-SAME=" SYS-HERE-SAVE @ RB-SYS @ = .',
+                '." KEPT=" RB-KEPT .',
+                '." GONE=" RB-ABSENT? RB-USER-ONE RB-ABSENT? RB-SYSTEM-ONE AND .',
+            ], storage_image=img)
+            self.assertNotIn("dictionary full", text)
+            self.assertNotIn("dictionary overflow", text)
+            self.assertIn("RB-NO-SUCH-WORD ? (not found)", text)
+            self.assertIn("CODE=1 ", text)
+            self.assertIn("ULAND=1 ", text)
+            self.assertIn("HERE-SAME=-1 ", text)
+            self.assertIn("LATEST-SAME=-1 ", text)
+            self.assertIn("SYS-SAME=-1 ", text)
+            self.assertIn("KEPT=7 ", text)
+            self.assertIn("GONE=-1 ", text)
+        finally:
+            os.unlink(img)
+
+    def test_load_rollback_nested_throw_keeps_its_code(self):
+        """A file that enters userland and loads one that throws -77: the
+        catch sees -77, not a fault from the outer file's rollback."""
+        img = self._rollback_image([
+            ("outer.f",
+             b"ENTER-USERLAND\n"
+             b": RB-OUTER 1 ;\n"
+             b"LOAD inner.f\n"
+             b": RB-AFTER 3 ;\n"),
+            ("inner.f",
+             b": RB-INNER 2 ;\n"
+             b"-77 THROW\n"),
+        ])
+        try:
+            text = self._run_kdos([
+                "FS-LOAD",
+                ": RB-ABSENT? BL WORD FIND NIP 0= ;",
+                "VARIABLE RB-HERE VARIABLE RB-LATEST",
+                "HERE RB-HERE ! LATEST RB-LATEST !",
+                "' LOAD CATCH outer.f",
+                '." CODE=" . ." ULAND=" ULAND @ .',
+                '." HERE-SAME=" HERE RB-HERE @ = .',
+                '." LATEST-SAME=" LATEST RB-LATEST @ = .',
+                '." UHERE-BASE=" U-DICT-HERE @ U-DICT-BASE @ = .',
+                '." GONE=" RB-ABSENT? RB-OUTER RB-ABSENT? RB-INNER AND '
+                'RB-ABSENT? RB-AFTER AND .',
+            ], storage_image=img)
+            self.assertNotIn("dictionary full", text)
+            self.assertIn("CODE=-77 ", text)
+            self.assertIn("ULAND=0 ", text)
+            self.assertIn("HERE-SAME=-1 ", text)
+            self.assertIn("LATEST-SAME=-1 ", text)
+            self.assertIn("UHERE-BASE=-1 ", text)
+            self.assertIn("GONE=-1 ", text)
+        finally:
+            os.unlink(img)
 
 
 class TestKDOSScreenActivate(_KDOSTestBase):

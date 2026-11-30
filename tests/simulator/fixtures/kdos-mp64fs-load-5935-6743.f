@@ -10,17 +10,19 @@ VARIABLE LD-LINE
 \ Nesting support: save/restore walker state for nested LOAD/REQUIRE.
 \ Includes CWD, so a directory the loaded text changes to does not outlive
 \ the load; _LD-FROM-END gives back the one a path resolution left.  Each
-\ frame owns evaluator-depth and HERE/LATEST checkpoints plus a private module
-\ transaction pointer.  Only the module-ID hooks are no-ops until §20 binds
-\ them; dictionary rollback is intrinsic to every guarded loader frame.
+\ frame owns evaluator-depth, LATEST and both dictionaries' HERE checkpoints,
+\ the userland mode the load began in, and a private module transaction
+\ pointer.  Only the module-ID hooks are no-ops until §20 binds them;
+\ dictionary rollback is intrinsic to every guarded loader frame.
 \
-\ Frame layout (11 cells, 88 bytes):
+\ Frame layout (13 cells, 104 bytes):
 \   +0  saved LD-BUF       +8  saved LD-SZ
 \   +16 saved LD-CUR       +24 saved LD-LEN
 \   +32 saved LD-LINE      +40 saved EVAL-LINE
 \   +48 saved CWD          +56 evaluator depth
-\   +64 transaction head   +72 saved HERE       +80 saved LATEST
-88 CONSTANT _LD-FRAME
+\   +64 transaction head   +72 system HERE      +80 saved LATEST
+\   +88 userland mode      +96 userland HERE (U-HERE, 0 before the partition)
+104 CONSTANT _LD-FRAME
 16 CONSTANT _LD-MAXLVL
 CREATE _LD-STK _LD-FRAME _LD-MAXLVL * ALLOT
 VARIABLE _LD-SP
@@ -50,8 +52,10 @@ DEFER _LD-TXN-AFTER-RELEASE
     CWD @ OVER 48 + !
     EVAL-DEPTH @ OVER 56 + !
     0 OVER 64 + !
-    HERE OVER 72 + !
-    LATEST SWAP 80 + !
+    ULAND @ IF SYS-HERE-SAVE @ ELSE HERE THEN OVER 72 + !
+    LATEST OVER 80 + !
+    ULAND @ OVER 88 + !
+    U-HERE SWAP 96 + !
     _LD-FRAME _LD-SP +! ;
 : _LD-RESTORE  ( -- )
     _LD-SP @ 0= ABORT" REQUIRE nesting underflow"
@@ -686,6 +690,69 @@ VARIABLE _LD-SRC-U
 : _LD-RELEASE  ( -- )
     LD-BUF @ FREE
     _LD-RESTORE ;
+
+\ A failed load is rolled back in both dictionaries, since the load may
+\ have entered or left userland.  DICT-ROLLBACK reclaims space in one
+\ dictionary at a time, so the newest headers that lie in one dictionary
+\ are unlinked first, in that dictionary's mode, and its HERE goes back to
+\ the oldest of them, or to the frame's HERE when they reach the frame's
+\ LATEST; then the next run, until LATEST is the frame's.  The other
+\ dictionary's HERE then goes back to the frame's, the userland one to the
+\ partition's base when the load made the partition, and the mode the load
+\ began in comes back.  A load that stayed in one dictionary takes one
+\ DICT-ROLLBACK.
+VARIABLE _LDR-FRAME
+VARIABLE _LDR-LOW
+\ _LD-UHDR? ( hdr -- flag )  True when the header lies in the userland
+\ dictionary.
+: _LD-UHDR?  ( hdr -- flag )
+    U-INIT-DONE @ 0= IF DROP FALSE EXIT THEN
+    DUP U-DICT-BASE @ U< IF DROP FALSE EXIT THEN
+    U-DICT-LIMIT @ U< ;
+: _LD-FRAME-LATEST?  ( hdr -- flag )
+    _LDR-FRAME @ 80 + @ = ;
+\ _LD-FRAME-UHERE ( -- addr )  The frame's userland HERE, or the base of a
+\ partition the load made.
+: _LD-FRAME-UHERE  ( -- addr )
+    _LDR-FRAME @ 96 + @ ?DUP 0= IF U-DICT-BASE @ THEN ;
+\ _LD-FRAME-HERE ( -- addr )  The frame's HERE in the active dictionary.
+: _LD-FRAME-HERE  ( -- addr )
+    ULAND @ IF _LD-FRAME-UHERE ELSE _LDR-FRAME @ 72 + @ THEN ;
+\ _LD-ROLL-RUN ( -- )  Unlink the newest headers that lie in the active
+\ dictionary.
+: _LD-ROLL-RUN  ( -- )
+    HERE _LDR-LOW !
+    LATEST
+    BEGIN
+        DUP _LD-FRAME-LATEST? OVER 0= OR IF FALSE ELSE
+            DUP _LD-UHDR? ULAND @ 0<> =
+        THEN
+    WHILE
+        DUP _LDR-LOW @ MIN _LDR-LOW !
+        @
+    REPEAT
+    DUP _LD-FRAME-LATEST? IF _LD-FRAME-HERE ELSE _LDR-LOW @ THEN
+    SWAP DICT-ROLLBACK ;
+: _LD-DICT-ROLLBACK  ( frame -- )
+    _LDR-FRAME !
+    BEGIN
+        LATEST DUP _LD-FRAME-LATEST? SWAP 0= OR IF TRUE ELSE
+            LATEST _LD-UHDR? IF ENTER-USERLAND ELSE LEAVE-USERLAND THEN
+            LATEST _LD-ROLL-RUN LATEST =
+        THEN
+    UNTIL
+    ULAND @ IF
+        _LDR-FRAME @ 72 + @
+        DUP SYS-HERE-SAVE @ U< IF SYS-HERE-SAVE ! ELSE DROP THEN
+    ELSE
+        U-INIT-DONE @ IF
+            _LD-FRAME-UHERE
+            DUP U-DICT-HERE @ U< IF U-DICT-HERE ! ELSE DROP THEN
+        THEN
+    THEN
+    _LD-FRAME-HERE DUP HERE U< IF LATEST DICT-ROLLBACK ELSE DROP THEN
+    _LDR-FRAME @ 88 + @ IF ENTER-USERLAND ELSE LEAVE-USERLAND THEN ;
+
 \ Every operation after allocation runs inside this guard.  Roll back module
 \ identities before their defining dictionary entries, reset compiler state,
 \ then release and restore the loader frame before rethrowing the exact code.
@@ -701,7 +768,7 @@ VARIABLE _LD-SRC-U
     EVAL-LINE @ >R
     _LD-EVAL-CHECKPOINT EVALUATOR-UNWIND
     _LD-TXN-ROLLBACK
-    _LD-ACTIVE-FRAME DUP 72 + @ SWAP 80 + @ DICT-ROLLBACK
+    _LD-ACTIVE-FRAME _LD-DICT-ROLLBACK
     EVALUATOR-RESET
     0 EVAL-STATUS !
     _LD-RELEASE

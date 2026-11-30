@@ -46,16 +46,16 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-mp64fs-load-5935-6676.f"
+    / "kdos-mp64fs-load-5935-6743.f"
 )
 
 FIRST_LINE = 5935
-LAST_LINE = 6676
-SLICE_BYTES = 30_007
+LAST_LINE = 6743
+SLICE_BYTES = 32_644
 SLICE_SHA256 = (
-    "7be819c63ccfd317eced4df68c65e97ccbbbe98b2a031cd7ea72086ec993b557"
+    "e44545e41840e7bae2527f61d8c1222fd5e8b4cbaae16ac7f40e9cbd885d22d7"
 )
-SLICE_GIT_BLOB = "620b34fc8d28a1ed607caf95fd55ae24cd22c779"
+SLICE_GIT_BLOB = "6ca2655d6e57044af3d85b3b5035870bb527ef80"
 
 # Exact defining-word/name order in kdos.f.  Keeping the defining word in
 # the ledger makes source-layout changes visible even if a replacement happens
@@ -187,6 +187,14 @@ SOURCE_LEDGER = (
     (":", b"_LD-WALK-TOKENS"),
     (":", b"_LD-TOKENS-MODULE"),
     (":", b"_LD-RELEASE"),
+    ("VARIABLE", b"_LDR-FRAME"),
+    ("VARIABLE", b"_LDR-LOW"),
+    (":", b"_LD-UHDR?"),
+    (":", b"_LD-FRAME-LATEST?"),
+    (":", b"_LD-FRAME-UHERE"),
+    (":", b"_LD-FRAME-HERE"),
+    (":", b"_LD-ROLL-RUN"),
+    (":", b"_LD-DICT-ROLLBACK"),
     (":", b"_LD-FAIL"),
     (":", b"_LD-GUARDED"),
     (":", b"_LD-WALK-GUARDED"),
@@ -198,7 +206,7 @@ SOURCE_LEDGER = (
 DEFINITIONS = tuple(name for _definer, name in SOURCE_LEDGER)
 
 CONSTANTS = (
-    ("_LD-FRAME", 88),
+    ("_LD-FRAME", 104),
     ("_LD-MAXLVL", 16),
     ("/MODULE-SOURCE", 40),
     ("/MODULE-FILE", 40),
@@ -242,6 +250,8 @@ VARIABLES = (
     "_TKF-U",
     "_LD-SRC-BUF",
     "_LD-SRC-U",
+    "_LDR-FRAME",
+    "_LDR-LOW",
 )
 
 
@@ -496,7 +506,7 @@ def _select_source(runtime: MegaForthRuntime, source: _HostSource) -> None:
 def test_load_slice_is_exact_and_publishes_complete_source_ledger() -> None:
     runtime = _load_mp64fs_load()
 
-    assert len(SOURCE_LEDGER) == 132
+    assert len(SOURCE_LEDGER) == 140
     assert all(runtime.find(name) is not None for name in DEFINITIONS)
     assert tuple(_constant(runtime, name) for name, _value in CONSTANTS) == (
         tuple(value for _name, value in CONSTANTS)
@@ -504,7 +514,7 @@ def test_load_slice_is_exact_and_publishes_complete_source_ledger() -> None:
     assert all(_variable(runtime, name) == 0 for name in VARIABLES)
 
     sized_bodies = (
-        ("_LD-STK", "_LD-SP", 88 * 16),
+        ("_LD-STK", "_LD-SP", 104 * 16),
         ("_RP-PATH", "_RP-COMP", 264),
         ("_RP-COMP", "_RP-I", 32),
         ("FS-MODULE-SOURCE", "MODULE-SOURCE", 40),

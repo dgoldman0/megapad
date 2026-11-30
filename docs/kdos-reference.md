@@ -1081,14 +1081,16 @@ after the checkpoint cross between Bank 0 and userland, rollback rejects the
 pair before changing `HERE`, `LATEST`, the cache, or the index. Use separate
 checkpoints on each side of a zone transition.
 
-Canonical autoexec currently leaves one outer checkpoint on the wrong side of
-that transition. `_MOD-LOAD-BODY` saves its loader frame in Bank 0 before the
-repository `autoexec.f` executes `ENTER-USERLAND`. Its successful path is
-unaffected because it never rolls that frame back. After a later source
-failure, however, `_LD-FAIL` attempts the saved Bank-0 restore with the external
-bounds still active. `DICT-ROLLBACK` refuses the below-base address and startup
-emits a secondary `Userland dictionary full` abort, masking the original
-failure. The message does not establish actual dictionary exhaustion.
+The KDOS loader rolls back such a history one zone at a time. Each loader
+frame keeps both dictionaries' `HERE`, the frame's `LATEST` and the mode the
+load began in. A failed `LOAD` or `REQUIRE` unlinks the newest headers that
+lie in one dictionary, in that dictionary's mode, then the next such run,
+until `LATEST` is the frame's. Each dictionary's `HERE` then returns to the
+frame's, the userland one to `U-DICT-BASE` when the load made the partition,
+and the mode the load began in is active again. A boot script such as the
+repository `autoexec.f`, which enters userland after `_MOD-LOAD-BODY` saved
+its frame in Bank 0, therefore reports its own failure, and the dictionaries
+are left as they were before it ran; a partition it made stays, empty.
 
 `XMEM-FREE-BLOCK` accepts only spans wholly below the current `XMEM-HERE`,
 then applies the dictionary-overlap check after initialization. This

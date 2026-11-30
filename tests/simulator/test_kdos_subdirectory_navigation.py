@@ -51,11 +51,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-subdirectory-navigation-6934-7029.f"
+    / "kdos-subdirectory-navigation-7001-7096.f"
 )
 
-FIRST_LINE = 6934
-LAST_LINE = 7029
+FIRST_LINE = 7001
+LAST_LINE = 7096
 SLICE_BYTES = 3_149
 SLICE_SHA256 = (
     "58d84824fa5de308eed27abaa250c258523019726075c65c72c5f6b0780c66b6"

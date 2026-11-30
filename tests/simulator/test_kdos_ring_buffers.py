@@ -32,12 +32,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-ring-buffers-9857-9950.f"
+    / "kdos-ring-buffers-9924-10017.f"
 )
 
-FIRST_LINE = 9857
-FIXTURE_LAST_LINE = 9950
-LAST_LINE = 9949
+FIRST_LINE = 9924
+FIXTURE_LAST_LINE = 10017
+LAST_LINE = 10016
 FIXTURE_BYTES = 3_103
 FIXTURE_SHA256 = (
     "87599dcacd3fbc9a979028d47b9456e63a4be00931ae0994d1348772b0513e89"

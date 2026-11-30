@@ -22,9 +22,11 @@ that file does not read it.
 Successful nested ID chains remain provisional by merging into their parent.
 If evaluation exits through a catchable guest `THROW`, evaluator and directory
 state are restored, every ID owned by that frame (including merged nested IDs)
-is removed, and definitions since its saved `HERE`/`LATEST` are rolled back.
-Task-resetting `ABORT`/`ABORT"` and backend faults outside guest `THROW` bypass
-that transaction guard. Non-dictionary output,
+is removed, and definitions since its saved `LATEST` are rolled back in the
+kernel and userland dictionaries alike: each dictionary's `HERE` returns to
+the frame's, and the dictionary the load began in is active again, whether
+the file entered or left userland. Task-resetting `ABORT`/`ABORT"` and
+backend faults outside guest `THROW` bypass that transaction guard. Non-dictionary output,
 allocator/registry effects, and media effects remain non-atomic. Entry OOM
 throws before any source line executes, and duplicate registration allocates
 nothing. This keeps Ethernet through TLS,
