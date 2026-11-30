@@ -17729,7 +17729,7 @@ class TestBIOSSHA2(unittest.TestCase):
             source_lines = source_file.read().splitlines()
 
         dispatch_start = source_lines.index(
-            ": TLS-CRYPTO-PROFILE ( ctx -- profile )"
+            "\\ --- Context-Owned Crypto Dispatch ---"
         )
         dispatch_end = source_lines.index(
             ": (TLS-SET-AES-MODE) ( ctx -- ior )",
@@ -17753,13 +17753,10 @@ class TestBIOSSHA2(unittest.TestCase):
         definitions = [
             "4865 CONSTANT TLS-SUITE-AES128-SHA256",
             "65281 CONSTANT TLS-SUITE-X25519-SHA3",
+            "49199 CONSTANT TLS-SUITE-ECDHE-RSA-AES128",
+            "49195 CONSTANT TLS-SUITE-ECDHE-ECDSA-AES128",
             "1 CONSTANT TLS-ROLE-CLIENT",
             "2 CONSTANT TLS-ROLE-SERVER",
-            "1 CONSTANT TLS-HASH-SHA256",
-            "2 CONSTANT TLS-HASH-SHA3-256",
-            "0 CONSTANT TLS-CRYPTO-NONE",
-            "1 CONSTANT TLS-CRYPTO-AES128-SHA256",
-            "2 CONSTANT TLS-CRYPTO-AES256-SHA3",
             "0 CONSTANT TLS-E-OK",
             "-4204 CONSTANT TLS-E-STATE",
             "-4206 CONSTANT TLS-E-BUSY",
@@ -17825,6 +17822,39 @@ class TestBIOSSHA2(unittest.TestCase):
             ("H3", 31), ("M3", 32), ("E3", 33), ("X3", 34),
             ("H2", 21), ("M2", 22), ("E2", 23), ("X2", 24),
             ("D3", 6), ("D2", 77),
+        ):
+            self.assertIn(f"{marker}={status} ", text)
+        self.assertIn("DEPTH-OK=-1 ", text)
+
+        # A TLS 1.2 client hashes and MACs with SHA-256 and has no HKDF
+        # profile; a TLS 1.2 server context has no profile at all.  These
+        # run on a second boot so each run stays within the step budget.
+        text = self._run_sha2(definitions + [
+            "CREATE c12 24 ALLOT c12 24 0 FILL",
+            "TLS-ROLE-CLIENT c12 TLS-CTX.ROLE !",
+            "TLS-HASH-SHA256 c12 TLS-CTX.HASH-ID !",
+            "TLS-SUITE-ECDHE-RSA-AES128 c12 TLS-CTX.SUITE !",
+            "CREATE c12e 24 ALLOT c12e 24 0 FILL",
+            "TLS-ROLE-CLIENT c12e TLS-CTX.ROLE !",
+            "TLS-HASH-SHA256 c12e TLS-CTX.HASH-ID !",
+            "TLS-SUITE-ECDHE-ECDSA-AES128 c12e TLS-CTX.SUITE !",
+            "CREATE c12s 24 ALLOT c12s 24 0 FILL",
+            "TLS-ROLE-SERVER c12s TLS-CTX.ROLE !",
+            "TLS-HASH-SHA256 c12s TLS-CTX.HASH-ID !",
+            "TLS-SUITE-ECDHE-RSA-AES128 c12s TLS-CTX.SUITE !",
+            "VARIABLE d0 DEPTH d0 !",
+            '."  H12=" c12 1 2 3 TLS-HASH .',
+            '."  M12=" c12 1 2 3 4 5 TLS-HMAC .',
+            '."  E12=" c12 1 2 3 4 5 TLS-HKDF-EXTRACT .',
+            '."  X12=" c12 1 2 3 4 5 TLS-HKDF-EXPAND .',
+            '."  K12=" c12 TLS-KEY-LEN .',
+            '."  H12E=" c12e 1 2 3 TLS-HASH .',
+            '."  H12S=" c12s 1 2 3 TLS-HASH .',
+            '."  DEPTH-OK=" DEPTH d0 @ = .',
+        ])
+        for marker, status in (
+            ("H12", 21), ("M12", 22), ("E12", -4204), ("X12", -4204),
+            ("K12", 16), ("H12E", 21), ("H12S", -4204),
         ):
             self.assertIn(f"{marker}={status} ", text)
         self.assertIn("DEPTH-OK=-1 ", text)
