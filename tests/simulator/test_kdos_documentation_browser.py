@@ -478,7 +478,7 @@ def test_open_by_slot_populates_the_lowest_fd_and_reports_exhaustion() -> None:
     assert _mount_snapshot(runtime) == mount_before
 
 
-def test_describe_is_global_case_sensitive_truncated_and_first_match_wins() -> None:
+def test_describe_is_global_case_sensitive_whole_named_and_first_match_wins() -> None:
     image = _formatted_image(16)
     name = b"x" * 23
     _write_file(image, 2, name, 14, b"first")
@@ -498,8 +498,8 @@ def test_describe_is_global_case_sensitive_truncated_and_first_match_wins() -> N
     completion_before = runtime.storage.completion
 
     runtime.evaluate(
-        b"DESCRIBE " + b"x" * 30,
-        source_name="describe-truncated-global-duplicate",
+        b"DESCRIBE " + name,
+        source_name="describe-global-duplicate",
     )
     assert runtime.drain_uart_output() == b"\r\nfirst\r\n"
     assert runtime.storage.completion == completion_before + 4
@@ -508,13 +508,27 @@ def test_describe_is_global_case_sensitive_truncated_and_first_match_wins() -> N
     assert runtime.memory.read_bytes(namebuf, 24) == name + b"\0"
     assert _fd_headers(runtime) == (0,) * FD_MAX
 
+    # A longer name is not cut to the document's 23 bytes: it finds none.
+    completion_before = runtime.storage.completion
+    runtime.evaluate(
+        b"DESCRIBE " + b"x" * 30,
+        source_name="describe-longer-name-miss",
+    )
+    assert runtime.drain_uart_output() == (
+        b" No doc for: " + b"x" * 24 + b"\r\n"
+        b" Use TOPICS to list available documentation.\r\n"
+    )
+    assert runtime.storage.completion == completion_before
+    assert _variable(runtime, "PN-LEN") == 24
+    assert runtime.memory.read_bytes(namebuf, 25) == b"x" * 24 + b"\0"
+
     completion_before = runtime.storage.completion
     runtime.evaluate(
         b"DESCRIBE " + b"X" * 30,
         source_name="describe-case-sensitive-miss",
     )
     assert runtime.drain_uart_output() == (
-        b" No doc for: " + b"X" * 23 + b"\r\n"
+        b" No doc for: " + b"X" * 24 + b"\r\n"
         b" Use TOPICS to list available documentation.\r\n"
     )
     assert runtime.storage.completion == completion_before

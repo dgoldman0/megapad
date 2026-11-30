@@ -52,7 +52,7 @@ CREATE _PWD-STK 64 ALLOT
 : MKDIR  ( "name" -- )
     FS-ENSURE
     FS-OK @ 0= IF ."  No filesystem" CR EXIT THEN
-    PARSE-NAME
+    PARSE-NAME NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  Already exists: " NAMEBUF .ZSTR CR EXIT
     THEN

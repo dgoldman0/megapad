@@ -31,7 +31,7 @@ VARIABLE MK-START
     FS-OK @ 0= IF ."  No filesystem" CR 2DROP EXIT THEN
     MK-TYPE !  MK-NSEC !
     PARSE-NAME
-    \ Check for duplicate name
+    NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  File exists: " NAMEBUF .ZSTR CR EXIT
     THEN
@@ -112,7 +112,7 @@ VARIABLE RN-SLOT
     THEN
     \ Parse new name
     PARSE-NAME
-    \ Check new name doesn't already exist
+    NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  Name taken: " NAMEBUF .ZSTR CR EXIT
     THEN

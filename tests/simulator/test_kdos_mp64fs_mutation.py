@@ -55,9 +55,9 @@ FIXTURE = (
 FIRST_LINE = 5610
 LAST_LINE = 5732
 SLICE_SHA256 = (
-    "a890bfaabc682f1c6d9b71ccbbcc5767d4184da1184ea363b87754496ae9c028"
+    "ce44f21d2f2015474d9c3902035bbf4917bd90fc6d77b29dc02a82c5130fbdf0"
 )
-SLICE_GIT_BLOB = "6020009b45d56172fb97289a6a441dea51d19590"
+SLICE_GIT_BLOB = "5a5969f1930750e68afc7d6289bee542b8d0d7da"
 
 DEFINITIONS = (
     b"FIND-BY-NAME",
@@ -85,7 +85,7 @@ SCRATCH_VARIABLES = (
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 4_020
+    assert len(source) == 4_088
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -280,6 +280,33 @@ def test_find_by_name_uses_cwd_first_slot_and_all_24_name_bytes() -> None:
     assert _execute(runtime, "FIND-BY-NAME") == (4,)
     assert runtime.storage.completion == completion
     assert runtime.drain_uart_output() == b""
+
+
+def test_a_name_longer_than_an_entry_matches_none_and_is_never_written() -> None:
+    # An MP64FS name holds 23 bytes.  A longer name keeps a 24th in
+    # NAMEBUF, so it never finds an entry by its first 23, and MKFILE and
+    # RENAME refuse it before they change anything.
+    image = _formatted_image(20)
+    stem = b"abcdefghijklmnopqrstuvw"
+    _write_entry(image, 3, name=stem + b"\0", start=14, used=1, entry_type=1)
+    runtime = _load_mp64fs_mutation(image)
+    _mount(runtime)
+    completion = runtime.storage.completion
+    cache = _mount_snapshot(runtime)
+
+    runtime.evaluate(b"PARSE-NAME " + stem)
+    assert _execute(runtime, "FIND-BY-NAME") == (3,)
+    runtime.evaluate(b"PARSE-NAME " + stem + b"xyz")
+    assert _execute(runtime, "FIND-BY-NAME") == (MASK64,)
+
+    runtime.evaluate(b"2 2 MKFILE " + stem + b"xyz", source_name="mkfile-long")
+    assert runtime.drain_uart_output() == b" Name too long: " + stem + b"x\r\n"
+    runtime.evaluate(b"RENAME " + stem + b" " + stem + b"xy", source_name="rename-long")
+    assert runtime.drain_uart_output() == b" Name too long: " + stem + b"x\r\n"
+
+    assert runtime.main_context.data.snapshot() == ()
+    assert _mount_snapshot(runtime) == cache
+    assert runtime.storage.completion == completion
 
 
 def test_mutation_guards_leave_unparsed_numeric_name_tokens() -> None:

@@ -1,5 +1,5 @@
-\ NAMEBUF -- 24-byte scratch for single filename component (dirent name).
-\   Used by FIND-BY-NAME, MKFILE, RENAME, etc. — always ≤ 23 chars.
+\ NAMEBUF -- the name component a dirent lookup uses: up to 24 chars, one
+\   past the 23 an MP64FS name holds, and a NUL after; 31 bytes in all.
 VARIABLE NAMEBUF  23 ALLOT
 
 \ PATHBUF -- 264-byte scratch for full paths including '/' separators.
@@ -9,16 +9,16 @@ VARIABLE PATHBUF  256 ALLOT
 
 \ _PATH! ( c-addr u -- )
 \   Store a path: all of it, NUL after it, in PATHBUF, and its first
-\   23 chars in NAMEBUF (for direct dirent lookups).  Sets PN-LEN to the
-\   clamped NAMEBUF length.  The path may already lie in PATHBUF.
+\   24 chars in NAMEBUF, so a name too long for MP64FS matches no entry.
+\   PN-LEN is the clamped NAMEBUF length.  The path may lie in PATHBUF.
 VARIABLE PN-LEN
 
 : _PATH!  ( c-addr u -- )
     DUP 256 > ABORT" Path too long" >R  \ R: pathlen (up to 256)
     PATHBUF R@ MOVE                     \ copy full path into PATHBUF
     PATHBUF R@ + 264 R@ - 0 FILL        \ clear an older path's tail
-    NAMEBUF 24 0 FILL
-    R> 23 MIN PN-LEN !                  \ clamp for NAMEBUF
+    NAMEBUF 31 0 FILL
+    R> 24 MIN PN-LEN !                  \ clamp for NAMEBUF
     PATHBUF NAMEBUF PN-LEN @ CMOVE ;
 
 \ PARSE-NAME ( "name" -- )

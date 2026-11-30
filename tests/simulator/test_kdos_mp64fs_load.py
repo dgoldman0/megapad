@@ -53,9 +53,9 @@ FIRST_LINE = 5935
 LAST_LINE = 6676
 SLICE_BYTES = 30_007
 SLICE_SHA256 = (
-    "b7cb07e524f1c7155712c6c308083698ad48fa70c385d709c5e0ea89d474ed4a"
+    "7be819c63ccfd317eced4df68c65e97ccbbbe98b2a031cd7ea72086ec993b557"
 )
-SLICE_GIT_BLOB = "f8f9d5f293132ff8f16b9c3f619cf024182ec98a"
+SLICE_GIT_BLOB = "620b34fc8d28a1ed607caf95fd55ae24cd22c779"
 
 # Exact defining-word/name order in kdos.f.  Keeping the defining word in
 # the ledger makes source-layout changes visible even if a replacement happens

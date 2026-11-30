@@ -117,7 +117,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
     _RP-COMP 2 + C@ 0=  AND ;
 \ _RP-CD-COMP ( -- ok? )  CD into directory named in _RP-COMP.
 : _RP-CD-COMP  ( -- ok? )
-    NAMEBUF 24 0 FILL
+    NAMEBUF 31 0 FILL
     _RP-COMP NAMEBUF 24 CMOVE
     FIND-BY-NAME DUP -1 = IF DROP FALSE EXIT THEN
     DUP DIRENT DE.TYPE 8 <> IF DROP FALSE EXIT THEN
@@ -154,7 +154,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
             FALSE                        \ continue loop
         ELSE
             \ NUL or end of buffer — remainder is the filename
-            NAMEBUF 24 0 FILL
+            NAMEBUF 31 0 FILL
             DUP _RP-I @ - 24 MIN DUP 0> IF
                 _RP-PATH _RP-I @ + NAMEBUF ROT CMOVE
             ELSE DROP THEN

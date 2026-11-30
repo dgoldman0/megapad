@@ -155,7 +155,7 @@ VARIABLE ROUTE-BUF
 \   3. Suggest WORDS-LIKE for related words
 
 VARIABLE HW-FOUND
-VARIABLE HW-CSTR    15 ALLOT    \ counted string for FIND
+VARIABLE HW-CSTR    17 ALLOT    \ counted string for FIND: 1 + 24 bytes
 
 : HELP-WORD  ( -- )
     CR

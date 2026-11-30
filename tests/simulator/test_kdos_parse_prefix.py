@@ -20,7 +20,7 @@ BASE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-39-69.f"
 PARSE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-71-117.f"
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "10a0eac7f1962e7bf73b8c224439dfeb426716eb"
+KDOS_GIT_BLOB = "a46af58ae47dc0957441089fb4480b87c255b18c"
 
 BASE_FIRST_LINE = 39
 BASE_LAST_LINE = 69
@@ -29,8 +29,8 @@ BASE_GIT_BLOB = "30e9748fda02cf57adcbd6cf2de4bdad647a54f9"
 
 PARSE_FIRST_LINE = 71
 PARSE_LAST_LINE = 117
-PARSE_SHA256 = "dc826ffda7ef1de71bc125b331f156a424bec43728af105fed48387cb9128b79"
-PARSE_GIT_BLOB = "8274ef391cb238b2504a02b7a51d6b25471f69f4"
+PARSE_SHA256 = "903ce93dbfd4ab557960116c45209b6c73348b43ae88383eed9cd26a19b020fa"
+PARSE_GIT_BLOB = "21d328b4ae34fb49e4f8d12e958a918ed7860d0a"
 PARSE_DEFINITIONS = (
     b"NAMEBUF",
     b"PATHBUF",
@@ -144,8 +144,10 @@ def test_parse_name_retains_full_path_and_clamps_component(
     name_address = _body(runtime, "NAMEBUF")
     path_address = _body(runtime, "PATHBUF")
     pn_length_address = _body(runtime, "PN-LEN")
-    assert runtime.memory.read64(pn_length_address) == 23
-    assert runtime.memory.read_bytes(name_address, 24) == path[:23] + b"\0"
+    # NAMEBUF keeps a 24th byte, one past the 23 an MP64FS name holds, so
+    # a longer name matches no entry.
+    assert runtime.memory.read64(pn_length_address) == 24
+    assert runtime.memory.read_bytes(name_address, 25) == path[:24] + b"\0"
     assert runtime.memory.read_bytes(path_address, 264) == (
         path + bytes(264 - len(path))
     )
@@ -161,12 +163,12 @@ def test_parse_name_keeps_a_long_path_whole_and_clears_previous_tails(
 
     name_address = _body(runtime, "NAMEBUF")
     path_address = _body(runtime, "PATHBUF")
-    assert runtime.memory.read_bytes(name_address, 24) == b"x" * 23 + b"\0"
+    assert runtime.memory.read_bytes(name_address, 31) == b"x" * 24 + bytes(7)
     assert runtime.memory.read_bytes(path_address, 264) == long_name + bytes(24)
 
     runtime.evaluate(b"PARSE-NAME z")
     assert runtime.memory.read64(_body(runtime, "PN-LEN")) == 1
-    assert runtime.memory.read_bytes(name_address, 24) == b"z" + bytes(23)
+    assert runtime.memory.read_bytes(name_address, 31) == b"z" + bytes(30)
     assert runtime.memory.read_bytes(path_address, 264) == b"z" + bytes(263)
 
 
@@ -186,8 +188,8 @@ def test_path_store_accepts_any_span_and_one_already_in_pathbuf(
     runtime.evaluate(b"_PATH!")
 
     assert runtime.main_context.data.snapshot() == ()
-    assert runtime.memory.read64(pn_length_address) == 23
-    assert runtime.memory.read_bytes(name_address, 24) == path[:23] + b"\0"
+    assert runtime.memory.read64(pn_length_address) == 24
+    assert runtime.memory.read_bytes(name_address, 25) == path[:24] + b"\0"
     assert runtime.memory.read_bytes(path_address, 264) == (
         path + bytes(264 - len(path))
     )

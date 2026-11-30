@@ -39,23 +39,23 @@ FIXTURE = (
 FIRST_LINE = 9304
 FIXTURE_LAST_LINE = 9679
 LAST_LINE = 9678
-FIXTURE_BYTES = 15_774
+FIXTURE_BYTES = 15_788
 FIXTURE_SHA256 = (
-    "90af3e5c11bd7501b0a69f58163ce8be01f68ee543365cf2d388e97707ac9ce5"
+    "99aab8e15b336bef593b7d33d716bd85428eff433d0357e63e62287be435005f"
 )
-FIXTURE_GIT_BLOB = "01ff09721f5601602c66c1ab42af76fc7dad0b87"
-SLICE_BYTES = 15_702
+FIXTURE_GIT_BLOB = "4e2d56301c1e2b3e9f4ad0ebe98192cf3efbe2b3"
+SLICE_BYTES = 15_716
 SLICE_SHA256 = (
-    "0fff19ac85b6b0ff1261e587a1a0d7462035ac2f453229f58236af37e465a713"
+    "83383ddd95eaa41e99fe8484139ee1efc4c3935a902dfc16e793e1e8a0745d74"
 )
-SLICE_GIT_BLOB = "7f5cd3054b3936f5e0561cbd53395da0af50d309"
+SLICE_GIT_BLOB = "b276f1dd5ca878068914a774b804fbe6a5c7cb1a"
 
 CELL_BYTES = 8
 HOSTED_WORD_FIXED_BYTES = 17
-HOSTED_DICTIONARY_GROWTH = 4_264
+HOSTED_DICTIONARY_GROWTH = 4_266
 FRAME_BUFFER_BODY_BYTES = 1_507
 PORT_TABLE_BODY_BYTES = 2_048
-HELP_STRING_BODY_BYTES = 23
+HELP_STRING_BODY_BYTES = 25
 
 SOURCE_LEDGER = (
     ("CONSTANT", b"/FRAME-HDR", 0),
@@ -157,7 +157,7 @@ def test_ports_dashboard_help_slice_is_exact_linked_and_load_time_pure() -> None
 
     assert len(SOURCE_LEDGER) == 27
     assert sum(len(name) for _definer, name, _body in SOURCE_LEDGER) == 211
-    assert sum(body for _definer, _name, body in SOURCE_LEDGER) == 3_594
+    assert sum(body for _definer, _name, body in SOURCE_LEDGER) == 3_596
     assert sum(
         HOSTED_WORD_FIXED_BYTES + len(name) + body
         for _definer, name, body in SOURCE_LEDGER
@@ -209,7 +209,8 @@ def test_ports_dashboard_help_slice_is_exact_linked_and_load_time_pure() -> None
     help_word = runtime.find("HELP-WORD")
     assert help_word is not None
     assert help_string + HELP_STRING_BODY_BYTES == help_word.header_address
-    assert help_string + 1 + 23 == help_word.header_address + 1
+    # The count and NAMEBUF's 24 bytes fill the body exactly.
+    assert help_string + 1 + 24 == help_word.header_address
 
     assert _variable(runtime, "PORT-COUNT") == 7
     assert _variable(runtime, "PORT-RX") == 8

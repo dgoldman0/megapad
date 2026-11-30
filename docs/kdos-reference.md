@@ -76,14 +76,14 @@ Small general-purpose helpers used throughout KDOS.
 |------|-------------|-------------|
 | `.R` | `( n width -- )` | Print number *n* right-justified in a field of *width* characters.  Currently a simplified implementation that drops the width and calls `.`. |
 | `SAMESTR?` | `( addr1 addr2 maxlen -- flag )` | Compare two zero-padded byte strings up to *maxlen* bytes.  Returns `-1` if identical, `0` if they differ.  Uses the BIOS `COMPARE` word internally. |
-| `PARSE-NAME` | `( "name" -- )` | Parse the next blank-delimited word.  Keep it whole in `PATHBUF`, which holds the 255 bytes a counted string can and the `t` a token form's name adds, copy its first 23 bytes into the null-terminated 24-byte `NAMEBUF` used for MP64FS component lookup, and set `PN-LEN` to that clamped component length. |
+| `PARSE-NAME` | `( "name" -- )` | Parse the next blank-delimited word.  Keep it whole in `PATHBUF`, which holds the 255 bytes a counted string can and the `t` a token form's name adds, copy its first 24 bytes, one past the 23 an MP64FS name holds, into `NAMEBUF` for MP64FS component lookup, so a longer name matches no entry, and set `PN-LEN` to that clamped component length. |
 | `NEEDS` | `( n -- )` | Stack safety guard — aborts with an error message if the data stack currently has fewer than *n* items.  Useful at the start of words that need a specific number of arguments. |
 | `ASSERT` | `( flag -- )` | Abort with "Assertion failed" if the flag is false (zero).  Useful in tests and sanity checks. |
 | `.DEPTH` | `( -- )` | Print the current stack depth in brackets, e.g., `[3 deep]`.  Handy for debugging stack issues. |
 | `DEFER` | `( "name" -- )` | Create a deferred word whose action can be changed at run-time.  Defaults to `ABORT`.  Set the action with `IS`. |
 | `IS` | `( xt "name" -- )` | Set the action of a deferred word.  E.g. `' my-open IS OPEN`. |
 
-**Variables:** `NAMEBUF` (24-byte component scratch), `PATHBUF` (264-byte
+**Variables:** `NAMEBUF` (component scratch: 24 bytes and a NUL), `PATHBUF` (264-byte
 path scratch: a path of up to 256 bytes and a NUL), `PN-LEN` (clamped
 `NAMEBUF` length).  Path resolution holds each directory component to 24
 bytes, one past the 23 an MP64FS name may take, so a longer component
@@ -2197,9 +2197,9 @@ the field to preserve the stale comment.
 | `CATALOG` | `( -- )` | List name, byte size, primary sector count, numeric type, and flags, followed by a free-space summary. It does not print the start sector. |
 | `FIND-BY-NAME` | `( -- slot \| -1 )` | Return the first occupied entry in `CWD` whose complete 24-byte name equals `NAMEBUF`; caller must populate its zero-padded bytes first. It does not check `FS-OK`. |
 | `TICKS@` | `( -- seconds )` | Apply signed `/ 1000` to the explicit deterministic `EPOCH@` millisecond cell. |
-| `MKFILE` | `( nsectors type "name" -- )` | Reserve one positive contiguous primary run, construct an empty entry, timestamp it, then sync. It does not initialize data sectors or validate its type/name/count domain. |
+| `MKFILE` | `( nsectors type "name" -- )` | Reserve one positive contiguous primary run, construct an empty entry, timestamp it, then sync. A name longer than the 23 bytes an entry holds is refused (`Name too long`) before anything changes. It does not initialize data sectors or validate its type/count domain. |
 | `RMFILE` | `( "name" -- )` | Clear both cached extent runs and the complete entry, then sync. It does not wipe payload and is unsafe for a directory's zero primary count. |
-| `RENAME` | `( "oldname" "newname" -- )` | Replace only the 24-byte cached name and sync. It retains `mtime`, rejects the same name as taken, and does not validate an empty replacement. |
+| `RENAME` | `( "oldname" "newname" -- )` | Replace only the 24-byte cached name and sync. It retains `mtime`, rejects the same name as taken, refuses a new name longer than 23 bytes (`Name too long`), and does not validate an empty replacement. |
 | `CAT` | `( "name" -- )` | Read the complete primary extent into unreserved `HERE`, then emit exactly `DE.USED` bytes with LF converted to CRLF. It does not advance `HERE`, read a secondary extent, type-check, or append a newline. |
 | `FS-LARGEST-FREE` | `( -- sectors )` | Without an `FS-OK` gate, reset global scratch and return the largest clear run in the cached data-sector bitmap. |
 | `FS-FREE` | `( -- )` | Ensure the filesystem, then report cached total free sectors/bytes, largest run, and global occupied-entry count/max. |
@@ -2217,7 +2217,7 @@ the field to preserve the stale comment.
 | `SOURCE-EVALUATE-CHECKED` | `( addr len -- status )` | Compile a complete in-memory source buffer with deterministic status and diagnostics; stop at first failure. |
 | `PWD` | `( -- )` | Print root or at most the eight path components nearest CWD. It does not ensure/check the filesystem. |
 | `CD` | `( "component" -- )` | Move to exact `..`, root `/`, or one direct type-8 child; embedded slash syntax is not resolved. |
-| `MKDIR` | `( "component" -- )` | Create a metadata-only type-8 child in the lowest logically free slot, then sync. |
+| `MKDIR` | `( "component" -- )` | Create a metadata-only type-8 child in the lowest logically free slot, then sync. A component longer than 23 bytes is refused (`Name too long`). |
 | `RMDIR` | `( "component" -- )` | Clear and sync one direct empty type-8 child; nonempty rejection leaks the target slot cell. |
 | `DIRENT` | `( n -- addr )` | Address of directory entry *n* in the RAM cache (for low-level access). |
 
@@ -2524,7 +2524,7 @@ cache. Root is 255; a non-root value is a directory-entry slot.
 |------|-------------|-------------|
 | `PWD` | `( -- )` | Print root or the retained current path with leading/trailing `/`. |
 | `CD` | `( "component" -- )` | Move to exact `..`, root `/`, or one direct type-8 child component. |
-| `MKDIR` | `( "component" -- )` | Create a metadata-only type-8 child in the lowest logically free slot and sync. |
+| `MKDIR` | `( "component" -- )` | Create a metadata-only type-8 child in the lowest logically free slot and sync. A component longer than 23 bytes is refused (`Name too long`). |
 | `RMDIR` | `( "component" -- )` | Clear and sync one direct empty type-8 child; the nonempty rejection has the stack discrepancy below. |
 
 `PWD` does not call `FS-ENSURE`: root prints ` /` even without mounted media,
@@ -2553,8 +2553,8 @@ The executable edge behavior is intentionally documented rather than hidden.
 A validator-accepted parent cycle makes `PWD` nonterminating, and a 24-byte
 non-NUL name lets `.ZSTR` read beyond the packed field. Empty `MKDIR` writes
 type/parent/mtime into a slot whose zero first name byte still makes it
-logically free. Tokens longer than 23 bytes silently operate on the truncated
-NAMEBUF prefix. Names `..` and `/` are accepted for creation but are shadowed
+logically free. A token longer than 23 bytes matches no entry, and MKFILE,
+RENAME and MKDIR refuse it. Names `..` and `/` are accepted for creation but are shadowed
 by CD's operators. Validator-accepted duplicate siblings are first-slot-wins.
 MP64FS readonly/system policy bits are ignored. Cache is mutated before
 nontransactional sync, and a late failure can retain partial

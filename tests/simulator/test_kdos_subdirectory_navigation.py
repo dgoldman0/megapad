@@ -56,11 +56,11 @@ FIXTURE = (
 
 FIRST_LINE = 6934
 LAST_LINE = 7029
-SLICE_BYTES = 3_082
+SLICE_BYTES = 3_149
 SLICE_SHA256 = (
-    "dc7f065cfac1fc3eb6efd1de7f4b0f472ff40e66fa14666e1087c18047e1d6c8"
+    "58d84824fa5de308eed27abaa250c258523019726075c65c72c5f6b0780c66b6"
 )
-SLICE_GIT_BLOB = "b964ca87a1af44e54b22abd25116edd2a7e2a853"
+SLICE_GIT_BLOB = "0a4de40104e8026a780764cb4824af9f6a64c1dd"
 
 SOURCE_LEDGER = (
     ("CREATE", b"_PWD-STK"),
@@ -358,6 +358,13 @@ def test_mkdir_uses_lowest_slot_and_publishes_exact_metadata_only() -> None:
     completion_after_success = runtime.storage.completion
     runtime.evaluate(b"MKDIR newdir", source_name="mkdir-duplicate")
     assert runtime.drain_uart_output() == b" Already exists: newdir\r\n"
+    assert _mount_snapshot(runtime) == cache_after_success
+    assert runtime.storage.image_bytes == media_after_success
+    assert runtime.storage.completion == completion_after_success
+
+    # A name longer than the 23 bytes an entry holds is refused whole.
+    runtime.evaluate(b"MKDIR " + b"d" * 30, source_name="mkdir-long")
+    assert runtime.drain_uart_output() == b" Name too long: " + b"d" * 24 + b"\r\n"
     assert _mount_snapshot(runtime) == cache_after_success
     assert runtime.storage.image_bytes == media_after_success
     assert runtime.storage.completion == completion_after_success

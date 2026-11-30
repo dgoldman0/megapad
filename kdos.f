@@ -68,8 +68,8 @@ JIT-ON
 : SAMESTR?  ( a1 a2 maxlen -- flag )
     DUP >R SWAP R> COMPARE 0= IF -1 ELSE 0 THEN ;
 
-\ NAMEBUF -- 24-byte scratch for single filename component (dirent name).
-\   Used by FIND-BY-NAME, MKFILE, RENAME, etc. — always ≤ 23 chars.
+\ NAMEBUF -- the name component a dirent lookup uses: up to 24 chars, one
+\   past the 23 an MP64FS name holds, and a NUL after; 31 bytes in all.
 VARIABLE NAMEBUF  23 ALLOT
 
 \ PATHBUF -- 264-byte scratch for full paths including '/' separators.
@@ -79,16 +79,16 @@ VARIABLE PATHBUF  256 ALLOT
 
 \ _PATH! ( c-addr u -- )
 \   Store a path: all of it, NUL after it, in PATHBUF, and its first
-\   23 chars in NAMEBUF (for direct dirent lookups).  Sets PN-LEN to the
-\   clamped NAMEBUF length.  The path may already lie in PATHBUF.
+\   24 chars in NAMEBUF, so a name too long for MP64FS matches no entry.
+\   PN-LEN is the clamped NAMEBUF length.  The path may lie in PATHBUF.
 VARIABLE PN-LEN
 
 : _PATH!  ( c-addr u -- )
     DUP 256 > ABORT" Path too long" >R  \ R: pathlen (up to 256)
     PATHBUF R@ MOVE                     \ copy full path into PATHBUF
     PATHBUF R@ + 264 R@ - 0 FILL        \ clear an older path's tail
-    NAMEBUF 24 0 FILL
-    R> 23 MIN PN-LEN !                  \ clamp for NAMEBUF
+    NAMEBUF 31 0 FILL
+    R> 24 MIN PN-LEN !                  \ clamp for NAMEBUF
     PATHBUF NAMEBUF PN-LEN @ CMOVE ;
 
 \ PARSE-NAME ( "name" -- )
@@ -5640,7 +5640,7 @@ VARIABLE MK-START
     FS-OK @ 0= IF ."  No filesystem" CR 2DROP EXIT THEN
     MK-TYPE !  MK-NSEC !
     PARSE-NAME
-    \ Check for duplicate name
+    NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  File exists: " NAMEBUF .ZSTR CR EXIT
     THEN
@@ -5721,7 +5721,7 @@ VARIABLE RN-SLOT
     THEN
     \ Parse new name
     PARSE-NAME
-    \ Check new name doesn't already exist
+    NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  Name taken: " NAMEBUF .ZSTR CR EXIT
     THEN
@@ -6051,7 +6051,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
     _RP-COMP 2 + C@ 0=  AND ;
 \ _RP-CD-COMP ( -- ok? )  CD into directory named in _RP-COMP.
 : _RP-CD-COMP  ( -- ok? )
-    NAMEBUF 24 0 FILL
+    NAMEBUF 31 0 FILL
     _RP-COMP NAMEBUF 24 CMOVE
     FIND-BY-NAME DUP -1 = IF DROP FALSE EXIT THEN
     DUP DIRENT DE.TYPE 8 <> IF DROP FALSE EXIT THEN
@@ -6088,7 +6088,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
             FALSE                        \ continue loop
         ELSE
             \ NUL or end of buffer — remainder is the filename
-            NAMEBUF 24 0 FILL
+            NAMEBUF 31 0 FILL
             DUP _RP-I @ - 24 MIN DUP 0> IF
                 _RP-PATH _RP-I @ + NAMEBUF ROT CMOVE
             ELSE DROP THEN
@@ -6985,7 +6985,7 @@ CREATE _PWD-STK 64 ALLOT
 : MKDIR  ( "name" -- )
     FS-ENSURE
     FS-OK @ 0= IF ."  No filesystem" CR EXIT THEN
-    PARSE-NAME
+    PARSE-NAME NAMEBUF 23 + C@ IF ."  Name too long: " NAMEBUF .ZSTR CR EXIT THEN
     FIND-BY-NAME -1 <> IF
         ."  Already exists: " NAMEBUF .ZSTR CR EXIT
     THEN
@@ -9458,7 +9458,7 @@ VARIABLE ROUTE-BUF
 \   3. Suggest WORDS-LIKE for related words
 
 VARIABLE HW-FOUND
-VARIABLE HW-CSTR    15 ALLOT    \ counted string for FIND
+VARIABLE HW-CSTR    17 ALLOT    \ counted string for FIND: 1 + 24 bytes
 
 : HELP-WORD  ( -- )
     CR
