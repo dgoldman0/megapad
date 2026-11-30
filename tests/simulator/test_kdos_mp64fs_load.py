@@ -51,11 +51,11 @@ FIXTURE = (
 
 FIRST_LINE = 5935
 LAST_LINE = 6676
-SLICE_BYTES = 30_015
+SLICE_BYTES = 30_007
 SLICE_SHA256 = (
-    "bd01a2e2ab9083e97f986be1b42a3d197091121151b22b28620e28627bdeae19"
+    "b7cb07e524f1c7155712c6c308083698ad48fa70c385d709c5e0ea89d474ed4a"
 )
-SLICE_GIT_BLOB = "9f4195a6c9b62030b599a34e51e329b4294dd8f2"
+SLICE_GIT_BLOB = "f8f9d5f293132ff8f16b9c3f619cf024182ec98a"
 
 # Exact defining-word/name order in kdos.f.  Keeping the defining word in
 # the ledger makes source-layout changes visible even if a replacement happens
@@ -505,11 +505,11 @@ def test_load_slice_is_exact_and_publishes_complete_source_ledger() -> None:
 
     sized_bodies = (
         ("_LD-STK", "_LD-SP", 88 * 16),
-        ("_RP-PATH", "_RP-COMP", 128),
-        ("_RP-COMP", "_RP-I", 24),
+        ("_RP-PATH", "_RP-COMP", 264),
+        ("_RP-COMP", "_RP-I", 32),
         ("FS-MODULE-SOURCE", "MODULE-SOURCE", 40),
         ("_LD-FILE", "_LD-PATH", 40),
-        ("_LD-NAMES", "_LD-NAME-SLOT", 128 * 16),
+        ("_LD-NAMES", "_LD-NAME-SLOT", 264 * 16),
         ("_LD-FROM-STK", "_LD-FROM-SP", 16 * 16),
         ("_LD-SRC-FILE", "_LD-SRC-BUF", 40),
     )
@@ -981,6 +981,15 @@ def test_load_clean_guards_misses_empty_and_missing_path_restore_state() -> None
     assert runtime.drain_uart_output() == (
         b" Path component not found: missing-dir\r\n"
         b" Not found: missing-dir/ignored.f\r\n"
+    )
+    # A path past the 127 bytes PATHBUF once held is kept whole, and a
+    # component longer than a name names no directory: it is held to 24
+    # bytes, past the 23 a name may take, so nothing overruns its buffer.
+    long_path = b"d" * 40 + b"/" + b"f" * 100 + b".f"
+    runtime.evaluate(b"LOAD " + long_path, source_name="load-long-path")
+    assert runtime.drain_uart_output() == (
+        b" Path component not found: " + b"d" * 24 + b"\r\n"
+        b" Not found: " + long_path + b"\r\n"
     )
 
     assert _loader_globals(runtime) == loader_before

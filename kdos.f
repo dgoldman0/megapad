@@ -72,21 +72,21 @@ JIT-ON
 \   Used by FIND-BY-NAME, MKFILE, RENAME, etc. — always ≤ 23 chars.
 VARIABLE NAMEBUF  23 ALLOT
 
-\ PATHBUF -- 128-byte scratch for full paths including '/' separators.
-\   Populated by PARSE-NAME alongside NAMEBUF.  Used by _RESOLVE-PATH
-\   so that paths like "lib/crypto/aes.f" (>23 chars total) are preserved.
-VARIABLE PATHBUF  127 ALLOT
+\ PATHBUF -- 264-byte scratch for full paths including '/' separators.
+\   Populated by PARSE-NAME alongside NAMEBUF.  A path is at most 256
+\   chars: a counted string's 255, and the t a token form's name adds.
+VARIABLE PATHBUF  256 ALLOT
 
 \ _PATH! ( c-addr u -- )
-\   Store a path: all of it (up to 127 chars) in PATHBUF, and its first
+\   Store a path: all of it, NUL after it, in PATHBUF, and its first
 \   23 chars in NAMEBUF (for direct dirent lookups).  Sets PN-LEN to the
 \   clamped NAMEBUF length.  The path may already lie in PATHBUF.
 VARIABLE PN-LEN
 
 : _PATH!  ( c-addr u -- )
-    127 MIN >R                          \ R: pathlen (up to 127)
+    DUP 256 > ABORT" Path too long" >R  \ R: pathlen (up to 256)
     PATHBUF R@ MOVE                     \ copy full path into PATHBUF
-    PATHBUF R@ + 128 R@ - 0 FILL        \ clear an older path's tail
+    PATHBUF R@ + 264 R@ - 0 FILL        \ clear an older path's tail
     NAMEBUF 24 0 FILL
     R> 23 MIN PN-LEN !                  \ clamp for NAMEBUF
     PATHBUF NAMEBUF PN-LEN @ CMOVE ;
@@ -6025,13 +6025,13 @@ VARIABLE _LD-RUN-ADDR
 \  keeps the directory a load started from and gives it back when the
 \  load ends (_LD-FROM-SAVE, _LD-FROM-END), so that nested loads always
 \  return to the caller's working directory.
-CREATE _RP-PATH 128 ALLOT    \ copy of full path from PATHBUF (up to 128 B)
-CREATE _RP-COMP 24 ALLOT     \ current component being processed (≤ 23 chars)
+CREATE _RP-PATH 264 ALLOT    \ copy of full path from PATHBUF (264 B)
+CREATE _RP-COMP 32 ALLOT     \ component; one past 23 chars names no file
 VARIABLE _RP-I                \ scan position within _RP-PATH
 \ _HAS-SLASH? ( -- flag )  True if PATHBUF contains a '/' character.
 : _HAS-SLASH?  ( -- flag )
     FALSE
-    128 0 DO
+    264 0 DO
         PATHBUF I + C@ DUP 0= IF DROP LEAVE THEN
         47 = IF DROP TRUE LEAVE THEN
     LOOP ;
@@ -6039,7 +6039,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
 : _RP-NEXT-SEP  ( -- pos )
     _RP-I @
     BEGIN
-        DUP 128 < IF
+        DUP 264 < IF
             _RP-PATH OVER + C@ DUP 0= SWAP 47 = OR
             IF TRUE ELSE 1+ FALSE THEN
         ELSE TRUE THEN
@@ -6063,17 +6063,17 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
     _HAS-SLASH? 0= IF EXIT THEN
     \ Handle leading '/' — absolute path, start from root
     PATHBUF C@ 47 = IF 255 CWD ! THEN
-    PATHBUF _RP-PATH 128 CMOVE
+    PATHBUF _RP-PATH 264 CMOVE
     \ Skip leading '/' if present
     _RP-PATH C@ 47 = IF 1 ELSE 0 THEN  _RP-I !
     BEGIN
         _RP-NEXT-SEP                     ( end )
         \ What character terminated the scan?
-        DUP 128 < IF _RP-PATH OVER + C@ ELSE 0 THEN
+        DUP 264 < IF _RP-PATH OVER + C@ ELSE 0 THEN
         47 = IF
             \ '/' found — extract directory component [_RP-I, end)
-            _RP-COMP 24 0 FILL
-            DUP _RP-I @ -                ( end len )
+            _RP-COMP 32 0 FILL
+            DUP _RP-I @ - 24 MIN         ( end len )
             _RP-PATH _RP-I @ + _RP-COMP ROT CMOVE  ( end )
             1+ _RP-I !                   \ advance past '/'
             \ Process component
@@ -6089,7 +6089,7 @@ VARIABLE _RP-I                \ scan position within _RP-PATH
         ELSE
             \ NUL or end of buffer — remainder is the filename
             NAMEBUF 24 0 FILL
-            DUP _RP-I @ - DUP 0> IF
+            DUP _RP-I @ - 24 MIN DUP 0> IF
                 _RP-PATH _RP-I @ + NAMEBUF ROT CMOVE
             ELSE DROP THEN
             DROP TRUE                    \ done
@@ -6181,7 +6181,7 @@ CREATE _LD-FILE /MODULE-FILE ALLOT
 : _LD-PATH  ( -- c-addr u )
     PATHBUF 0
     BEGIN
-        DUP 127 < IF 2DUP + C@ 0<> ELSE FALSE THEN
+        DUP 256 < IF 2DUP + C@ 0<> ELSE FALSE THEN
     WHILE 1+ REPEAT ;
 \ MODULE-TOKENS  Nonzero: LOAD and REQUIRE read a file's token form when
 \ the file has one beside it, named as the file with a t added (util.f,
@@ -6190,7 +6190,7 @@ VARIABLE MODULE-TOKENS
 0 MODULE-TOKENS !
 \ The path as the loader parsed it, with room for the t, and the bytes of
 \ it that named the file found.
-CREATE _LD-TNAME 128 ALLOT
+CREATE _LD-TNAME 264 ALLOT
 VARIABLE _LD-TNAME-U
 VARIABLE _LD-NAME-U
 VARIABLE _LD-TOKENS-CHOSEN
@@ -6211,7 +6211,7 @@ VARIABLE _LD-TOKENS-CHOSEN
     0 _LD-TOKENS-CHOSEN !
     _LD-PATH DUP _LD-TNAME-U !  _LD-TNAME SWAP CMOVE
     \ Token forms asked for, and room in the path for the t.
-    MODULE-TOKENS @ 0<> _LD-TNAME-U @ 127 < AND IF
+    MODULE-TOKENS @ 0<> _LD-TNAME-U @ 256 < AND IF
         116 _LD-TNAME _LD-TNAME-U @ + C!
         _LD-TNAME-U @ 1+ _LD-NAME-RESOLVE
         DUP MS-E-NOT-FOUND <> IF
@@ -6236,15 +6236,15 @@ VARIABLE _LD-TOKENS-CHOSEN
 
 \ Each loader frame keeps the name its file was found by, so that a file
 \ which cannot be loaded is named after the loads nested in it have used
-\ the path buffers again.  A slot is a count byte and up to 127 bytes.
-CREATE _LD-NAMES _LD-MAXLVL 128 * ALLOT
+\ the path buffers again.  A slot is a count cell and up to 256 bytes.
+CREATE _LD-NAMES _LD-MAXLVL 264 * ALLOT
 : _LD-NAME-SLOT  ( -- addr )
-    _LD-SP @ _LD-FRAME / 1- 128 * _LD-NAMES + ;
+    _LD-SP @ _LD-FRAME / 1- 264 * _LD-NAMES + ;
 \ _LD-NAME-KEEP ( -- )  Note the name RESOLVE found for the frame just
 \ saved.
 : _LD-NAME-KEEP  ( -- )
-    _LD-TNAME _LD-NAME-U @ _LD-NAME-SLOT 2DUP C! 1+ SWAP CMOVE ;
-: _LD-NAME  ( -- c-addr u )  _LD-NAME-SLOT COUNT ;
+    _LD-TNAME _LD-NAME-U @ _LD-NAME-SLOT 2DUP ! 8 + SWAP CMOVE ;
+: _LD-NAME  ( -- c-addr u )  _LD-NAME-SLOT DUP 8 + SWAP @ ;
 
 \ Each LOAD and REQUIRE keeps the source and directory it started from,
 \ and gives the directory back to that source when it ends.  A source the
@@ -6587,7 +6587,7 @@ VARIABLE _LD-SRC-U
     _LD-TOKENS-NAMED ."  is out of date: loading its source" CR
     LD-BUF @ FREE
     _LD-SRC-BUF @ LD-BUF !  _LD-SRC-U @ LD-SZ !
-    _LD-NAME-SLOT DUP C@ 1- SWAP C!
+    -1 _LD-NAME-SLOT +!
     FALSE ;
 
 \ _LD-WALK-TOKENS ( -- )  Replay the token file the loader read.  A file

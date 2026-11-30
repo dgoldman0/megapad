@@ -76,15 +76,18 @@ Small general-purpose helpers used throughout KDOS.
 |------|-------------|-------------|
 | `.R` | `( n width -- )` | Print number *n* right-justified in a field of *width* characters.  Currently a simplified implementation that drops the width and calls `.`. |
 | `SAMESTR?` | `( addr1 addr2 maxlen -- flag )` | Compare two zero-padded byte strings up to *maxlen* bytes.  Returns `-1` if identical, `0` if they differ.  Uses the BIOS `COMPARE` word internally. |
-| `PARSE-NAME` | `( "name" -- )` | Parse the next blank-delimited word.  Preserve up to 127 bytes in `PATHBUF`, copy its first 23 bytes into the null-terminated 24-byte `NAMEBUF` used for MP64FS component lookup, and set `PN-LEN` to that clamped component length. |
+| `PARSE-NAME` | `( "name" -- )` | Parse the next blank-delimited word.  Keep it whole in `PATHBUF`, which holds the 255 bytes a counted string can and the `t` a token form's name adds, copy its first 23 bytes into the null-terminated 24-byte `NAMEBUF` used for MP64FS component lookup, and set `PN-LEN` to that clamped component length. |
 | `NEEDS` | `( n -- )` | Stack safety guard — aborts with an error message if the data stack currently has fewer than *n* items.  Useful at the start of words that need a specific number of arguments. |
 | `ASSERT` | `( flag -- )` | Abort with "Assertion failed" if the flag is false (zero).  Useful in tests and sanity checks. |
 | `.DEPTH` | `( -- )` | Print the current stack depth in brackets, e.g., `[3 deep]`.  Handy for debugging stack issues. |
 | `DEFER` | `( "name" -- )` | Create a deferred word whose action can be changed at run-time.  Defaults to `ABORT`.  Set the action with `IS`. |
 | `IS` | `( xt "name" -- )` | Set the action of a deferred word.  E.g. `' my-open IS OPEN`. |
 
-**Variables:** `NAMEBUF` (24-byte component scratch), `PATHBUF` (128-byte
-path scratch), `PN-LEN` (clamped `NAMEBUF` length).
+**Variables:** `NAMEBUF` (24-byte component scratch), `PATHBUF` (264-byte
+path scratch: a path of up to 256 bytes and a NUL), `PN-LEN` (clamped
+`NAMEBUF` length).  Path resolution holds each directory component to 24
+bytes, one past the 23 an MP64FS name may take, so a longer component
+names no directory and is reported as not found.
 
 **Example:**
 ```forth

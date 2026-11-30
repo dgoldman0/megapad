@@ -2,21 +2,21 @@
 \   Used by FIND-BY-NAME, MKFILE, RENAME, etc. — always ≤ 23 chars.
 VARIABLE NAMEBUF  23 ALLOT
 
-\ PATHBUF -- 128-byte scratch for full paths including '/' separators.
-\   Populated by PARSE-NAME alongside NAMEBUF.  Used by _RESOLVE-PATH
-\   so that paths like "lib/crypto/aes.f" (>23 chars total) are preserved.
-VARIABLE PATHBUF  127 ALLOT
+\ PATHBUF -- 264-byte scratch for full paths including '/' separators.
+\   Populated by PARSE-NAME alongside NAMEBUF.  A path is at most 256
+\   chars: a counted string's 255, and the t a token form's name adds.
+VARIABLE PATHBUF  256 ALLOT
 
 \ _PATH! ( c-addr u -- )
-\   Store a path: all of it (up to 127 chars) in PATHBUF, and its first
+\   Store a path: all of it, NUL after it, in PATHBUF, and its first
 \   23 chars in NAMEBUF (for direct dirent lookups).  Sets PN-LEN to the
 \   clamped NAMEBUF length.  The path may already lie in PATHBUF.
 VARIABLE PN-LEN
 
 : _PATH!  ( c-addr u -- )
-    127 MIN >R                          \ R: pathlen (up to 127)
+    DUP 256 > ABORT" Path too long" >R  \ R: pathlen (up to 256)
     PATHBUF R@ MOVE                     \ copy full path into PATHBUF
-    PATHBUF R@ + 128 R@ - 0 FILL        \ clear an older path's tail
+    PATHBUF R@ + 264 R@ - 0 FILL        \ clear an older path's tail
     NAMEBUF 24 0 FILL
     R> 23 MIN PN-LEN !                  \ clamp for NAMEBUF
     PATHBUF NAMEBUF PN-LEN @ CMOVE ;
