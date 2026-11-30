@@ -348,7 +348,7 @@ VARIABLE ETH-RX-COUNT   0 ETH-RX-COUNT !
 
 \ -- ARP constants --
 32 CONSTANT /ARP-ENTRY
-8  CONSTANT ARP-MAX-ENTRIES
+8  CONSTANT /ARP-CHUNK              \ entries a chunk of the cache holds
 28 CONSTANT /ARP-PKT
 0 CONSTANT ARPS-FREE
 1 CONSTANT ARPS-INCOMPLETE
@@ -358,9 +358,18 @@ VARIABLE ETH-RX-COUNT   0 ETH-RX-COUNT !
 3 CONSTANT ARP-MAX-PROBES          \ accepted probes before failure
 1000 CONSTANT ARP-FAILED-HOLD-MS    \ retain failure for all current waiters
 
-\ -- ARP table (8 entries × 32 bytes = 256 bytes) --
-CREATE ARP-TABLE  ARP-MAX-ENTRIES /ARP-ENTRY * ALLOT
-ARP-TABLE ARP-MAX-ENTRIES /ARP-ENTRY * 0 FILL
+\ -- ARP cache: neighbors in chunks of /ARP-CHUNK entries --
+\ ARP-TABLE is the first chunk.  When every entry is taken, the cache takes
+\ another chunk from the heap while memory allows; only when memory has
+\ none does a new neighbor evict a reachable entry.  Entries never move, so
+\ an entry, or a MAC address in it, handed out stays put while it stands.
+\ The chunks past the first are named in a directory on the heap.
+CREATE ARP-TABLE  /ARP-CHUNK /ARP-ENTRY * ALLOT
+ARP-TABLE /ARP-CHUNK /ARP-ENTRY * 0 FILL
+VARIABLE _ARP-DIR       0 _ARP-DIR !       \ the directory, or 0
+VARIABLE _ARP-DIR-ROOM  0 _ARP-DIR-ROOM !  \ chunks it has cells for
+VARIABLE _ARP-SLOTS     /ARP-CHUNK _ARP-SLOTS !
+: ARP-SLOTS  ( -- n )  _ARP-SLOTS @ ;      \ entries the cache has now
 
 \ -- Our IPv4 address (4 bytes, network byte order) --
 CREATE MY-IP  4 ALLOT
@@ -374,7 +383,9 @@ CREATE NET-MASK  4 ALLOT
 \ default 255.255.255.0
 
 \ -- ARP entry accessors --
-: ARP-ENTRY  ( idx -- addr )    /ARP-ENTRY * ARP-TABLE + ;
+: ARP-ENTRY  ( idx -- addr )
+    /ARP-CHUNK /MOD ?DUP IF 1- CELLS _ARP-DIR @ + @ ELSE ARP-TABLE THEN
+    SWAP /ARP-ENTRY * + ;
 : ARP-E.IP   ( entry -- addr )  ;          \ +0
 : ARP-E.MAC  ( entry -- addr )  4 + ;      \ +4
 : ARP-E.STATE ( entry -- addr ) 10 + ;      \ +10
@@ -439,7 +450,7 @@ VARIABLE ARP-EVICT-CURSOR  0 ARP-EVICT-CURSOR !
 \ -- ARP-LOOKUP: find MAC for a given IPv4 address --
 \   ( ip-addr -- mac-addr | 0 )
 : ARP-LOOKUP  ( ip -- mac|0 )
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY DUP ARP-E.VALID? IF
             DUP ARP-E.IP 2 PICK IP= IF
                 ARP-E.MAC NIP UNLOOP EXIT
@@ -451,7 +462,7 @@ VARIABLE ARP-EVICT-CURSOR  0 ARP-EVICT-CURSOR !
 
 \ -- ARP-FIND: find any owned neighbor entry, regardless of state --
 : ARP-FIND  ( ip -- entry | 0 )
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY DUP ARP-E.STATE W@ ARPS-FREE <> IF
             DUP ARP-E.IP 2 PICK IP= IF NIP UNLOOP EXIT THEN
         THEN
@@ -467,19 +478,34 @@ VARIABLE _ARP-CAND
 VARIABLE _ARP-EXISTING
 VARIABLE _ARP-KEEP-FLAGS
 
-\ Choose capacity for a new neighbor.  A free slot wins; otherwise evict one
-\ reachable cache entry in round-robin order.  INCOMPLETE and FAILED entries
-\ carry live discovery/failure publication and are never overwritten.
+\ Another chunk of entries from the heap: false when memory has none.
+: _ARP-GROW  ( -- ok? )
+    ARP-SLOTS /ARP-CHUNK / 1-
+    DUP _ARP-DIR-ROOM @ >= IF
+        DUP 2* 4 MAX DUP CELLS ALLOCATE IF 2DROP DROP 0 EXIT THEN
+        _ARP-DIR @ ?DUP IF OVER 4 PICK CELLS MOVE _ARP-DIR @ FREE THEN
+        _ARP-DIR ! _ARP-DIR-ROOM !
+    THEN
+    /ARP-CHUNK /ARP-ENTRY * DUP ALLOCATE IF 2DROP DROP 0 EXIT THEN
+    DUP ROT 0 FILL
+    SWAP CELLS _ARP-DIR @ + !
+    /ARP-CHUNK _ARP-SLOTS +! -1 ;
+
+\ Choose capacity for a new neighbor.  A free slot wins, then a new chunk
+\ while memory allows; otherwise evict one reachable cache entry in
+\ round-robin order.  INCOMPLETE and FAILED entries carry live
+\ discovery/failure publication and are never overwritten.
 : ARP-SELECT-SLOT  ( -- idx | -1 )
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY ARP-E.STATE W@ ARPS-FREE = IF I UNLOOP EXIT THEN
     LOOP
-    ARP-MAX-ENTRIES 0 DO
-        ARP-EVICT-CURSOR @ I + ARP-MAX-ENTRIES MOD DUP _ARP-CAND !
+    ARP-SLOTS _ARP-GROW IF EXIT THEN DROP
+    ARP-SLOTS 0 DO
+        ARP-EVICT-CURSOR @ I + ARP-SLOTS MOD DUP _ARP-CAND !
         ARP-ENTRY
         DUP ARP-E.STATE W@ ARPS-REACHABLE =
         SWAP ARP-E.FLAGS W@ ARP-F-REPLY-PENDING AND 0= AND IF
-            _ARP-CAND @ 1+ ARP-MAX-ENTRIES MOD ARP-EVICT-CURSOR !
+            _ARP-CAND @ 1+ ARP-SLOTS MOD ARP-EVICT-CURSOR !
             _ARP-CAND @ UNLOOP EXIT
         THEN
     LOOP
@@ -490,7 +516,7 @@ VARIABLE _ARP-KEEP-FLAGS
     0 _ARP-EXISTING !
     \ A reachable reply atomically supersedes an in-progress or failed probe
     \ for the same neighbor.  Unrelated discovery/failure entries remain.
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY DUP ARP-E.STATE W@ ARPS-FREE <> IF
             ARP-E.IP 2 PICK IP= IF
                 I _ARP-SLOT !  -1 _ARP-EXISTING !  LEAVE
@@ -514,14 +540,14 @@ VARIABLE _ARP-KEEP-FLAGS
     ARPS-REACHABLE R> ARP-E.STATE W! ;  \ state is the final publication
 
 \ -- ARP-ENSURE: coalesce one pending neighbor-resolution intent --
-\   Returns the existing or newly reserved entry, or 0 when the bounded table
-\   has no reclaimable slot.  It does not transmit.
+\   Returns the existing or newly reserved entry, or 0 when memory has no
+\   room for another and no entry can be reclaimed.  It does not transmit.
 VARIABLE _ARPE-IP
 VARIABLE _ARPE-SLOT
 : ARP-ENSURE  ( ip -- entry | 0 )
     _ARPE-IP !
     -1 _ARPE-SLOT !
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY DUP ARP-E.STATE W@ ARPS-FREE <> IF
             DUP ARP-E.IP _ARPE-IP @ IP= IF UNLOOP EXIT THEN
         THEN
@@ -535,15 +561,18 @@ VARIABLE _ARPE-SLOT
     ARPS-INCOMPLETE R@ ARP-E.STATE W!
     R> ;
 
-\ -- ARP-CLEAR: clear the ARP table --
+\ -- ARP-CLEAR: clear the ARP cache, back to its first chunk --
 : ARP-CLEAR  ( -- )
-    ARP-TABLE ARP-MAX-ENTRIES /ARP-ENTRY * 0 FILL
+    ARP-SLOTS /ARP-CHUNK / 1- 0 ?DO I CELLS _ARP-DIR @ + @ FREE LOOP
+    _ARP-DIR @ ?DUP IF FREE THEN
+    0 _ARP-DIR ! 0 _ARP-DIR-ROOM ! /ARP-CHUNK _ARP-SLOTS !
+    ARP-TABLE /ARP-CHUNK /ARP-ENTRY * 0 FILL
     0 ARP-EVICT-CURSOR ! ;
 
 \ -- .ARP: print the ARP table --
 : .ARP  ( -- )
     ."  --- ARP table ---" CR
-    ARP-MAX-ENTRIES 0 DO
+    ARP-SLOTS 0 DO
         I ARP-ENTRY DUP ARP-E.VALID? IF
             ."    " DUP ARP-E.IP .IP ."   -> " ARP-E.MAC .MAC CR
         ELSE
@@ -4463,15 +4492,15 @@ VARIABLE _AFR-ENTRY
 
 : (TCP-RTO-SERVICE)  ( -- )
     MS@ _NMS-NOW !
-    ARP-MAX-ENTRIES /TCP-MAX-CONN + _NMS-TOTAL !
+    ARP-SLOTS /TCP-MAX-CONN + _NMS-TOTAL !
     _NMS-TOTAL @ 0= IF EXIT THEN
     NET-MAINT-CURSOR @ _NMS-TOTAL @ MOD NET-MAINT-CURSOR !
     _NMS-TOTAL @ 0 DO
         NET-MAINT-CURSOR @ I + _NMS-TOTAL @ MOD DUP _NMS-INDEX !
-        ARP-MAX-ENTRIES < IF
+        ARP-SLOTS < IF
             _NMS-INDEX @ ARP-ENTRY _NMS-NOW @ ARP-MAINT-STEP
         ELSE
-            _NMS-INDEX @ ARP-MAX-ENTRIES - TCB-N
+            _NMS-INDEX @ ARP-SLOTS - TCB-N
             _NMS-NOW @ TCP-MAINT-STEP
         THEN
         IF

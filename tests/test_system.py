@@ -34737,10 +34737,11 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
     # --- 10a: ARP table data structure + lookup/insert ---
 
     def test_arp_constants(self):
-        """ARP constants should have correct values."""
+        """ARP constants should have correct values; a cache starts with one
+        chunk of entries."""
         text = self._run_kdos([
             "/ARP-ENTRY .",
-            "ARP-MAX-ENTRIES .",
+            "ARP-SLOTS .",
             "/ARP-PKT .",
         ])
         self.assertIn("32 ", text)
@@ -34851,22 +34852,30 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
         self.assertEqual(len(sent), 3)
         self.assertTrue(all(frame[12:14] == b'\x08\x06' for frame in sent))
 
-    def test_arp_full_reachable_cache_evicts_without_overwriting_work(self):
-        """A new neighbor can replace cache data but not active discovery state."""
+    def test_arp_full_first_chunk_grows_without_evicting(self):
+        """A new neighbor past the first chunk takes an entry of its own from
+        memory: every reachable neighbor before it stays."""
         text = self._run_kdos([
             "ARP-CLEAR",
             "CREATE cache-ip 4 ALLOT  CREATE cache-mac 6 ALLOT",
             "cache-mac 6 170 FILL",
             ": fill-cache 8 0 DO 10 0 0 I 1+ cache-ip IP! "
             "cache-ip cache-mac ARP-INSERT LOOP ;",
+            ": kept 0 8 0 DO 10 0 0 I 1+ cache-ip IP! "
+            "cache-ip ARP-LOOKUP 0<> - LOOP ;",
             "fill-cache  10 0 0 99 cache-ip IP!",
             'cache-ip ARP-ENSURE DUP 0<> ."  allocated=" .',
             'DUP ARP-E.STATE W@ ."  state=" .',
             'ARP-E.IP 3 + C@ ."  last=" .',
+            'kept ."  kept=" .  ARP-SLOTS ."  slots=" .',
+            'ARP-CLEAR ARP-SLOTS ."  cleared=" .',
         ])
         self.assertIn("allocated=-1 ", text)
         self.assertIn("state=1 ", text)
         self.assertIn("last=99 ", text)
+        self.assertIn("kept=8 ", text)
+        self.assertIn("slots=16 ", text)
+        self.assertIn("cleared=8 ", text)
 
     def test_ip_set_and_my_ip(self):
         """IP-SET should configure MY-IP."""
@@ -38073,14 +38082,14 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
             "2 0 TCB-N TCB.RETRIES !",
             "MS@ TCP-RTO-INITIAL - DUP cold-control-stamp !",
             "0 TCB-N TCB.RTO-TIMER !",
-            "ARP-MAX-ENTRIES NET-MAINT-CURSOR ! TCP-RTO-SERVICE",
+            "ARP-SLOTS NET-MAINT-CURSOR ! TCP-RTO-SERVICE",
             '0 TCB-N TCB.STATE @ ."  retained=" .',
             '0 TCB-N TCB.RETRIES @ ."  retries=" .',
             '0 TCB-N TCB.RTO-TIMER @ cold-control-stamp @ = ."  timer=" .',
             '0 TCB-N TCB.FLAGS @ ."  flags=" .',
             'cold-control-ip ARP-FIND ARP-E.STATE W@ ."  neighbor=" .',
             "MS@ TCP-RTO-MAX - 0 TCB-N TCB.CONTROL-STALL !",
-            "ARP-MAX-ENTRIES NET-MAINT-CURSOR ! TCP-RTO-SERVICE",
+            "ARP-SLOTS NET-MAINT-CURSOR ! TCP-RTO-SERVICE",
             '0 TCB-N TCB.STATE @ ."  expired=" .',
         ])
         for token in (
@@ -39197,7 +39206,7 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
             '0 TCB-N TCB.FLAGS @ ."  held-flags=" .',
             'ack-intent-ip ARP-FIND ARP-E.STATE W@ ."  neighbor=" .',
             "ack-intent-ip ack-intent-mac ARP-INSERT",
-            "ARP-MAX-ENTRIES NET-MAINT-CURSOR !",
+            "ARP-SLOTS NET-MAINT-CURSOR !",
             "TCP-RTO-SERVICE",
             "NET-TX-ACQUIRE-IDLE NET-TX-RELEASE",
             '0 TCB-N TCB.FLAGS @ ."  final-flags=" .',
@@ -39264,7 +39273,7 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
             "service-b 1 TCB-N TCB.REMOTE-IP 4 CMOVE",
             "TCP-F-ARP-PENDING 0 TCB-N TCB.FLAGS !",
             "TCP-F-ARP-PENDING 1 TCB-N TCB.FLAGS !",
-            "ARP-MAX-ENTRIES NET-MAINT-CURSOR !",
+            "ARP-SLOTS NET-MAINT-CURSOR !",
             "TCP-RTO-SERVICE",
             '0 TCB-N TCB.STATE @ ."  first-state=" .',
             '1 TCB-N TCB.STATE @ ."  second-held=" .',
@@ -40490,12 +40499,12 @@ class TestNetHardening(_KDOSNetworkTestBase):
         self.assertIn("got", text)
 
     def test_arp_table_overflow(self):
-        """Inserting more than ARP-MAX-ENTRIES should not crash."""
+        """Ten neighbors, more than the first chunk's eight, all stay."""
         lines = [
             "10 0 0 100 IP-SET",
             "ARP-CLEAR",
         ]
-        # Insert 10 entries (max is 8)
+        # Insert 10 entries, two more than the first chunk holds
         for i in range(10):
             lines.append(
                 f"CREATE AI{i} 4 ALLOT  10 AI{i} C!  0 AI{i} 1+ C!  0 AI{i} 2 + C!  {i+1} AI{i} 3 + C!"
@@ -40504,8 +40513,11 @@ class TestNetHardening(_KDOSNetworkTestBase):
                 f"CREATE AM{i} 6 ALLOT  AM{i} 6 {100+i} FILL"
             )
             lines.append(f"AI{i} AM{i} ARP-INSERT")
+        lines.append(" ".join(f"AI{i} ARP-LOOKUP C@" for i in range(10)))
+        lines.append(".\"  macs=\" . . . . . . . . . .")
         lines.append(".\"  done\"")
         text = self._run_kdos(lines)
+        self.assertIn("macs=109 108 107 106 105 104 103 102 101 100 ", text)
         self.assertIn("done", text)
 
     def test_eth_recv_empty_queue(self):

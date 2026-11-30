@@ -510,7 +510,7 @@ class TestLiveARP(LiveNetBase):
     def test_arp_table_populated(self):
         text = self._run([
             "GW-IP ARP-RESOLVE DROP",
-            "ARP-TABLE ARP-SLOTS /ARP-ENT * DUMP",
+            ".ARP",
         ], max_steps=200_000_000)
         self.assertNotIn("ARP-FAIL", text)
 
