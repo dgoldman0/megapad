@@ -703,6 +703,30 @@ class TestKDOSWebPKIChains(_TrustBase):
                            "www.theguardian.com", "public.api.bsky.app",
                            "bsky.social"})
 
+    def test_rsa_signed_leaves_parse_whole(self):
+        """Leaves signed by RSA-3072 and RSA-4096 issuers parse whole through
+        X509-PARSE, their 384- and 512-byte signatures read in place, and
+        match their own hosts."""
+        lines = []
+        for index, entry in enumerate(self.FIX["hosts"]):
+            if entry["host"] not in ("www.cbsnews.com", "www.theguardian.com"):
+                continue
+            leaf = base64.b64decode(entry["chain"][0])
+            lines += self._bytes(f"tv-l{index}", leaf)
+            lines += [
+                f'tv-l{index} {len(leaf)} X509-PARSE ." P{index}=" .',
+                f'." S{index}=" _X509-SIG-LEN @ .',
+                f'S" {entry["host"]}" X509-CHECK-HOST ." M{index}=" .',
+            ]
+        text = self._run_kdos(lines, max_steps=4_000_000_000)
+        for index, host in enumerate(e["host"] for e in self.FIX["hosts"]):
+            if host == "www.cbsnews.com":
+                for token in (f"P{index}=0 ", f"S{index}=384 ", f"M{index}=0 "):
+                    self.assertIn(token, text)
+            if host == "www.theguardian.com":
+                for token in (f"P{index}=0 ", f"S{index}=512 ", f"M{index}=0 "):
+                    self.assertIn(token, text)
+
     def test_wrong_host_and_missing_root_fail(self):
         entry = next(e for e in self.FIX["hosts"] if e["host"] == "github.com")
         chain = [base64.b64decode(c) for c in entry["chain"]]

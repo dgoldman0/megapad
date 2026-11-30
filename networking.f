@@ -4700,20 +4700,6 @@ VARIABLE _DFT-TAG
 \    ...extensions   [3] EXPLICIT SEQUENCE { ... }
 \  }
 
-\ --- Scratch buffers for X.509 parse results ---
-CREATE _X509-PUBKEY     256 ALLOT    \ extracted public key bytes
-VARIABLE _X509-PUBKEY-LEN
-VARIABLE _X509-PUBKEY-ALGO          \ an X509-KEY-* type, or 0x0807 for Ed25519
-CREATE _X509-SIG        256 ALLOT   \ extracted signature bytes
-VARIABLE _X509-SIG-LEN
-VARIABLE _X509-SIG-ALGO             \ signature algorithm of the cert
-CREATE _X509-TBS-HASH    32 ALLOT   \ SHA-256 hash of tbsCertificate
-VARIABLE _X509-TBS-PTR              \ pointer to raw tbsCertificate
-VARIABLE _X509-TBS-LEN              \ length of raw tbsCertificate (incl tag+len)
-\ SAN (Subject Alternative Name) — for hostname matching
-CREATE _X509-SAN        256 ALLOT   \ raw SAN extension value
-VARIABLE _X509-SAN-LEN
-
 \ --- Well-known OID constants ---
 \ ecPublicKey       1.2.840.10045.2.1 = 06 07 2A 86 48 CE 3D 02 01
 \ prime256v1 (P256) 1.2.840.10045.3.1.7 = 06 08 2A 86 48 CE 3D 03 01 07
@@ -4756,146 +4742,7 @@ CREATE OID-SAN          85 C, 29 C, 17 C,
     2DROP -1
 ;
 
-\ X509-PARSE-SPKI ( spki-addr -- algo )
-\   Parse SubjectPublicKeyInfo SEQUENCE.
-\   Extracts algorithm OID → algo code, and raw public key → _X509-PUBKEY.
-\   Returns: 0x0403 for ECDSA-P256, 0x0807 for Ed25519, 0 for unknown.
-VARIABLE _XSPKI-PTR
-VARIABLE _XSPKI-ALG-OID
-VARIABLE _XSPKI-ALG-OLEN
-
-: X509-PARSE-SPKI ( spki-seq-val spki-seq-len -- algo )
-    DROP                                  \ drop len (we walk by TLV)
-    \ First child: algorithm SEQUENCE
-    DUP DER-ENTER                         \ alg-val alg-len
-    DROP                                  \ alg-val (first OID inside)
-    DUP DER-NEXT DROP                     \ oid-val oid-len
-    2DUP OID-EC-PUBKEY /OID-EC-PUBKEY X509-OID-MATCH IF
-        2DROP DROP
-        \ EC key — skip entire algorithm SEQUENCE at SPKI level
-        DER-SKIP                          \ skip algorithm SEQUENCE
-        \ Now at subjectPublicKey BIT STRING
-        DUP C@ 3 = IF                    \ tag=03 (BIT STRING)
-            DER-NEXT DROP                 \ bs-val bs-len
-            \ BIT STRING: first byte = unused bits (should be 0)
-            1- SWAP 1+ SWAP               \ skip unused-bits byte
-            \ For EC: this is 04 || x || y (65 bytes for P-256)
-            DUP 128 MIN _X509-PUBKEY-LEN !
-            _X509-PUBKEY SWAP 128 MIN CMOVE
-            0x0403 EXIT                   \ ECDSA-P256-SHA256
-        THEN
-        DROP 0 EXIT                       \ malformed
-    THEN
-    2DUP OID-ED25519 /OID-ED25519 X509-OID-MATCH IF
-        2DROP DROP
-        DER-SKIP                          \ skip algorithm SEQUENCE
-        DUP C@ 3 = IF                    \ BIT STRING
-            DER-NEXT DROP
-            1- SWAP 1+ SWAP              \ skip unused-bits
-            DUP 32 MIN _X509-PUBKEY-LEN !
-            _X509-PUBKEY SWAP 32 MIN CMOVE
-            0x0807 EXIT                   \ Ed25519
-        THEN
-        DROP 0 EXIT
-    THEN
-    2DROP 2DROP 0                          \ unknown algorithm
-;
-
-\ X509-PARSE-EXTENSIONS ( ext-seq-val ext-seq-len -- )
-\   Walk X.509v3 extensions, extract SAN if present.
-VARIABLE _XPE-LIM
-
-: X509-PARSE-EXTENSIONS ( addr len -- )
-    OVER + _XPE-LIM !
-    BEGIN DUP _XPE-LIM @ < WHILE
-        DUP DER-ENTER                     \ ext-seq-val ext-seq-len
-        DROP                              \ first child = OID
-        DUP DER-NEXT DROP                 \ oid-val oid-len
-        2DUP OID-SAN /OID-SAN X509-OID-MATCH IF
-            2DROP
-            \ SAN found — skip OID, optional critical BOOLEAN, then OCTET STRING
-            DER-SKIP                      \ skip OID
-            DUP C@ 1 = IF DER-SKIP THEN  \ skip critical BOOLEAN if present
-            DER-NEXT DROP                 \ octet-val octet-len (SAN value)
-            DUP 256 MIN _X509-SAN-LEN !
-            _X509-SAN SWAP 256 MIN CMOVE
-            DROP                          \ done with this extension
-        ELSE
-            2DROP DROP
-        THEN
-        \ Advance to next extension in outer SEQUENCE
-        DER-SKIP                          \ skip this ext SEQUENCE
-    REPEAT DROP
-;
-
-\ X509-PARSE ( cert clen -- flag )
-\   Parse a DER-encoded X.509 certificate.
-\   Fills _X509-PUBKEY, _X509-PUBKEY-ALGO, _X509-SIG, _X509-SAN, etc.
-\   Returns 0 on success, -1 on error.
-VARIABLE _XP-CERT
-VARIABLE _XP-CLEN
-VARIABLE _XP-TBS
-VARIABLE _XP-TBSLEN
-
-: X509-PARSE ( cert clen -- flag )
-    _XP-CLEN !  _XP-CERT !
-    0 _X509-SAN-LEN !
-    0 _X509-PUBKEY-LEN !
-    0 _X509-SIG-LEN !
-    \ Outermost SEQUENCE
-    _XP-CERT @ C@ 48 <> IF -1 EXIT THEN     \ must be SEQUENCE (0x30)
-    \ First child of outer SEQUENCE = tbsCertificate SEQUENCE tag
-    _XP-CERT @ DER-NEXT DROP                 \ ( val-addr val-len )
-    DROP                                     \ ( val-addr ) = tbs tag start
-    _X509-TBS-PTR !                          \ store; stack clean
-    \ Get TBS total raw size (tag + length + content)
-    _X509-TBS-PTR @ DER-NEXT                 \ tbs-val tbs-len after-tbs
-    NIP                                      \ tbs-val after-tbs
-    _X509-TBS-PTR @ - _X509-TBS-LEN !       \ TBS raw len = after - start
-    DROP                                     \ clean stack (tbs-val not needed here)
-    \ Hash tbsCertificate for signature verification later
-    _X509-TBS-PTR @ _X509-TBS-LEN @ _X509-TBS-HASH SHA256
-    IF -1 EXIT THEN
-    \ Walk inside tbsCertificate
-    _X509-TBS-PTR @ DER-ENTER DROP           \ tbs contents start
-    \ Field 0: version [0] EXPLICIT — skip if present (tag=0xA0)
-    DUP C@ 160 = IF DER-SKIP THEN           \ skip [0] version
-    \ Field 1: serialNumber INTEGER — skip
-    DER-SKIP
-    \ Field 2: signature algorithm SEQUENCE — skip (we use outer sig alg)
-    DER-SKIP
-    \ Field 3: issuer SEQUENCE — skip
-    DER-SKIP
-    \ Field 4: validity SEQUENCE — skip (Phase 2 will check dates)
-    DER-SKIP
-    \ Field 5: subject SEQUENCE — skip (hostname check uses SAN)
-    DER-SKIP
-    \ Field 6: subjectPublicKeyInfo SEQUENCE — PARSE
-    DUP C@ 48 <> IF DROP -1 EXIT THEN       \ must be SEQUENCE
-    DUP DER-ENTER                            \ ( pos spki-val spki-len )
-    X509-PARSE-SPKI                          \ ( pos algo )
-    _X509-PUBKEY-ALGO !                      \ ( pos )
-    DER-SKIP                                 \ advance past SPKI
-    \ Fields 7+: extensions [3] EXPLICIT — optional
-    DUP C@ 163 = IF                          \ tag = 0xA3 = [3] EXPLICIT
-        DER-ENTER                            \ ( ext-outer-val ext-outer-len )
-        DROP                                 \ inner SEQUENCE of extensions
-        DUP C@ 48 = IF
-            DER-ENTER                        \ ( ext-seq-val ext-seq-len )
-            X509-PARSE-EXTENSIONS
-        ELSE
-            DROP
-        THEN
-    ELSE
-        DROP
-    THEN
-    _X509-PUBKEY-ALGO @ 0= IF -1 ELSE 0 THEN
-;
-
-\ X509-CHECK-HOST ( hostname hlen -- flag )
-\   Verify hostname against extracted SAN dNSNames.
-\   Returns 0 if matched, -1 if no match found.
-\   Supports wildcard *.example.com matching (leftmost label only).
+\ The host being checked, for the wildcard and exact matches below.
 VARIABLE _XCH-HOST
 VARIABLE _XCH-HLEN
 
@@ -4988,43 +4835,10 @@ VARIABLE _XCW-DLEN
     FALSE                                        \ no dot in hostname
 ;
 
-: X509-CHECK-HOST ( hostname hlen -- flag )
-    _XCH-HLEN !  _XCH-HOST !
-    _X509-SAN-LEN @ 0= IF -1 EXIT THEN
-    \ Walk SAN — may be a bare SEQUENCE or the raw extension value
-    _X509-SAN
-    _X509-SAN _X509-SAN-LEN @ +                 \ limit
-    SWAP                                         \ ( limit pos )
-    \ If starts with SEQUENCE tag, enter it
-    DUP C@ 48 = IF
-        DER-ENTER                                \ ( limit inner-addr inner-len )
-        ROT DROP                                 \ ( inner-addr inner-len )
-        OVER + SWAP                              \ ( new-limit new-pos )
-    THEN
-    BEGIN 2DUP > WHILE                           \ ( limit pos )
-        DUP C@ 130 = IF                          \ dNSName context [2]
-            DUP DER-NEXT                         \ ( limit pos dns-val dns-len next )
-            >R >R >R                             \ R: next dns-len dns-val
-            R> R>                                \ ( limit pos dns-val dns-len )
-            2DUP _XCH-WILDCARD? IF
-                2DROP 2DROP R> DROP 0 EXIT       \ MATCH (wildcard)
-            THEN
-            _XCH-EXACT? IF
-                DROP R> DROP 0 EXIT              \ MATCH (exact)
-            THEN
-            DROP R>                              \ ( limit next )
-        ELSE
-            DER-SKIP                             \ skip non-dNSName
-        THEN
-    REPEAT
-    2DROP -1                                     \ no match
-;
-
 \ =====================================================================
 \  §16.7b.1  Bounded DER and X.509 certificate descriptors
 \ =====================================================================
 \
-\  The original leaf parser above predates hostile-input bounds checking.
 \  TLS path validation uses this descriptor parser exclusively.  Descriptor
 \  slices borrow the certificate buffer and remain valid for that lifetime.
 
@@ -5768,26 +5582,33 @@ VARIABLE _XDP-AFTER-EXT
     _XDP-OUT @ XC.FLAGS + @ XCF-UNKNOWN-CRITICAL AND IF -1 EXIT THEN
     0 ;
 
+\ X509-PARSE ( cert clen -- flag )
+\   Parse one certificate into _X509-CERT0 and hash its tbsCertificate
+\   into _X509-TBS-HASH; 0, or the descriptor parse's refusal.  The public
+\   key, signature and SAN the words below name are the certificate's own
+\   bytes, read in place at their full length, so they hold whatever the
+\   descriptor parse accepts and stay valid while the certificate's buffer
+\   does.
 CREATE _X509-CERT0 /X509-CERT ALLOT
+CREATE _X509-TBS-HASH    32 ALLOT   \ SHA-256 hash of tbsCertificate
+VARIABLE _X509-TBS-PTR              \ pointer to raw tbsCertificate
+VARIABLE _X509-TBS-LEN              \ length of raw tbsCertificate (incl tag+len)
+
+: _X509-PUBKEY      ( -- a ) _X509-CERT0 XC.PUB-A + @ ;
+: _X509-PUBKEY-LEN  ( -- a ) _X509-CERT0 XC.PUB-U + ;
+: _X509-PUBKEY-ALGO ( -- a ) _X509-CERT0 XC.PUB-ALGO + ;
+: _X509-SIG         ( -- a ) _X509-CERT0 XC.SIG-A + @ ;
+: _X509-SIG-LEN     ( -- a ) _X509-CERT0 XC.SIG-U + ;
+: _X509-SIG-ALGO    ( -- a ) _X509-CERT0 XC.SIG-ALGO + ;
+: _X509-SAN         ( -- a ) _X509-CERT0 XC.SAN-A + @ ;
+: _X509-SAN-LEN     ( -- a ) _X509-CERT0 XC.SAN-U + ;
 
 : X509-PARSE ( cert clen -- flag )
-    2DUP _X509-CERT0 X509-DESC-PARSE DUP IF NIP NIP EXIT THEN DROP
-    2DROP
+    _X509-CERT0 X509-DESC-PARSE ?DUP IF EXIT THEN
     _X509-CERT0 XC.TBS-A + @ _X509-TBS-PTR !
     _X509-CERT0 XC.TBS-U + @ _X509-TBS-LEN !
     _X509-TBS-PTR @ _X509-TBS-LEN @ _X509-TBS-HASH SHA256
     IF -1 EXIT THEN
-    _X509-CERT0 XC.PUB-U + @ DUP 256 > IF DROP -1 EXIT THEN
-    DUP _X509-PUBKEY-LEN !
-    _X509-CERT0 XC.PUB-A + @ _X509-PUBKEY ROT CMOVE
-    _X509-CERT0 XC.PUB-ALGO + @ _X509-PUBKEY-ALGO !
-    _X509-CERT0 XC.SIG-U + @ DUP 256 > IF DROP -1 EXIT THEN
-    DUP _X509-SIG-LEN !
-    _X509-CERT0 XC.SIG-A + @ _X509-SIG ROT CMOVE
-    _X509-CERT0 XC.SIG-ALGO + @ _X509-SIG-ALGO !
-    _X509-CERT0 XC.SAN-U + @ DUP 256 > IF DROP -1 EXIT THEN
-    DUP _X509-SAN-LEN !
-    _X509-CERT0 XC.SAN-A + @ _X509-SAN ROT CMOVE
     0 ;
 
 VARIABLE _XH-CERT

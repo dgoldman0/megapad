@@ -4,6 +4,12 @@ This deterministic P-256 chain is test data only. The root, intermediate, and
 server certificates use fixed test keys, SHA-256 signatures, explicit CA and
 key-usage constraints, serverAuth EKU, SAN names, and 2024-2030+ validity.
 
+`long_san_leaf.der.b64` is a fourth certificate of that chain, a leaf
+signed by the intermediate with the leaf's key whose SubjectAltName lists
+128 names, `h000.long.test.example` to `h127.long.test.example`, 3,076
+bytes; Python's `cryptography` 45.0.5 made it on 2026-11-29 from the test
+scalars.
+
 The `.der.b64` files are base64-encoded DER so they remain reviewable text.
 Their public keys correspond to deliberately trivial test scalars (root 1,
 intermediate 2, leaf 3); no private-key file is needed. Never install this root

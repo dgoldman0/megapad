@@ -1547,8 +1547,9 @@ class TestKDOSRSA(_KDOSNetworkTestBase):
         self.assertIn("EI=0 1283 ", text)
         self.assertIn("PI=-1 0 ", text)
 
-    def test_4096_anchor_scope_and_512_byte_signature_are_bounded(self):
-        """A 2048-bit key with a 4096-bit issuer signature is borrowed safely."""
+    def test_4096_anchor_scope_and_512_byte_signature_are_read_whole(self):
+        """A 2048-bit key with a 4096-bit issuer signature is borrowed safely,
+        and X509-PARSE reads the 512-byte signature in place."""
         root = self._fixture("rsa4096_root.der")
         intermediate = self._fixture("rsa2048_by_4096_intermediate.der")
         bundle = self._bundle(root)
@@ -1564,6 +1565,8 @@ class TestKDOSRSA(_KDOSNetworkTestBase):
             '." PUB=" tv-int-desc XC.PUB-U + @ .',
             '." SIG=" tv-int-desc XC.SIG-U + @ .',
             f'tv-int2048 {len(intermediate)} X509-PARSE ." LEGACY=" .',
+            '." LPUB=" _X509-PUBKEY-LEN @ .',
+            '." LSIG=" _X509-SIG-LEN @ .',
             f'tv-bundle4096 {len(bundle)} TLS-TRUST-LOAD ." TRUST=" .',
             '." COUNT=" TLS-TRUST-COUNT @ .',
             f'tv-pinned2048 {len(pinned_bundle)} TLS-TRUST-LOAD '
@@ -1574,7 +1577,9 @@ class TestKDOSRSA(_KDOSNetworkTestBase):
         self.assertIn("DESC=0 ", text)
         self.assertIn("PUB=256 ", text)
         self.assertIn("SIG=512 ", text)
-        self.assertIn("LEGACY=-1 ", text)
+        self.assertIn("LEGACY=0 ", text)
+        self.assertIn("LPUB=256 ", text)
+        self.assertIn("LSIG=512 ", text)
         self.assertIn("TRUST=0 ", text)
         self.assertIn("COUNT=1 ", text)
         self.assertIn("PINNED=0 ", text)
@@ -1825,6 +1830,39 @@ class TestKDOSX509Chain(_KDOSNetworkTestBase):
         self.assertIn("LATE=-4104 ", text)
         self.assertIn("SIG=-4106 ", text)
         self.assertIn("EMPTY=-4102 ", text)
+
+    def test_long_san_leaf_verifies_and_parses_whole(self):
+        """A leaf whose SAN lists 128 names, about 3 KB, verifies and matches
+        a name near the end of its list; a name past the list is refused;
+        and X509-PARSE reads the SAN whole for X509-CHECK-HOST."""
+        root = self._fixture("root")
+        bundle = self._bundle(root, scope=b"")
+        leaf = self._fixture("long_san_leaf")
+        intermediate = self._fixture("intermediate")
+        lines = self._forth_bytes("tv-trust", bundle)
+        lines += self._forth_bytes("tv-leaf", leaf)
+        lines += self._forth_bytes("tv-int", intermediate)
+        lines.extend([
+            "CREATE tv-chain /X509-CERT 2 * ALLOT",
+            f'tv-trust {len(bundle)} TLS-TRUST-LOAD ." TRUST=" .',
+            f'tv-leaf {len(leaf)} tv-chain X509-DESC-PARSE ." P0=" .',
+            f"tv-int {len(intermediate)} tv-chain /X509-CERT + "
+            'X509-DESC-PARSE ." P1=" .',
+            f'tv-chain 2 S" h126.long.test.example" {self.NOW} '
+            'X509-VERIFY-CHAIN ." NEAR=" .',
+            f'tv-chain 2 S" h128.long.test.example" {self.NOW} '
+            'X509-VERIFY-CHAIN ." PAST=" .',
+            f'tv-leaf {len(leaf)} X509-PARSE ." LEGACY=" .',
+            '." SANLEN=" _X509-SAN-LEN @ .',
+            'S" h127.long.test.example" X509-CHECK-HOST ." LAST=" .',
+            'S" h128.long.test.example" X509-CHECK-HOST ." MISSING=" .',
+        ])
+        text = self._run_kdos(lines, max_steps=8_000_000_000)
+        for token in ("TRUST=0 ", "P0=0 ", "P1=0 ", "NEAR=0 ",
+                      "PAST=-4105 ", "LEGACY=0 ", "LAST=0 ", "MISSING=-1 "):
+            self.assertIn(token, text)
+        san_len = int(text.split("SANLEN=")[-1].split()[0])
+        self.assertGreater(san_len, 3000)
 
     def test_chain_accepts_extraneous_reordered_root(self):
         lines = self._chain_lines(order=("leaf", "root", "intermediate"))
