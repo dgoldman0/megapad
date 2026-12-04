@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from display import VirtualTerminal, glyph_extent
+from display import ATTR_CONTINUATION, VirtualTerminal, glyph_extent
 from rich_terminal.appearance import Appearance, REFERENCE_APPEARANCE, get_appearance
 from rich_terminal.final_raster import FinalRaster
 from rich_terminal.font_set import FontSet, discover_fallback_fonts
@@ -1197,6 +1197,15 @@ class _GuestKeyboardForwarder:
     def key_up(self, event) -> None:
         self.suppressed_text_keys.pop(event.key, None)
 
+    def paste(self, text: str) -> bool:
+        """Send TEXT through the guest's ordinary text input, marked as a
+        paste."""
+
+        if not text:
+            return False
+        self._request_input("send_text", text=text, paste=True)
+        return True
+
     def text_input(self, event) -> bool:
         if not event.text:
             return False
@@ -1257,6 +1266,140 @@ _ITEM_ACTIONS = {
 _APT_SHIFT = 0x01
 _APT_CTRL = 0x02
 _WHEEL_LIMIT = (1 << 15) - 1
+
+
+# Copy and paste.  Ctrl+Shift with a drag of the first button selects a
+# block of cells, which the viewer marks; Ctrl+Shift+C copies the block's
+# text to the host's clipboard, read from the CELL grid that every frame
+# carries, in CELL and rich alike; Ctrl+Shift+V pastes the clipboard's text
+# into whatever has the guest's focus, as typed text marked as a paste.  A
+# press without Ctrl+Shift clears the block.
+
+
+class CellSelection:
+    """A block of cells the viewer marks for copying, by its two corners."""
+
+    def __init__(self) -> None:
+        self.anchor: tuple[int, int] | None = None
+        self.focus: tuple[int, int] | None = None
+        self.dragging = False
+
+    def begin(self, cell: tuple[int, int]) -> None:
+        self.anchor = self.focus = cell
+        self.dragging = True
+
+    def extend(self, cell: tuple[int, int]) -> bool:
+        """Move the free corner to CELL while dragging; True when it moved."""
+
+        if not self.dragging or cell == self.focus:
+            return False
+        self.focus = cell
+        return True
+
+    def end(self) -> None:
+        self.dragging = False
+
+    def clear(self) -> bool:
+        """Forget the block; True when there was one."""
+
+        had = self.anchor is not None
+        self.anchor = self.focus = None
+        self.dragging = False
+        return had
+
+    def bounds(self) -> tuple[int, int, int, int] | None:
+        """The block as (left, top, right, bottom), each inclusive, or None."""
+
+        if self.anchor is None or self.focus is None:
+            return None
+        (c0, r0), (c1, r1) = self.anchor, self.focus
+        return min(c0, c1), min(r0, r1), max(c0, c1), max(r0, r1)
+
+
+def cell_at(pos, cell_w: int, cell_h: int, cols: int, rows: int) -> tuple[int, int]:
+    """The (col, row) of the cell under the pixel POS, kept on the grid."""
+
+    x, y = pos
+    return (
+        min(max(int(x) // cell_w, 0), cols - 1),
+        min(max(int(y) // cell_h, 0), rows - 1),
+    )
+
+
+def selection_text(grid, bounds) -> str:
+    """The text of the block BOUNDS of GRID, rows of (char, fg, bg, attrs).
+
+    Each row gives its characters, a wide one once, without trailing
+    blanks.  A row whose last cell holds a character reaches the block's
+    right edge and goes on in the next row, as text cut at a panel's width
+    does, so no line break follows it; every other row but the last ends
+    with one.
+    """
+
+    left, top, right, bottom = bounds
+    rows = []
+    for row in grid[top:bottom + 1]:
+        cells = row[left:right + 1]
+        text = "".join(
+            cell[0] for cell in cells if not cell[3] & ATTR_CONTINUATION
+        )
+        full = bool(cells) and (
+            bool(cells[-1][3] & ATTR_CONTINUATION)
+            or cells[-1][0] not in ("", " ")
+        )
+        rows.append((text.rstrip(" "), full))
+    pieces = []
+    for index, (text, full) in enumerate(rows):
+        pieces.append(text)
+        if index < len(rows) - 1 and not full:
+            pieces.append("\n")
+    return "".join(pieces)
+
+
+def paste_text(text: str) -> str:
+    """Clipboard text as a paste goes to the guest: lines end in LF."""
+
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\x00")
+
+
+class HostClipboard:
+    """The host's clipboard through pygame's scrap module, opened when first
+    used.  A host without one reads as empty and refuses text."""
+
+    def __init__(self, pygame) -> None:
+        self.pygame = pygame
+        self._ready: bool | None = None
+
+    def _open(self) -> bool:
+        if self._ready is None:
+            try:
+                self.pygame.scrap.init()
+                self._ready = bool(self.pygame.scrap.get_init())
+            except Exception:
+                self._ready = False
+        return self._ready
+
+    def put_text(self, text: str) -> bool:
+        if not self._open():
+            return False
+        try:
+            self.pygame.scrap.put(self.pygame.SCRAP_TEXT, text.encode("utf-8"))
+        except Exception:
+            return False
+        return True
+
+    def get_text(self) -> str | None:
+        if not self._open():
+            return None
+        try:
+            data = self.pygame.scrap.get(self.pygame.SCRAP_TEXT)
+        except Exception:
+            return None
+        if data is None:
+            return None
+        if isinstance(data, bytes):
+            data = data.decode("utf-8", "replace")
+        return data
 
 
 def _wheel_steps(value) -> int:
@@ -2910,6 +3053,32 @@ def main() -> int:
     # status line, so only what changes need be copied into it.
     window_intact = False
     presented_status = None
+    # The block of cells marked for copying, the host's clipboard, and a
+    # note on the status line saying what a copy or paste did, until when.
+    selection = CellSelection()
+    clipboard = HostClipboard(pygame)
+    note = None
+    note_until = 0.0
+
+    def copy_selection() -> str:
+        bounds = selection.bounds()
+        if bounds is None:
+            return "Nothing to copy: drag over text with Ctrl+Shift held"
+        with terminal._lock:
+            text = selection_text(terminal.grid, bounds)
+        if not clipboard.put_text(text):
+            return "The host's clipboard is unavailable"
+        return f"Copied {len(text)} characters"
+
+    def paste_clipboard() -> str:
+        text = clipboard.get_text()
+        if text is None:
+            return "The host's clipboard is unavailable"
+        text = paste_text(text)
+        if not text:
+            return "The clipboard holds no text"
+        guest_keyboard.paste(text)
+        return f"Pasted {len(text)} characters"
 
     try:
         while running:
@@ -2923,6 +3092,7 @@ def main() -> int:
                 elif event.type == pygame.KEYDOWN:
                     mods = _pygame_event_mods(pygame, event)
                     ctrl = bool(mods & pygame.KMOD_CTRL)
+                    shift = bool(mods & pygame.KMOD_SHIFT)
                     repeated = event.key in keys_down
                     keys_down.add(event.key)
                     if ctrl and event.key == pygame.K_q and not repeated:
@@ -2951,6 +3121,14 @@ def main() -> int:
                         reset = request_control("reset", paused=False)
                         if reset is not None:
                             accept_status(reset)
+                    elif ctrl and shift and event.key in (pygame.K_c, pygame.K_v):
+                        if not repeated:
+                            note = (
+                                copy_selection()
+                                if event.key == pygame.K_c
+                                else paste_clipboard()
+                            )
+                            note_until = time.monotonic() + 4.0
                     elif not (
                         ctrl
                         and event.key
@@ -2961,25 +3139,47 @@ def main() -> int:
                     keys_down.discard(event.key)
                     guest_keyboard.key_up(event)
                 elif event.type == getattr(pygame, "MOUSEMOTION", -1):
-                    pointer.move(
-                        event.pos,
-                        (terminal.cols * cell_w, terminal.rows * cell_h),
-                        modifiers=_pygame_apt_modifiers(pygame, event),
-                    )
+                    if selection.dragging:
+                        if selection.extend(cell_at(
+                            event.pos, cell_w, cell_h, terminal.cols, terminal.rows,
+                        )):
+                            window_intact = False
+                    else:
+                        pointer.move(
+                            event.pos,
+                            (terminal.cols * cell_w, terminal.rows * cell_h),
+                            modifiers=_pygame_apt_modifiers(pygame, event),
+                        )
                 elif event.type == getattr(pygame, "MOUSEBUTTONDOWN", -1):
-                    pointer.button_down(
-                        event.button,
-                        event.pos,
-                        (terminal.cols * cell_w, terminal.rows * cell_h),
-                        modifiers=_pygame_apt_modifiers(pygame, event),
-                    )
+                    mods = _pygame_event_mods(pygame, event)
+                    if (
+                        event.button == 1
+                        and mods & pygame.KMOD_CTRL
+                        and mods & pygame.KMOD_SHIFT
+                    ):
+                        selection.begin(cell_at(
+                            event.pos, cell_w, cell_h, terminal.cols, terminal.rows,
+                        ))
+                        window_intact = False
+                    else:
+                        if selection.clear():
+                            window_intact = False
+                        pointer.button_down(
+                            event.button,
+                            event.pos,
+                            (terminal.cols * cell_w, terminal.rows * cell_h),
+                            modifiers=_pygame_apt_modifiers(pygame, event),
+                        )
                 elif event.type == getattr(pygame, "MOUSEBUTTONUP", -1):
-                    pointer.button_up(
-                        event.button,
-                        event.pos,
-                        (terminal.cols * cell_w, terminal.rows * cell_h),
-                        modifiers=_pygame_apt_modifiers(pygame, event),
-                    )
+                    if selection.dragging and event.button == 1:
+                        selection.end()
+                    else:
+                        pointer.button_up(
+                            event.button,
+                            event.pos,
+                            (terminal.cols * cell_w, terminal.rows * cell_h),
+                            modifiers=_pygame_apt_modifiers(pygame, event),
+                        )
                 elif event.type == getattr(pygame, "MOUSEWHEEL", -1):
                     flip = -1 if getattr(event, "flipped", False) else 1
                     pointer.wheel(
@@ -3107,6 +3307,11 @@ def main() -> int:
             status_text, state_color = _status_line(
                 status, guest_keyboard, display_holder
             )
+            if note is not None:
+                if time.monotonic() < note_until:
+                    status_text += f"  {note}"
+                else:
+                    note = None
             with terminal._lock:
                 cursor_state = (
                     cursor_blink,
@@ -3123,6 +3328,7 @@ def main() -> int:
                     frozenset(resource_surfaces.items()),
                     appearance,
                     screen.get_size(),
+                    selection.bounds(),
                 ),
                 (status_text, state_color),
                 pending_offer=frame_offer is not None,
@@ -3152,7 +3358,14 @@ def main() -> int:
                     )
                     rendered_hit_entries = composed_frame.hit_entries
                 changed = None
-                if window_intact and (not compose or composed_frame.damage is not None):
+                marked = selection.bounds()
+                # A marked block is drawn over a whole window, so that its
+                # shade never falls twice on the same cells.
+                if (
+                    window_intact
+                    and marked is None
+                    and (not compose or composed_frame.damage is not None)
+                ):
                     changed = [] if not compose else [
                         pygame.Rect(rect.left, rect.top, rect.width, rect.height)
                         for rect in composed_frame.damage
@@ -3162,6 +3375,14 @@ def main() -> int:
                 else:
                     screen.fill((0, 0, 0))
                     screen.blit(composed_frame.surface, (0, 0))
+                    if marked is not None:
+                        left, top, right, bottom = marked
+                        shade = pygame.Surface(
+                            ((right - left + 1) * cell_w, (bottom - top + 1) * cell_h),
+                            pygame.SRCALPHA,
+                        )
+                        shade.fill((90, 140, 255, 90))
+                        screen.blit(shade, (left * cell_w, top * cell_h))
                 y = terminal.rows * cell_h
                 if changed is None or presented_status != (status_text, state_color):
                     status_rect = pygame.Rect(0, y, screen.get_width(), status_h)

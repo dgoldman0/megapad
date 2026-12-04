@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import session_viewer
-from display import VirtualTerminal
+from display import ATTR_CONTINUATION, ATTR_WIDE, VirtualTerminal
 from rich_terminal.retained_model import ResourceFormat
 from rich_terminal.retained_scene import ImageFit, ObjectBounds
 from rich_terminal.retained_view import (
@@ -27,6 +27,11 @@ from shared.session import (
     TerminalSnapshot,
 )
 from session_viewer import (
+    CellSelection,
+    HostClipboard,
+    cell_at,
+    paste_text,
+    selection_text,
     DISPLAY_CLAIM_RETRY_SECONDS,
     KEY_REPEAT_DELAY_MS,
     KEY_REPEAT_INTERVAL_MS,
@@ -360,6 +365,98 @@ def test_backpressured_input_is_retained_and_retried_in_order():
         ("send_key", {"key": "enter", "generation": 0}),
         ("send_key", {"key": "enter", "generation": 0}),
         ("send_text", {"text": "x", "generation": 0}),
+    ]
+
+
+def _cells(*rows: str):
+    width = max(map(len, rows))
+    return [[(char, 7, 0, 0) for char in row.ljust(width)] for row in rows]
+
+
+def test_copied_block_joins_text_cut_at_its_edge_and_ends_other_rows():
+    # A link cut at a framed panel's width: the block inside the frame
+    # copies as one line, and the rows of prose keep their line breaks
+    # without their trailing blanks.
+    grid = _cells(
+        "|https://exa|",
+        "|mple.test/p|",
+        "|ath        |",
+        "|Copy its   |",
+        "|address.   |",
+    )
+    assert selection_text(grid, (1, 0, 11, 2)) == "https://example.test/path"
+    assert selection_text(grid, (1, 3, 11, 4)) == "Copy its\naddress."
+    # One row, and blank rows between text.
+    assert selection_text(grid, (1, 2, 3, 2)) == "ath"
+    assert selection_text(_cells("a  ", "   ", "b  "), (0, 0, 2, 2)) == "a\n\nb"
+
+
+def test_copied_block_takes_a_wide_character_once():
+    lead = ("日", 7, 0, ATTR_WIDE)
+    tail = ("", 7, 0, ATTR_CONTINUATION)
+    grid = [[lead, tail, ("x", 7, 0, 0)], [("y", 7, 0, 0), lead, tail]]
+    # The second row ends inside the wide character, which reaches the
+    # block's edge, so the rows join.
+    assert selection_text(grid, (0, 0, 2, 0)) == "日x"
+    assert selection_text(grid, (0, 1, 2, 1)) == "y日"
+    assert selection_text([[lead, tail], [("z", 7, 0, 0), (" ", 7, 0, 0)]],
+                          (0, 0, 1, 1)) == "日z"
+
+
+def test_cell_selection_keeps_its_block_ordered_while_dragging():
+    selection = CellSelection()
+    assert selection.bounds() is None
+    selection.begin((5, 2))
+    assert selection.bounds() == (5, 2, 5, 2)
+    assert selection.extend((1, 4))
+    assert not selection.extend((1, 4))
+    assert selection.bounds() == (1, 2, 5, 4)
+    selection.end()
+    assert not selection.extend((9, 9))
+    assert selection.bounds() == (1, 2, 5, 4)
+    assert selection.clear()
+    assert not selection.clear()
+    assert selection.bounds() is None
+    # The cell under a pixel, kept on the grid.
+    assert cell_at((25, 41), 10, 20, 80, 24) == (2, 2)
+    assert cell_at((-3, 9999), 10, 20, 80, 24) == (0, 23)
+
+
+def test_host_clipboard_round_trip_and_its_absence():
+    store = {}
+    scrap = SimpleNamespace(
+        init=lambda: store.setdefault("open", True),
+        get_init=lambda: store.get("open", False),
+        put=lambda kind, data: store.__setitem__(kind, data),
+        get=lambda kind: store.get(kind),
+    )
+    clipboard = HostClipboard(SimpleNamespace(scrap=scrap, SCRAP_TEXT="text/plain"))
+    assert clipboard.get_text() is None
+    assert clipboard.put_text("https://example.test/é")
+    assert store["text/plain"] == "https://example.test/é".encode("utf-8")
+    assert clipboard.get_text() == "https://example.test/é"
+
+    def refuse():
+        raise RuntimeError("no clipboard on this display")
+
+    absent = HostClipboard(SimpleNamespace(
+        scrap=SimpleNamespace(init=refuse, get_init=lambda: False),
+        SCRAP_TEXT="text/plain",
+    ))
+    assert not absent.put_text("x")
+    assert absent.get_text() is None
+
+
+def test_paste_goes_as_typed_text_marked_as_a_paste():
+    assert paste_text("a\r\nb\rc\x00") == "a\nb\nc"
+    pygame = _FakePygame()
+    client = _RecordingClient()
+    keyboard = _GuestKeyboardForwarder(pygame, client)
+    assert not keyboard.paste("")
+    assert keyboard.paste("http://127.0.0.1/?code=x")
+    assert client.requests == [
+        ("send_text", {"text": "http://127.0.0.1/?code=x", "paste": True,
+                       "generation": 0}),
     ]
 
 

@@ -255,6 +255,20 @@ intervals. `Ctrl+F5` toggles pause, `Ctrl+F10` pauses and executes one
 instruction, `Ctrl+R` resets the guest, and `Ctrl+Q` closes only the viewer.
 Bare function keys reach the guest.
 
+The viewer copies text shown on the screen and pastes the host's clipboard.
+Holding Ctrl+Shift, a drag of the first button marks a block of cells, which
+a press without them clears; `Ctrl+Shift+C` copies the block's text to the
+host's clipboard, read from the CELL grid that every frame carries, in CELL
+and rich alike.  Each row gives its characters without trailing blanks, and
+a row whose last cell holds a character goes on in the next row without a
+line break, so that text cut at a panel's width, such as a long link, copies
+as one line.  `Ctrl+Shift+V` pastes the clipboard's text into whatever has
+the guest's focus, through the ordinary text input: on the rich terminal as
+TEXT events marked as a paste (APT-1-WIRE Section 12), on the ANSI terminal
+as typed bytes.  The status line says how many characters were copied or
+pasted.  The clipboard is pygame's, opened the first time it is used; a host
+without one says so.
+
 The viewer polls the session at `--fps` (30 by default) but redraws only
 when something it draws changes: a new display offer, the screen revision,
 hover or press, a visible cursor's blink, the window, or the status line.

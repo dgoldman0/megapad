@@ -3081,6 +3081,7 @@ class SharedSessionOwner(ABC):
         self,
         text: str,
         *,
+        paste: bool = False,
         generation: int | None = None,
         display_authorized: bool = False,
         display_lease_ack: tuple[int, DisplayScope] | None = None,
@@ -3097,7 +3098,9 @@ class SharedSessionOwner(ABC):
             )
             if refusal is not None:
                 return {"status": refusal, "accepted_bytes": 0}
-            status = self._terminal_mutation_status(self.session.send_text(text))
+            status = self._terminal_mutation_status(
+                self.session.send_text(text, paste=paste)
+            )
             self.condition.notify_all()
             return {
                 "status": status.value,
@@ -4226,7 +4229,11 @@ class SessionServer:
                 "display_request_ack": request_ack,
             }
             if method == "send_text":
-                return self.machine.send_text(str(params.get("text", "")), **common)
+                return self.machine.send_text(
+                    str(params.get("text", "")),
+                    paste=params.get("paste") is True,
+                    **common,
+                )
             if method == "send_key":
                 return self.machine.send_key(str(params["key"]), **common)
             if method == "send_control_event":

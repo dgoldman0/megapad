@@ -297,6 +297,38 @@ def test_machine_session_named_edit_keys_use_terminal_sequences():
     assert received == b"\x08\x1b[3~"
 
 
+def test_pasted_text_reaches_the_guest_as_typed_text_marked_on_rich():
+    """A paste is the guest's ordinary text input: on the ANSI terminal its
+    bytes go in as typed ones, and on the rich terminal its TEXT events
+    carry the paste mark."""
+
+    from rich_terminal import DriverStatus, TerminalState
+
+    system = MegapadSystem(ram_size=64 * 1024)
+    with MachineSession(system) as session:
+        session.send_text("ab", paste=True)
+        state = system.cpu._cs
+        received = bytes(state.uart_read8(0x01) for _ in range(2))
+    assert received == b"ab"
+
+    sent = []
+
+    class _Driver:
+        core = SimpleNamespace(state=TerminalState.ACTIVE)
+
+        def send_text(self, payload, *, paste=False):
+            sent.append((payload, paste))
+            return DriverStatus.PROGRESS
+
+    with MachineSession(MegapadSystem(ram_size=64 * 1024)) as session:
+        with patch.object(session, "_rich_terminal_driver", _Driver()), \
+                patch.object(session, "_rich_terminal_mutation_blocked", lambda: False), \
+                patch.object(session, "_output_revision_ready", lambda: True):
+            assert session.send_text("x", paste=True) is DriverStatus.PROGRESS
+            assert session.send_text("y") is DriverStatus.PROGRESS
+    assert sent == [(b"x", True), (b"y", False)]
+
+
 def test_machine_session_encodes_modified_named_characters():
     system = MegapadSystem(ram_size=64 * 1024)
     with MachineSession(system) as session:

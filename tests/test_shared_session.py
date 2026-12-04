@@ -1357,6 +1357,21 @@ def test_shared_raw_uses_absolute_bounded_cursors_across_reset():
         assert cleared["text"] == ""
 
 
+def test_shared_text_input_carries_the_paste_mark(monkeypatch):
+    with MachineSession(MegapadSystem(ram_size=64 * 1024)) as session:
+        machine = SharedMachine(session)
+        calls = []
+
+        def send_text(text, paste=False):
+            calls.append((text, paste))
+            return DriverStatus.PROGRESS
+
+        monkeypatch.setattr(session, "send_text", send_text)
+        assert machine.send_text("typed")["accepted_bytes"] == 5
+        assert machine.send_text("pasted", paste=True)["accepted_bytes"] == 6
+        assert calls == [("typed", False), ("pasted", True)]
+
+
 @pytest.mark.parametrize(
     ("returned", "expected", "accepted"),
     (
@@ -1376,7 +1391,7 @@ def test_shared_input_reports_exact_admission_status(
 ):
     with MachineSession(MegapadSystem(ram_size=64 * 1024)) as session:
         machine = SharedMachine(session)
-        monkeypatch.setattr(session, "send_text", lambda text: returned)
+        monkeypatch.setattr(session, "send_text", lambda text, paste=False: returned)
         monkeypatch.setattr(session, "send_key", lambda key: returned)
         monkeypatch.setattr(session, "resize", lambda cols, rows: returned)
 
@@ -1479,8 +1494,8 @@ def test_session_server_display_lease_binds_delivery_present_input_and_takeover(
 
         calls = []
 
-        def send_text(text):
-            calls.append(text)
+        def send_text(text, paste=False):
+            calls.append((text, paste) if paste else text)
             return DriverStatus.PROGRESS
 
         monkeypatch.setattr(session, "send_text", send_text)

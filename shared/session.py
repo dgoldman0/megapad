@@ -1489,7 +1489,13 @@ class TerminalSession(ABC):
             self.revision += 1
 
 
-    def send_text(self, text: str | bytes) -> DriverStatus | None:
+    def send_text(
+        self, text: str | bytes, *, paste: bool = False
+    ) -> DriverStatus | None:
+        """Send TEXT as the guest's typed input.  PASTE marks it as a paste
+        on the optional rich terminal, whose TEXT events carry the mark; a
+        terminal without it takes the text as typed."""
+
         if isinstance(text, str):
             payload = text.encode("utf-8")
         else:
@@ -1507,7 +1513,7 @@ class TerminalSession(ABC):
             return driver.send_legacy_input(payload)
         if not self._output_revision_ready():
             return DriverStatus.BACKPRESSURED
-        return driver.send_text(payload)
+        return driver.send_text(payload, paste=paste)
 
 
     @staticmethod
