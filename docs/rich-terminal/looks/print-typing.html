@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Print look: typing with the on-screen keyboard</title>
+<!-- A design mockup for docs/rich-terminal/TERMINAL-LOOKS.md. It is a drawing: no terminal code reads it. -->
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,600;1,400&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{background:none;border:0;margin:0;padding:0;font:inherit;color:inherit;text-align:inherit;cursor:pointer}
+a{color:inherit;text-decoration:none}
+</style>
+</head>
+<body style="background: #1D1E20">
+<div style="width: 1400px; height: 1064px; box-sizing: border-box; padding: 52px; background: #2B2C2E">
+<div style="position: relative; width: 1296px; height: 960px; overflow: hidden; background: #E7E7E2; color: #191919; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 17px; line-height: 24px">
+
+<section aria-label="Pad" style="position: absolute; left: 0; top: 0; width: 1296px; height: 576px; display: flex; flex-direction: column">
+<div style="box-sizing: border-box; height: 48px; border-bottom: 2px solid #191919; display: flex; align-items: stretch">
+<h2 style="margin: 0 6px 0 0; padding: 0 18px; background: #191919; color: #E7E7E2; font-size: 18px; font-weight: 600; line-height: 46px">Pad</h2>
+<button style="padding: 0 12px; font-weight: 500">File</button>
+<button style="padding: 0 12px; font-weight: 500">Build</button>
+<button style="padding: 0 12px; font-weight: 500">Edit</button>
+<button style="padding: 0 12px; font-weight: 500">Selection</button>
+<button style="padding: 0 12px; font-weight: 500">View</button>
+<button style="padding: 0 12px; font-weight: 500">Go</button>
+<button style="padding: 0 12px; font-weight: 500">Help</button>
+</div>
+<div style="box-sizing: border-box; height: 48px; border-bottom: 2px solid #191919; display: flex; align-items: stretch; padding-left: 4px">
+<a href="print-desk.html" style="display: flex; align-items: center; padding: 0 14px; border-bottom: 4px solid transparent">/notes.md</a>
+<button style="padding: 0 14px; border-bottom: 4px solid #191919; font-weight: 600">/example.f*</button>
+<button style="padding: 0 14px; border-bottom: 4px solid transparent">/daybook.md</button>
+<button style="padding: 0 14px; border-bottom: 4px solid transparent">Untitled*</button>
+</div>
+<div style="flex: 1; min-height: 0; font-family: 'IBM Plex Mono', monospace; font-size: 20px; line-height: 24px">
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">1</span><span style="margin-left: 12px; white-space: pre; font-style: italic; color: #55554F">\ example.f - squares and cubes</span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">2</span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">3</span><span style="margin-left: 12px; white-space: pre"><span style="font-weight: 600">: SQUARE</span>  <span style="font-style: italic; color: #55554F">( n -- n*n )</span>   DUP * <span style="font-weight: 600">;</span></span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">4</span><span style="margin-left: 12px; white-space: pre"><span style="font-weight: 600">: CUBE</span>    <span style="font-style: italic; color: #55554F">( n -- n^3 )</span>   DUP SQUARE * <span style="font-weight: 600">;</span></span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">5</span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">6</span><span style="margin-left: 12px; white-space: pre"><span style="font-weight: 600">: .ROW</span>    <span style="font-style: italic; color: #55554F">( n -- )</span>       DUP .  DUP SQUARE .  CUBE .  CR <span style="font-weight: 600">;</span></span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">7</span><span style="margin-left: 12px; white-space: pre"><span style="font-weight: 600">: TABLE</span>   <span style="font-style: italic; color: #55554F">( n -- )</span>       1+ 1 <span style="font-weight: 600">DO</span>  I .ROW  <span style="font-weight: 600">LOOP ;</span></span></div>
+<div style="display: flex"><span style="width: 48px; text-align: right; color: #55554F">8</span></div>
+<div style="display: flex; background: #D6D6CF"><span style="width: 48px; text-align: right">9</span><span style="margin-left: 12px; white-space: pre">10 TABLE</span><span aria-hidden="true" style="width: 2px; height: 22px; margin-top: 1px; background: #191919"></span></div>
+</div>
+<div style="box-sizing: border-box; height: 24px; border-top: 1px solid #191919; display: flex; justify-content: space-between; padding: 0 16px; font-size: 14px; line-height: 23px">
+<span>/example.f</span>
+<span>Ln 9, Col 9</span>
+</div>
+</section>
+
+<nav aria-label="Taskbar" style="position: absolute; left: 0; top: 576px; width: 1296px; height: 48px; box-sizing: border-box; border-top: 2px solid #191919; display: flex; align-items: stretch">
+<button style="display: flex; align-items: center; gap: 8px; padding: 0 18px; border-right: 1px solid #191919; font-weight: 500"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4z"></path><path d="M14 4h6v6h-6z"></path><path d="M4 14h6v6H4z"></path><path d="M14 14h6v6h-6z"></path></svg>Apps</button>
+<button aria-pressed="true" style="min-width: 104px; padding: 0 22px; text-align: center; background: #191919; color: #E7E7E2; font-weight: 600">Pad</button>
+<a href="print-files-menu.html" style="min-width: 104px; box-sizing: border-box; padding: 0 22px; display: flex; align-items: center; justify-content: center; font-weight: 500">Files</a>
+<button style="min-width: 104px; padding: 0 22px; text-align: center; font-weight: 500">Daybook</button>
+<button style="min-width: 104px; padding: 0 22px; text-align: center; color: #55554F">Grid</button>
+<button style="min-width: 104px; padding: 0 22px; text-align: center; color: #55554F">Agent</button>
+<span style="margin-left: auto; display: flex; align-items: center; gap: 18px; padding: 0 20px; font-size: 16px"><span>Thu 8 Oct</span><span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600">14:32</span></span>
+</nav>
+
+<section aria-label="On-screen keyboard" style="position: absolute; left: 0; top: 624px; width: 1296px; height: 336px; box-sizing: border-box; border-top: 4px solid #191919; background: #DCDCD6; display: flex; flex-direction: column; font-size: 24px; font-weight: 500">
+<div style="height: 48px; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); border-bottom: 1px solid #191919; font-family: 'IBM Plex Mono', monospace; font-size: 22px; text-align: center">
+<button style="border-right: 1px solid #A9A9A2">:</button><button style="border-right: 1px solid #A9A9A2">;</button><button style="border-right: 1px solid #A9A9A2">(</button><button style="border-right: 1px solid #A9A9A2">)</button><button style="border-right: 1px solid #A9A9A2">@</button><button style="border-right: 1px solid #A9A9A2">!</button><button style="border-right: 1px solid #A9A9A2">\</button><button style="border-right: 1px solid #A9A9A2">"</button><button style="border-right: 1px solid #A9A9A2">.</button><button style="border-right: 1px solid #A9A9A2">-</button><button style="border-right: 1px solid #A9A9A2">+</button><button>*</button>
+</div>
+<div style="flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; padding: 0 12px">
+<div style="display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); column-gap: 8px; height: 58px; text-align: center">
+<button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">Q</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">W</button><button aria-pressed="true" style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #191919; color: #E7E7E2">E</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">R</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">T</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">Y</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">U</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">I</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">O</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">P</button>
+</div>
+<div style="display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); column-gap: 8px; height: 58px; padding: 0 64px; text-align: center">
+<button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">A</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">S</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">D</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">F</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">G</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">H</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">J</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">K</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">L</button>
+</div>
+<div style="display: grid; grid-template-columns: 172px repeat(7, minmax(0, 1fr)) 172px; column-gap: 8px; height: 58px; text-align: center">
+<button aria-pressed="true" style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #23538F; color: #E7E7E2; font-size: 17px; font-weight: 600">Caps on</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">Z</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">X</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">C</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">V</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">B</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">N</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">M</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2; font-size: 17px">Backspace</button>
+</div>
+<div style="display: grid; grid-template-columns: 172px 116px minmax(0, 1fr) 116px 172px 172px; column-gap: 8px; height: 58px; text-align: center; font-size: 17px">
+<button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">123</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2; font-size: 24px">,</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2">Space</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2; font-size: 24px">.</button><button style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #191919; color: #E7E7E2; font-weight: 600">Enter</button><a href="print-desk.html" style="box-sizing: border-box; border: 2px solid #191919; border-radius: 6px; background: #E7E7E2; display: flex; align-items: center; justify-content: center">Hide keys</a>
+</div>
+</div>
+</section>
+
+</div>
+</div>
+</body>
+</html>

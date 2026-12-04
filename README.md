@@ -514,6 +514,7 @@ The `docs/` directory contains comprehensive reference material:
 | [docs/tools.md](docs/tools.md) | CLI & debug monitor, assembler, disk utility, test suite, C++ accelerator |
 | [docs/development-session.md](docs/development-session.md) | Headless and shared live control, terminal snapshots, JSON scenarios, pygame viewing, and PNG capture |
 | [docs/rich-terminal/FLOWING-APPEARANCE.md](docs/rich-terminal/FLOWING-APPEARANCE.md) | Opt-in rounded-channel rendering, recorded-frame previews, and remaining desktop semantics |
+| [docs/rich-terminal/TERMINAL-LOOKS.md](docs/rich-terminal/TERMINAL-LOOKS.md) | The base, print and console looks a person selects at the terminal, with mockups and what each needs |
 | [docs/audio-output.md](docs/audio-output.md) | One-shot PCM DMA contract, deterministic capture semantics, and hardware direction |
 
 > **Note:** Some details (e.g., the full multi-bank megapad architecture)
