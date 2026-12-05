@@ -13,18 +13,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 
 struct header {
     uint32_t clock_id, channels, rate, frames;
-    uint64_t first, ready_ns, next_ns, xrun, dropped;
+    uint64_t first, ready_ns, next_ns, xrun, dropped, sent_ns;
 };
-_Static_assert(sizeof(struct header) == 56, "capture header wire layout");
+_Static_assert(sizeof(struct header) == 64, "capture header wire layout");
 
 struct capture {
     struct pw_main_loop *loop;
     void **ports;
     uint32_t channels, max_frames;
-    int fd, error;
+    int fd, error, timing;
     uint64_t dropped;
     struct header *packet;
 };
@@ -58,8 +59,16 @@ static void process(void *userdata, struct spa_io_position *pos)
     *h = (struct header){htole32(clock->id), htole32(c->channels),
         htole32(clock->rate.denom), htole32(n), htole64(clock->position),
         htole64(clock->nsec), htole64(clock->next_nsec),
-        htole64(clock->xrun), htole64(c->dropped)};
+        htole64(clock->xrun), htole64(c->dropped), 0};
     size_t bytes = sizeof(*h) + n * c->channels * sizeof(*out);
+    if (c->timing) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+            c->dropped += n;
+            return;
+        }
+        h->sent_ns = htole64((uint64_t)now.tv_sec * 1000000000ULL + now.tv_nsec);
+    }
     if (send(c->fd, h, bytes, MSG_DONTWAIT | MSG_NOSIGNAL) < 0)
         c->dropped += n;
 }
@@ -95,14 +104,14 @@ static int number(const char *s, long low, long high, long *out)
 int main(int argc, char **argv)
 {
     long fd, channels, frames;
-    if (argc != 5 || !*argv[1] || number(argv[2], 0, INT_MAX, &fd) ||
+    if ((argc != 5 && (argc != 6 || strcmp(argv[5], "--timing") != 0)) || !*argv[1] || number(argv[2], 0, INT_MAX, &fd) ||
         number(argv[3], 1, UINT16_MAX, &channels) ||
         number(argv[4], 1, INT_MAX, &frames) ||
         (uint64_t)channels * frames > (INT_MAX - sizeof(struct header)) / 2) {
-        fprintf(stderr, "usage: mp64-pw-capture NODE SOCKET_FD CHANNELS MAX_FRAMES\n");
+        fprintf(stderr, "usage: mp64-pw-capture NODE SOCKET_FD CHANNELS MAX_FRAMES [--timing]\n");
         return 2;
     }
-    struct capture c = {.fd = fd, .channels = channels, .max_frames = frames};
+    struct capture c = {.fd = fd, .channels = channels, .max_frames = frames, .timing = argc == 6};
     c.packet = malloc(sizeof(struct header) + (size_t)frames * channels * 2);
     c.ports = calloc(channels, sizeof(*c.ports));
     if (!c.packet || !c.ports) return 1;

@@ -18,7 +18,7 @@ def test_known_gap_and_unlocated_capture_loss():
                 source.stopping.set()
                 return b"", [], 0, None
             first, xrun = record
-            data = _HEADER.pack(7, 1, 48000, 4, first, 1000, 1010, xrun, 0) + bytes(8)
+            data = _HEADER.pack(7, 1, 48000, 4, first, 1000, 1010, xrun, 0, 0) + bytes(8)
             return data, [], 0, None
 
     source.socket = Records()
