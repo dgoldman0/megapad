@@ -25,6 +25,8 @@ class PipeWireCapture:
         self.blocks = self.transport_dropped = self.graph_xrun = self.restarts = 0
 
     def __enter__(self):
+        if self.process is not None or self.stopping.is_set():
+            raise RuntimeError("create a new capture attachment for each session")
         self.socket, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             child.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF,
@@ -60,13 +62,16 @@ class PipeWireCapture:
                 if channels != self.channels or not rate or not n or len(pcm) != 2 * n * channels:
                     raise ValueError("invalid capture descriptor")
                 identity = graph, rate
-                if epoch != identity or first < end:
+                xrun_delta = max(0, xrun - previous_xrun) if epoch == identity else 0
+                self.graph_xrun += xrun_delta
+                # An xrun with continuous indices has no trustworthy loss length.
+                # Change clocks so the guest cannot join samples across the interruption.
+                if epoch != identity or first < end or (xrun_delta and first == end):
                     if self.clock is not None:
                         self.device.detach(self.clock)
                         self.restarts += 1
                     self.clock = self.device.attach(rate, channels, self.queue_frames)
-                    epoch, origin, previous_xrun = identity, first, xrun
-                self.graph_xrun += max(0, xrun - previous_xrun)
+                    epoch, origin = identity, first
                 previous_xrun = xrun
                 self.transport_dropped = dropped
                 self.device.offer(self.clock, first - origin, pcm, ready)

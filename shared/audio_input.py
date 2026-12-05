@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from operator import index
 from threading import Condition
 
 INPUT_OFFSET = 0xC40
@@ -49,11 +50,14 @@ class AudioInputModel:
             self._changed.notify_all()
 
     def attach(self, rate, channels, capacity_frames):
+        rate, channels, capacity_frames = map(index, (rate, channels, capacity_frames))
         if not (0 < rate < 1 << 32 and 0 < channels < 1 << 16 and capacity_frames > 0):
             raise ValueError("invalid PCM format or queue capacity")
         with self._changed:
             if self._active:
                 raise RuntimeError("an audio input producer is already attached")
+            if self._queued > capacity_frames:
+                raise ValueError("new queue bound is smaller than undrained input")
             if self._serial == MAX64:
                 raise OverflowError("audio clock identifiers exhausted")
             self._serial += 1
@@ -72,6 +76,7 @@ class AudioInputModel:
         """Accept or drop a whole interleaved S16LE block. first is relative to attachment."""
         if not isinstance(pcm, (bytes, bytearray, memoryview)):
             raise TypeError("PCM must be bytes-like")
+        first, ready_ns = index(first), index(ready_ns)
         data = bytes(pcm)
         with self._changed:
             if not self._active or clock != self._serial:
@@ -113,7 +118,7 @@ class AudioInputModel:
 
     def _take(self):
         r = self._registers
-        r[48:56] = self.lost.to_bytes(8, "little")
+        r[48:56] = (self.lost & MAX64).to_bytes(8, "little")
         if not self._queue:
             return EMPTY
         block = self._queue[0]

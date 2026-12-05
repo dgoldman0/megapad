@@ -35,6 +35,8 @@ def test_input_register_transaction(machine):
 
     dest = 0x5000
     assert take(dest, 16) == EMPTY
+    with pytest.raises(TypeError):
+        device.attach(48000.5, 1, 2)
     clock = device.attach(48000, 2, 4)
     samples = bytearray(range(12))
     assert device.offer(clock, 0, samples, 100)
@@ -52,6 +54,8 @@ def test_input_register_transaction(machine):
     device.detach(clock)
     assert not device.offer(clock, 8, bytes(4), 301)
     next_clock = device.attach(44100, 1, 4)
+    with pytest.raises(TypeError):
+        device.offer(next_clock, 0.5, bytes(2), 400)
     assert next_clock != clock and device.offer(next_clock, 0, bytes(2), 400)
     assert take(dest, 12) == OK and get(32) == 7 and get(40) == clock
     assert take(dest, 12) == OK and get(32) == 0 and get(40) == next_clock
