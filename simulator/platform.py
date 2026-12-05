@@ -25,6 +25,7 @@ from typing import Literal
 
 from shared.cells import MASK64
 from shared.memory_backing import DenseMemoryBacking
+from shared.audio_input import INPUT_OFFSET, INPUT_SIZE
 from shared.audio_output import AUDIO_LIMIT, AUDIO_OFFSET
 from shared.crypto_caps import (
     CRYPTO_CAP_CRC_REFLECT_RAW,
@@ -33,6 +34,7 @@ from shared.crypto_caps import (
 )
 from simulator.aes import AES_LIMIT, AES_OFFSET, HostedAESService
 from simulator.audio import HostedAudioService
+from simulator.audio_input import HostedAudioInput
 from simulator.chiplet import (
     CHIPLET_LIMIT,
     CHIPLET_OFFSET,
@@ -97,6 +99,7 @@ _PYTHON_DEVICE_WINDOWS = {
     "entropy": ((TRNG_OFFSET, TRNG_LIMIT),),
     "rtc": ((RTC_UPTIME, RTC_EPOCH_LIMIT), (RTC_EPOCH_STAT, RTC_EPOCH_STAT + 1)),
     "audio": ((AUDIO_OFFSET, AUDIO_LIMIT),),
+    "audio_input": ((INPUT_OFFSET, INPUT_OFFSET + INPUT_SIZE),),
 }
 _PYTHON_DEVICE_TYPES = {
     "aes": HostedAESService,
@@ -104,6 +107,7 @@ _PYTHON_DEVICE_TYPES = {
     "entropy": HostedTRNGService,
     "rtc": HostedRTCService,
     "audio": HostedAudioService,
+    "audio_input": HostedAudioInput,
 }
 
 
@@ -254,6 +258,7 @@ class HostedPlatform:
         services = {
             "aes": aes, "sha3": sha3, "entropy": entropy, "rtc": rtc,
             "audio": HostedAudioService() if audio is None else audio,
+            "audio_input": HostedAudioInput(),
         }
         for name, service in services.items():
             self._check_service(name, service)
@@ -311,6 +316,7 @@ class HostedPlatform:
             chiplet_ports=0 if chiplet is None else chiplet.port_count_word,
         )
         self.audio.bind(memory)
+        self.audio_input.bind(memory)
         # The cores that take a chiplet's signal at once when it arrives in
         # one of their own accesses; the core scheduler names the workers.
         self._signal_takers = extension.SignalTakers()
@@ -384,6 +390,10 @@ class HostedPlatform:
     entropy = _python_service_property("entropy")
     rtc = _python_service_property("rtc")
     audio = _python_service_property("audio")
+
+    @property
+    def audio_input(self):
+        return self._table.device("audio_input")
 
 
 # Capture the original route identities before any platform instance or

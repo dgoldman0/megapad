@@ -210,7 +210,7 @@ def test_the_platform_attaches_every_window_once():
     memory = create_address_space(external_size=0x4000, chiplet_ports=1)
     names = [name for _start, _limit, name in memory.mmio.table.windows]
     assert names == [
-        "sysinfo", "mailbox", "aes", "sha3", "entropy", "rtc", "rtc", "audio",
+        "sysinfo", "mailbox", "aes", "sha3", "entropy", "rtc", "rtc", "audio", "audio_input",
         "chiplet",
     ]
     # The mailbox works over the table the ports ring through.

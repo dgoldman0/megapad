@@ -1,0 +1,102 @@
+"""Receive clocked PCM from explicitly connected PipeWire graph ports."""
+
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import threading
+
+_HEADER = struct.Struct("<4I5Q")
+_HELPER = Path(__file__).with_name("mp64-pw-capture")
+
+
+class PipeWireCapture:
+    def __init__(self, device, *, name, channels, max_block_frames, queue_frames,
+                 environment=None, helper=_HELPER):
+        if not name or not 0 < channels <= 65535 or min(max_block_frames, queue_frames) < 1:
+            raise ValueError("capture requires named ports and positive storage bounds")
+        self.device, self.name, self.channels = device, name, channels
+        self.max_block_frames, self.queue_frames = max_block_frames, queue_frames
+        self.environment, self.helper = environment, helper
+        self.started, self.stopping = threading.Event(), threading.Event()
+        self.process = self.thread = self.socket = None
+        self.error = None
+        self.clock = None
+        self.blocks = self.transport_dropped = self.graph_xrun = self.restarts = 0
+
+    def __enter__(self):
+        self.socket, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            child.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF,
+                             2 * self.max_block_frames * self.channels + _HEADER.size)
+            self.process = subprocess.Popen(
+                [self.helper, self.name, str(child.fileno()), str(self.channels),
+                 str(self.max_block_frames)], pass_fds=(child.fileno(),),
+                stdin=subprocess.DEVNULL, env=self.environment)
+            self.thread = threading.Thread(target=self._read, name=self.name)
+            self.thread.start()
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            child.close()
+        return self
+
+    def _read(self):
+        size = _HEADER.size + self.max_block_frames * self.channels * 2
+        epoch = None
+        end = origin = previous_xrun = 0
+        try:
+            while not self.stopping.is_set():
+                data, _, flags, _ = self.socket.recvmsg(size)
+                if not data:
+                    if self.stopping.is_set():
+                        break
+                    raise OSError("PipeWire capture closed")
+                if flags & socket.MSG_TRUNC or len(data) < _HEADER.size:
+                    raise ValueError("truncated capture record")
+                graph, channels, rate, n, first, ready, _, xrun, dropped = _HEADER.unpack_from(data)
+                pcm = data[_HEADER.size:]
+                if channels != self.channels or not rate or not n or len(pcm) != 2 * n * channels:
+                    raise ValueError("invalid capture descriptor")
+                identity = graph, rate
+                if epoch != identity or first < end:
+                    if self.clock is not None:
+                        self.device.detach(self.clock)
+                        self.restarts += 1
+                    self.clock = self.device.attach(rate, channels, self.queue_frames)
+                    epoch, origin, previous_xrun = identity, first, xrun
+                self.graph_xrun += max(0, xrun - previous_xrun)
+                previous_xrun = xrun
+                self.transport_dropped = dropped
+                self.device.offer(self.clock, first - origin, pcm, ready)
+                end = first + n
+                self.blocks += 1
+                self.started.set()
+        except (OSError, ValueError, RuntimeError) as error:
+            if not self.stopping.is_set():
+                self.error = error
+        finally:
+            if self.clock is not None:
+                self.device.detach(self.clock)
+            self.started.set()
+
+    def close(self):
+        self.stopping.set()
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        if self.socket is not None:
+            self.socket.shutdown(socket.SHUT_RD)
+        if self.thread is not None and self.thread.ident is not None:
+            self.thread.join()
+        if self.socket is not None:
+            self.socket.close()
+            self.socket = None
+
+    def __exit__(self, *exc):
+        self.close()

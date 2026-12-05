@@ -172,6 +172,7 @@ device occupies a small range:
 | **Framebuffer** | `+0x0A00` | 80 bytes | Tile-based framebuffer controller; the emulator decodes it, and the RTL decodes no device here yet |
 | **RTC / System Clock** | `+0x0B00` | 32 bytes | 64-bit ms uptime + ms epoch + calendar (sec/min/hour/day/mon/year/dow) + alarm IRQ |
 | **PCM Audio Output** | `+0x0C00` | 32 bytes | One-shot PCM16 DMA contract; emulator capture/playback implemented, physical DMA/I2S bridge pending |
+| **PCM Audio Input** | `+0x0C40` | 64 bytes | Clocked, bounded PCM16 capture with checked guest-memory writes and loss reporting on the simulator and emulator. [Input registers](audio-input.md) |
 | **Storage 2** | `+0x0D00` | 37 bytes | The same controller: the system disk, its medium write-protected |
 | **Storage 3** | `+0x0D80` | 37 bytes | The same controller: the user disk |
 | **Chiplet Ports** | `+0x0E00` | 256 bytes | Port count, port select, and the selected port's lent ranges, control, refusal record and sideband, in aligned 64-bit accesses only; the RTL, the emulator's native core and the simulator all decode it ([chiplet-link.md](chiplet-link.md)) |

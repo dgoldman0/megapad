@@ -93,6 +93,6 @@ simulator playback remains unqualified. See `docs/simulator-native-execution.md`
 The emulator model establishes the software-visible contract and test oracle;
 it is not an excuse for an emulator-only BIOS shortcut. A hardware
 implementation should connect the same descriptor contract to an I2S or audio
-codec bridge and read PCM through a bounded DMA path. Streaming rings,
-interrupts, underrun accounting, and input devices belong to later revisions
-after one-shot throughput and ownership have been measured.
+codec bridge and read PCM through a bounded DMA path. Streaming playback and physical audio interrupts remain open. The separate
+[PCM input device](audio-input.md) provides clocked capture on the emulator
+and hosted simulator.
