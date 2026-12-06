@@ -27,14 +27,14 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2445.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2493.f"
 
 FIRST_LINE = 2151
-LAST_LINE = 2445
+LAST_LINE = 2493
 SLICE_SHA256 = (
-    "25e0678d6388e4045dcd796c75dd454fd3c8950637a4af7dd05a040b89d7d428"
+    "e4542ed9b42310f836d16762acacf71a4ce0ea3b8aec8a261019285df8357b4b"
 )
-SLICE_GIT_BLOB = "0f7c2c25d08b5321b88ab07fd3ab101ed7e5317d"
+SLICE_GIT_BLOB = "e4f5ddc07a5ce48ef3206611a39a2211854d6a04"
 DEFINITIONS = (
     b"XMEM-HERE",
     b"XMEM-LIMIT",
@@ -43,12 +43,16 @@ DEFINITIONS = (
     b"FL-PREV",
     b"FL-CURR",
     b"FL-NEED",
+    b"FL-PPREV",
     b"HEAP-LOCK",
     b"_XMEM-ACQUIRE",
     b"_XMEM-RELEASE",
     b"(_XMEM-FREE-SPAN-CHECK)",
     b"_XMEM-FREE-SPAN-CHECK",
     b"_XMEM-NORMALIZE-SIZE",
+    b"(XMEM-FL-SEEK)",
+    b"_XMEM-FL-CELL",
+    b"(XMEM-FL-INSERT)",
     b"XMEM-FREE-BLOCK",
     b"_XMEM-FL-REPLACE",
     b"(XMEM-FL-FIND)",
@@ -78,7 +82,7 @@ CANONICAL_EXTERNAL_SIZE = 128 * (1 << 20)
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 11_979
+    assert len(source) == 14_355
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -134,6 +138,9 @@ def _small_xmem(size: int = 0x200) -> MegaForthRuntime:
     )
 
 
+HEAP_LOCK = 3
+
+
 def _expect_abort(
     runtime: MegaForthRuntime,
     name: str,
@@ -149,12 +156,26 @@ def _expect_abort(
     assert runtime.drain_uart_output() == output
     assert context.data.snapshot() == ()
     assert context.returns.snapshot() == ()
+    # Every refusal leaves the allocator's lock free.
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+
+
+def _free_list(runtime: MegaForthRuntime) -> list[tuple[int, int]]:
+    """The free list's blocks, (address, size), in list order."""
+
+    blocks = []
+    node = _pointer(runtime, "XMEM-FL")
+    while node:
+        blocks.append((node, runtime.memory.read64(node)))
+        node = runtime.memory.read64(node + 8)
+        assert len(blocks) <= 4_096
+    return blocks
 
 
 def test_xmem_slice_is_exact_and_initializes_complete_ledger(
     loaded_xmem: MegaForthRuntime,
 ) -> None:
-    assert len(DEFINITIONS) == 34
+    assert len(DEFINITIONS) == 38
     for name in DEFINITIONS + BIOS_WORDS:
         assert loaded_xmem.find(name) is not None
 
@@ -210,31 +231,52 @@ def test_xmem_checked_bump_allocation_normalizes_and_fails_atomically() -> None:
     assert _pointer(runtime, "XMEM-HERE") == before
 
 
-def test_xmem_free_list_is_lifo_first_fit_and_splits_recyclable_tails() -> None:
+def test_xmem_free_list_is_address_ordered_first_fit_and_splits_recyclable_tails() -> None:
     runtime = _small_xmem()
     first = _execute(runtime, "XMEM-ALLOT", 64)[0]
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (first + 64,)
     second = _execute(runtime, "XMEM-ALLOT", 32)[0]
-    assert _execute(runtime, "XMEM-ALLOT", 16) == (EXTERNAL_BASE + 96,)
-    high_water = EXTERNAL_BASE + 112
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (EXTERNAL_BASE + 112,)
+    top = EXTERNAL_BASE + 128
 
-    assert _execute(runtime, "XMEM-FREE-BLOCK", first, 64) == ()
+    # Freed highest first, the blocks are still listed lowest first.
     assert _execute(runtime, "XMEM-FREE-BLOCK", second, 32) == ()
-    assert _pointer(runtime, "XMEM-FL") == second
-    assert runtime.memory.read64(second + 8) == first
+    assert _execute(runtime, "XMEM-FREE-BLOCK", first, 64) == ()
+    assert _free_list(runtime) == [(first, 64), (second, 32)]
 
+    # The first block that fits is the lowest, and its tail stays listed in
+    # its place.
     assert _execute(runtime, "XMEM-ALLOT", 48) == (first,)
     tail = first + 48
-    assert _pointer(runtime, "XMEM-FL") == second
-    assert runtime.memory.read64(second + 8) == tail
-    assert runtime.memory.read64(tail) == 16
-    assert runtime.memory.read64(tail + 8) == 0
+    assert _free_list(runtime) == [(tail, 16), (second, 32)]
+    assert _execute(runtime, "XMEM-ALLOT", 32) == (second,)
+    assert _free_list(runtime) == [(tail, 16)]
+    assert _pointer(runtime, "XMEM-HERE") == top
+    assert _execute(runtime, "XMEM-FREE") == (0x200 - 128,)
 
-    assert _execute(runtime, "XMEM-ALLOT", 16) == (second,)
-    assert _pointer(runtime, "XMEM-FL") == second + 16
-    assert runtime.memory.read64(second + 16) == 16
-    assert runtime.memory.read64(second + 24) == tail
-    assert _pointer(runtime, "XMEM-HERE") == high_water
-    assert _execute(runtime, "XMEM-FREE") == (0x200 - 112,)
+
+def test_xmem_free_joins_the_free_blocks_on_either_side() -> None:
+    runtime = _small_xmem()
+    a, b, c, d, e, f = (_execute(runtime, "XMEM-ALLOT", 32)[0] for _ in range(6))
+    assert (b, c, d, e, f) == (a + 32, a + 64, a + 96, a + 128, a + 160)
+
+    assert _execute(runtime, "XMEM-FREE-BLOCK", b, 32) == ()
+    # c starts where b ends, so b takes it in ...
+    assert _execute(runtime, "XMEM-FREE-BLOCK", c, 17) == ()
+    assert _free_list(runtime) == [(b, 64)]
+    # ... and a ends where b starts, so a takes both.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", a, 25) == ()
+    assert _free_list(runtime) == [(a, 96)]
+    # e stays apart while d is live; d then joins the blocks on both sides.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", e, 32) == ()
+    assert _free_list(runtime) == [(a, 96), (e, 32)]
+    assert _execute(runtime, "XMEM-FREE-BLOCK", d, 32) == ()
+    assert _free_list(runtime) == [(a, 160)]
+
+    # One request now takes all five blocks.
+    assert _execute(runtime, "XMEM-ALLOT", 160) == (a,)
+    assert _free_list(runtime) == []
+    assert _pointer(runtime, "XMEM-HERE") == f + 32
 
 
 def test_xmem_free_validation_preflights_before_guest_memory_writes() -> None:
@@ -247,7 +289,9 @@ def test_xmem_free_validation_preflights_before_guest_memory_writes() -> None:
         (EXTERNAL_BASE - 16, 16, b"XMEM-FREE: addr below base"),
         (EXTERNAL_BASE + 128, 16, b"XMEM-FREE: exceeds limit"),
         (EXTERNAL_BASE + 113, 1, b"XMEM-FREE: exceeds limit"),
-        (EXTERNAL_BASE + 49, 1, b"XMEM-FREE: above high water"),
+        (EXTERNAL_BASE + 49, 1, b"XMEM-FREE: misaligned"),
+        (EXTERNAL_BASE + 8, 16, b"XMEM-FREE: misaligned"),
+        (EXTERNAL_BASE + 48, 32, b"XMEM-FREE: above high water"),
         (EXTERNAL_BASE + 64, 16, b"XMEM-FREE: above high water"),
     )
     for address, size, message in failures:
@@ -256,34 +300,52 @@ def test_xmem_free_validation_preflights_before_guest_memory_writes() -> None:
         assert runtime.memory.read_bytes(EXTERNAL_BASE, 64) == bytes([0xA5] * 64)
 
 
-def test_xmem_source_accepts_interior_and_double_free_list_nodes() -> None:
-    runtime = _small_xmem(128)
-    assert _execute(runtime, "XMEM-ALLOT", 64) == (EXTERNAL_BASE,)
-    interior = EXTERNAL_BASE + 16
+def test_xmem_free_refuses_spans_that_overlap_a_free_block() -> None:
+    runtime = _small_xmem()
+    a, b, c, d, e = (_execute(runtime, "XMEM-ALLOT", 32)[0] for _ in range(5))
+    for block in (a, b, d):
+        assert _execute(runtime, "XMEM-FREE-BLOCK", block, 32) == ()
+    listed = [(a, 64), (d, 32)]
+    assert _free_list(runtime) == listed
+    runtime.memory.fill(c, 32, 0xA5)
+    before = runtime.memory.read_bytes(a, 160)
 
-    assert _execute(runtime, "XMEM-FREE-BLOCK", interior, 1) == ()
-    assert _pointer(runtime, "XMEM-FL") == interior
-    assert runtime.memory.read64(interior) == 16
-    assert runtime.memory.read64(interior + 8) == 0
+    for address, size in (
+        (a, 32),        # the first block again
+        (b, 32),        # the second again, now part of the first's block
+        (a + 16, 16),   # a span inside a free block
+        (c - 16, 32),   # a span that reaches down into the block below
+        (c + 16, 32),   # a span that reaches up into the block above
+        (c, 64),        # a span that covers the block above
+    ):
+        _expect_abort(
+            runtime,
+            "XMEM-FREE-BLOCK",
+            b"XMEM-FREE: overlaps a free block",
+            address,
+            size,
+        )
+        assert _free_list(runtime) == listed
+        assert runtime.memory.read_bytes(a, 160) == before
 
-    assert _execute(runtime, "XMEM-FREE-BLOCK", interior, 1) == ()
-    assert _pointer(runtime, "XMEM-FL") == interior
-    assert runtime.memory.read64(interior + 8) == interior
+    # The live block between them still returns, joining both.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", c, 32) == ()
+    assert _free_list(runtime) == [(a, 128)]
+    assert _pointer(runtime, "XMEM-HERE") == e + 32
 
 
-def test_public_xmem_double_free_creates_a_self_link() -> None:
+def test_public_xmem_double_free_is_refused() -> None:
     runtime = _small_xmem(128)
     address, status = _execute(runtime, "ALLOCATE", 1)
     assert status == 0
+    assert _execute(runtime, "ALLOCATE", 1) == (EXTERNAL_BASE + 40, 0)
 
     assert _execute(runtime, "FREE", address) == ()
-    assert _pointer(runtime, "XMEM-FL") == EXTERNAL_BASE
-    assert runtime.memory.read64(EXTERNAL_BASE) == 32
+    assert _free_list(runtime) == [(EXTERNAL_BASE, 32)]
+
+    _expect_abort(runtime, "FREE", b"XMEM-FREE: overlaps a free block", address)
+    assert _free_list(runtime) == [(EXTERNAL_BASE, 32)]
     assert runtime.memory.read64(EXTERNAL_BASE + 8) == 0
-
-    assert _execute(runtime, "FREE", address) == ()
-    assert _pointer(runtime, "XMEM-FL") == EXTERNAL_BASE
-    assert runtime.memory.read64(EXTERNAL_BASE + 8) == EXTERNAL_BASE
 
 
 def test_public_allocate_free_and_resize_use_xmem_prefix_and_preserve_data() -> None:
@@ -305,9 +367,11 @@ def test_public_allocate_free_and_resize_use_xmem_prefix_and_preserve_data() -> 
     assert _pointer(runtime, "XMEM-FL") == EXTERNAL_BASE
     assert runtime.memory.read64(EXTERNAL_BASE) == 32
 
+    # The freed copy joins the old block below it, and the joined block
+    # serves the next request from its start.
     assert _execute(runtime, "FREE", resized) == ()
     recycled, status = _execute(runtime, "ALLOCATE", 1)
-    assert (recycled, status) == (EXTERNAL_BASE + 40, 0)
+    assert (recycled, status) == (EXTERNAL_BASE + 8, 0)
 
 
 def test_xmem_resize_oom_returns_original_address_without_mutation() -> None:
@@ -322,6 +386,24 @@ def test_xmem_resize_oom_returns_original_address_without_mutation() -> None:
     assert _pointer(runtime, "XMEM-HERE") == here
     assert runtime.memory.read_bytes(address, len(payload)) == payload
     assert _pointer(runtime, "XMEM-FL") == 0
+
+
+def test_mixed_size_free_and_retake_cycles_keep_xmem_here_flat() -> None:
+    runtime = _load_xmem()
+    sizes = (40, 16, 200, 24, 96, 520, 8, 72)
+    order = (3, 0, 6, 2, 7, 1, 5, 4)
+    marks = []
+    for _ in range(10):
+        blocks = []
+        for size in sizes:
+            address, status = _execute(runtime, "ALLOCATE", size)
+            assert status == 0
+            blocks.append(address)
+        for index in order:
+            assert _execute(runtime, "FREE", blocks[index]) == ()
+        marks.append(_pointer(runtime, "XMEM-HERE"))
+        assert len(_free_list(runtime)) <= 1
+    assert marks == [marks[0]] * 10
 
 
 def test_dma_allocation_stays_in_bank0_when_public_heap_routes_to_xmem() -> None:

@@ -50,11 +50,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-documentation-browser-6868-6998.f"
+    / "kdos-documentation-browser-6916-7046.f"
 )
 
-FIRST_LINE = 6868
-LAST_LINE = 6998
+FIRST_LINE = 6916
+LAST_LINE = 7046
 SLICE_BYTES = 3_948
 SLICE_SHA256 = (
     "122adbcf35e821d33fe332bad92f166692a4c76294d018aa8e6be173bf4be424"

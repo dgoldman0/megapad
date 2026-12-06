@@ -356,9 +356,9 @@ XMEM now supports individual block reclaim via a free-list.
   is a Bank 0 heap block. Either valid route reclaims the backing span.
 
 - **XMEM-backed arenas:** `ARENA-DESTROY` returns the backing block
-  to the XMEM free-list via `XMEM-FREE-BLOCK`.  Subsequent
-  `XMEM-ALLOT` calls check the free-list (first-fit) before falling
-  back to bump allocation. Requests and frees share 16-byte size
+  to the XMEM free-list via `XMEM-FREE-BLOCK`, where it joins the free
+  blocks beside it.  Subsequent `XMEM-ALLOT` calls check the free-list
+  (first-fit) before falling back to bump allocation. Requests and frees share 16-byte size
   normalization, so padding remains part of the live allocation and is
   recovered even when the requested arena size is not node-aligned. This
   means XMEM-backed arenas can be repeatedly created and destroyed without

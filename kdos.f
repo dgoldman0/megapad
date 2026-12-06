@@ -2152,9 +2152,13 @@ HBW-INIT      \ initialise at load time
 \  §1.12a  External Memory Allocator
 \ =====================================================================
 \
-\  Bump allocator for external RAM (HyperRAM / SDRAM) starting at
+\  Allocator for external RAM (HyperRAM / SDRAM) starting at
 \  EXT-MEM-BASE (typically 0x0010_0000, right after 1 MiB Bank 0).
-\  Modelled after the HBW allocator (§1.12).
+\  A request takes the first free block that fits, which is the lowest,
+\  or else advances XMEM-HERE.  A freed block is listed in address order
+\  and joined with the free blocks on either side, as the Bank 0 heap
+\  joins its blocks (§1.1), so neighbours freed apart serve one larger
+\  request.
 \
 \  On systems without external memory (EXT-MEM-SIZE = 0) all words
 \  degrade gracefully: XMEM? returns false, XMEM-ALLOT aborts,
@@ -2163,6 +2167,7 @@ HBW-INIT      \ initialise at load time
 \  XMEM?        ( -- flag )     true if external memory is present
 \  XMEM-INIT    ( -- )          initialise ext mem allocator
 \  XMEM-ALLOT   ( u -- addr )   allocate u bytes, return start addr
+\  XMEM-FREE-BLOCK ( addr u -- ) return a block of u bytes
 \  XMEM-TALIGN  ( -- )          align XMEM-HERE to 64-byte tile boundary
 \  XMEM-RESET   ( -- )          reclaim all ext mem
 \  XMEM-FREE    ( -- u )        bytes remaining in ext mem
@@ -2175,7 +2180,10 @@ VARIABLE XMEM-INIT-DONE  0 XMEM-INIT-DONE !
 \ -- XMEM free-list for individual block reclaim --
 \   Each freed block stores at its address:
 \     +0  size   (bytes)
-\     +8  next   (ptr to next free block, or 0)
+\     +8  next   (ptr to the next free block, at a higher address, or 0)
+\   The list runs in address order.  A freed block joins the block that
+\   ends where it starts and the block that starts where it ends, so no
+\   two listed blocks touch.
 \   Requests are rounded up to 16 bytes, the minimum recyclable block.
 \   XMEM-FREE-BLOCK accepts the original positive request size and applies
 \   the same normalization, so sub-node tails never become unrecoverable.
@@ -2183,16 +2191,17 @@ VARIABLE XMEM-FL     0 XMEM-FL !    \ free-list head (0 = empty)
 VARIABLE FL-PREV                     \ search scratch
 VARIABLE FL-CURR                     \ search scratch
 VARIABLE FL-NEED                     \ requested bytes during first-fit
+VARIABLE FL-PPREV                    \ free: the block before FL-PREV
 
 \ The allocator's state, XMEM-HERE with the free list and its search
 \ scratch, is shared by every core that allocates: KDOS's own words on core
 \ 0, and system modules whose words run on any core, such as chiplet.f.
 \ Each word that changes it holds HEAP-LOCK, hardware spinlock 3 (section
-\ 8.7), for the few accesses the change makes and never across a wait.  It
-\ takes the lock with SPIN@ and SPIN!, since LOCK and UNLOCK come later in
-\ this file, and tries a busy lock again at once: the holder runs only a
-\ short walk of the free list, and the simulator ends a core's turn when it
-\ finds a lock busy.  SPIN@ grants a lock its own core holds already, with
+\ 8.7), for the accesses the change makes, at most one walk of the free
+\ list, and never across a wait.  It takes the lock with SPIN@ and SPIN!,
+\ since LOCK and UNLOCK come later in this file, and tries a busy lock
+\ again at once: the holder runs no longer than that walk, and the
+\ simulator ends a core's turn when it finds a lock busy.  SPIN@ grants a lock its own core holds already, with
 \ no depth count, so no caller holds HEAP-LOCK around an allocator word.
 3 CONSTANT HEAP-LOCK
 : _XMEM-ACQUIRE  ( -- )   BEGIN HEAP-LOCK SPIN@ 0= UNTIL ;
@@ -2209,12 +2218,57 @@ DEFER _XMEM-FREE-SPAN-CHECK
 : _XMEM-NORMALIZE-SIZE  ( u -- u' )
     15 + -16 AND ;
 
+\ (XMEM-FL-SEEK) ( addr -- )
+\   Walk the free list to addr.  FL-CURR becomes the first free block at or
+\   above addr, FL-PREV the last below it and FL-PPREV the one before that,
+\   each 0 when there is none.  The caller holds HEAP-LOCK.
+: (XMEM-FL-SEEK)  ( addr -- )
+    >R 0 0 XMEM-FL @
+    BEGIN DUP IF DUP R@ U< ELSE 0 THEN WHILE
+        ROT DROP DUP 8 + @
+    REPEAT
+    R> DROP FL-CURR ! FL-PREV ! FL-PPREV ! ;
+
+\ _XMEM-FL-CELL ( block -- cell )  the cell that points past block
+\   A free block's next field, or XMEM-FL itself for 0, the list's start.
+: _XMEM-FL-CELL  ( block -- cell )
+    ?DUP IF 8 + ELSE XMEM-FL THEN ;
+
+\ (XMEM-FL-INSERT) ( addr size -- code )
+\   List a normalized span, joined with the free blocks it touches.  The
+\   code is 0 when the span is listed, 1 when it does not lie below
+\   XMEM-HERE, and 2 when a free block overlaps it, as one does after a
+\   double free or the free of a span inside a free block.  A refusal
+\   changes nothing.  The caller holds HEAP-LOCK.
+: (XMEM-FL-INSERT)  ( addr size -- code )
+    \ A returned block must lie in the span allocated so far.  This rejects
+    \ manufactured future free-list nodes before USERLAND-INIT as well as
+    \ after the dictionary/general-XMEM partition is sealed.
+    OVER XMEM-HERE @ U< 0= IF 2DROP 1 EXIT THEN
+    2DUP SWAP XMEM-HERE @ SWAP - U> IF 2DROP 1 EXIT THEN
+    OVER (XMEM-FL-SEEK)
+    FL-CURR @ ?DUP IF 2 PICK - OVER U< IF 2DROP 2 EXIT THEN THEN
+    FL-PREV @ ?DUP IF DUP @ + 2 PICK U> IF 2DROP 2 EXIT THEN THEN
+    \ Join the block that starts where the span ends ...
+    FL-CURR @ ?DUP IF
+        >R 2DUP + R@ = IF R@ @ + R> 8 + @ FL-CURR ! ELSE R> DROP THEN
+    THEN
+    \ ... and the block that ends where it starts.
+    FL-PREV @ ?DUP IF
+        DUP DUP @ + 3 PICK = IF
+            ROT DROP TUCK @ +  FL-PPREV @ FL-PREV !
+        ELSE DROP THEN
+    THEN
+    OVER !  FL-CURR @ OVER 8 + !  FL-PREV @ _XMEM-FL-CELL !  0 ;
+
 \ XMEM-FREE-BLOCK ( addr size -- )  return a block to the XMEM free-list
-\   Validates that addr falls within [EXT-MEM-BASE, XMEM-LIMIT),
-\   the positive original request fits, and its 16-byte-normalized span
-\   does not exceed XMEM-LIMIT.  The checks run before the lock, so that an
-\   ABORT" leaves it free; XMEM-HERE only rises between resets, so a check
-\   against a value another core has just raised stays sound.
+\   Validates that addr is 16-byte aligned and falls within
+\   [EXT-MEM-BASE, XMEM-LIMIT), the positive original request fits, its
+\   16-byte-normalized span does not exceed XMEM-LIMIT, and the span keeps
+\   out of the userland dictionary.  Under HEAP-LOCK, (XMEM-FL-INSERT)
+\   checks the span against XMEM-HERE and the free blocks beside it before
+\   it lists the span.  Every refusal aborts with the lock free and the
+\   list unchanged.
 : XMEM-FREE-BLOCK  ( addr size -- )
     DUP 1 < ABORT" XMEM-FREE: block too small"
     OVER EXT-MEM-BASE < ABORT" XMEM-FREE: addr below base"
@@ -2227,18 +2281,12 @@ DEFER _XMEM-FREE-SPAN-CHECK
     \ Rounding is part of the owned span, so validate it independently.
     2DUP SWAP XMEM-LIMIT @ SWAP - >
     ABORT" XMEM-FREE: exceeds limit"
-    \ A returned block must already belong to the allocated high-water span.
-    \ This rejects manufactured future free-list nodes before USERLAND-INIT
-    \ as well as after the dictionary/general-XMEM partition is sealed.
-    OVER XMEM-HERE @ >= ABORT" XMEM-FREE: above high water"
-    2DUP SWAP XMEM-HERE @ SWAP - >
-    ABORT" XMEM-FREE: above high water"
+    \ Every block the allocator hands out starts on a 16-byte boundary.
+    OVER 15 AND ABORT" XMEM-FREE: misaligned"
     2DUP _XMEM-FREE-SPAN-CHECK
-    _XMEM-ACQUIRE
-    OVER !                            \ addr+0 = size
-    XMEM-FL @ OVER 8 + !             \ addr+8 = old head
-    XMEM-FL !                         \ head = addr
-    _XMEM-RELEASE ;
+    _XMEM-ACQUIRE (XMEM-FL-INSERT) _XMEM-RELEASE
+    DUP 1 = ABORT" XMEM-FREE: above high water"
+    ABORT" XMEM-FREE: overlaps a free block" ;
 
 \ _XMEM-FL-REPLACE ( replacement -- )
 \   Replace FL-CURR in the free-list with replacement (or unlink it when 0).
@@ -2250,9 +2298,9 @@ DEFER _XMEM-FREE-SPAN-CHECK
     THEN ;
 
 \ (XMEM-FL-FIND) ( u -- addr true | false )
-\   First-fit search of the XMEM free-list.  A larger reclaimed block is
-\   split so a small allocation cannot strand the unused tail.  The caller
-\   holds HEAP-LOCK.
+\   First-fit search of the address-ordered XMEM free-list.  A larger
+\   reclaimed block is split so a small allocation cannot strand the unused
+\   tail, which stays listed in its place.  The caller holds HEAP-LOCK.
 : (XMEM-FL-FIND)  ( u -- addr true | false )
     FL-NEED !
     0 FL-PREV !   XMEM-FL @ FL-CURR !

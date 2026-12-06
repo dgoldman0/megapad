@@ -22,14 +22,14 @@ from tests.simulator.test_kdos_aes import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-KDOS_LINES = 10_487
-KDOS_BYTES = 371_298
+KDOS_LINES = 10_535
+KDOS_BYTES = 373_674
 KDOS_SHA256 = (
-    "4e35d65a7a7fb1db1c2610ba1e475366a59c63c7900083d56090a530fedaeda8"
+    "3f594a39942604e72a1f7842b27ba3bd8248d8a5c197493ec1e97b3b016c50e9"
 )
-SUBMITTED_LINES = 6_963
-SUBMITTED_PAYLOAD_BYTES = 226_154
-CLI_UART_BYTES = 233_117
+SUBMITTED_LINES = 6_983
+SUBMITTED_PAYLOAD_BYTES = 226_914
+CLI_UART_BYTES = 233_897
 MAX_SUBMITTED_LINE = 99
 CANONICAL_EXTERNAL_BYTES = 128 << 20
 CANONICAL_HBW_BYTES = 3 << 20
@@ -182,7 +182,7 @@ def test_complete_kdos_loads_once_and_runs_representative_subsystems() -> None:
 
     loaded_words = runtime.dictionary.words[len(core_words) :]
     assert len(core_words) == 488
-    assert len(loaded_words) == 1_563
+    assert len(loaded_words) == 1_567
     assert loaded_words[0].name == b".R"
     assert tuple(word.name for word in loaded_words[-2:]) == (
         b"_AUTOEXEC-NAME",

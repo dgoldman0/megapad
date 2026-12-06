@@ -1839,13 +1839,15 @@ by that source, not fused allocator operations.
 Load-time `XMEM-INIT` is one-shot. A present region starts the bump pointer at
 `EXT-MEM-BASE` and the limit at base plus size; an absent hosted region reports
 `(base,size)=(0,0)`. Positive raw requests are rounded to 16 bytes, search the
-LIFO free list by first fit, split only when a 16-byte tail remains, and then
-fall back to the bump tail. Rejected checked allocation returns `(0,-1)` and
+address-ordered free list by first fit, split only when a 16-byte tail
+remains, and then fall back to the bump tail. A returned span joins the listed
+blocks that end where it starts and start where it ends. Rejected checked allocation returns `(0,-1)` and
 the aborting form publishes its source message; both preserve the bump pointer
 and free-list topology, although a completed failed search leaves the shared
 `FL-NEED`, `FL-PREV`, and `FL-CURR` scratch changed. Returned spans are
-normalized and preflighted against the configured limit and current high-water
-mark before free-list metadata is written. `XMEM-RESET`
+normalized and preflighted against the configured limit, 16-byte alignment,
+the current high-water mark and the listed free blocks before free-list
+metadata is written. `XMEM-RESET`
 restores the floor (or base), clears the list, and neither wipes storage nor
 revokes old addresses; KDOS's action first moves a dictionary index table
 that lies above the floor, as described below. `XMEM-FREE` and `.XMEM` count only the unused bump tail,
@@ -1860,10 +1862,10 @@ failure. With no XMEM, these words retain the source-defined Bank-0 path.
 the reset floor; without XMEM it uses ordinary `CREATE ALLOT` in the active
 dictionary.
 
-The free checks establish interval bounds, not ownership. There is no live
-allocation ledger, alignment proof, overlap check, or double-free check, so a
-manufactured interior subspan can be admitted and a repeated free can create
-a self-linked node. `FREE` classifies every nonzero address at or above
+The free checks establish interval bounds and disjointness from listed free
+blocks, not ownership. There is no live allocation ledger, so a manufactured
+subspan of a live allocation can be admitted; a repeated free, or a span that
+reaches into a listed block, aborts with the list unchanged. `FREE` classifies every nonzero address at or above
 `MEM-SIZE` as XMEM and reads its prefix before validation; qualification is
 therefore limited to zero or pointers returned by the corresponding allocator.
 `XMEM-FLOOR` constrains reset only; free insertion does not consult it, so a

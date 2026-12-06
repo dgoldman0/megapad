@@ -112,8 +112,9 @@ recovered by `FREE`.
 - **Lifetime:** until explicitly `FREE`d.
 - **Region:** XMEM when present; otherwise Bank 0 above `HERE` and below the
   data stack.
-- **Cost:** O(n) free-list search in the selected allocator; the XMEM path may
-  fall back to an O(1) bump allocation.
+- **Cost:** `ALLOCATE` searches the selected allocator's free list first-fit
+  and `FREE` walks it to the block's address, each O(n) in listed blocks; the
+  XMEM path may fall back to an O(1) bump allocation.
 - **Constraint:** intended for serialized core-0 use. The XMEM `ALLOCATE` path
   enforces `?CORE0`, but the current source does not put the same guard on raw
   XMEM allocation/free/reset, XMEM `FREE`, or the shared `_RS-OLD` write at the
@@ -178,9 +179,12 @@ XMEM?        ( -- flag )     \ hardware present?
 
 XMEM also has a **free-list** for individual block reclaim.  When an
 arena backed by XMEM is destroyed, its backing block is returned to
-the XMEM free-list via `XMEM-FREE-BLOCK`.  Subsequent `XMEM-ALLOT`
-calls check the free-list (first-fit) before falling back to the bump
-pointer. Allocation and free sizes are normalized upward to 16 bytes,
+the XMEM free-list via `XMEM-FREE-BLOCK`.  The list runs in address
+order, and a returned block joins the free block that ends where it starts
+and the one that starts where it ends, as the Bank 0 heap's free list does,
+so blocks freed apart serve one larger request later.  Subsequent
+`XMEM-ALLOT` calls take the first listed block that fits, the lowest, before
+falling back to the bump pointer. Allocation and free sizes are normalized upward to 16 bytes,
 the size of a free-list node. First-fit reuse therefore splits only on
 recyclable boundaries: padding is temporary space owned by the live
 allocation and is recovered when the caller frees with its original request
@@ -192,20 +196,20 @@ invalid or out-of-range request, while `XMEM-ALLOT?` returns `0 -1`. Bounds
 checks reject an impossible original request before normalizing it, then
 compare the rounded request with `limit - current` before advancing the bump
 pointer. `XMEM-FREE-BLOCK` similarly validates both the original and rounded
-span before writing free-list metadata; it also requires the complete span to
-lie below the allocator's current high-water mark. A rejected span leaves the
-list unchanged, and a caller cannot manufacture a future node beyond the
-current bump frontier. Once userland is initialized, the same
+span before writing free-list metadata; it also requires the span to start on
+a 16-byte boundary and to lie below the allocator's current high-water mark,
+and, under `HEAP-LOCK`, to overlap no listed free block. A rejected span
+aborts with the lock free and the list unchanged, and a caller cannot
+manufacture a future node beyond the current bump frontier. Once userland is initialized, the same
 pre-write validation rejects any returned span that intersects
 `[U-DICT-BASE,U-DICT-LIMIT)`. Wholly reclaimed pre-init buffers below the
 dictionary base remain valid free-list nodes.
 
-These checks prove only interval bounds. The current source has no allocation
-ledger and does not prove that a returned span starts at a live allocation,
-is aligned, is disjoint from another returned span, or has not already been
-freed. An interior subspan can therefore be admitted, and a double free can
-make a free-list node point to itself. This is an open source/contract gap;
-callers must pass each valid owned allocation exactly once. `XMEM-FREE` and
+These checks do not prove ownership: the source keeps no allocation ledger.
+The overlap check refuses a repeated free and any span that reaches into a
+listed free block, but a span inside a live allocation, or a live allocation
+freed while another owner still uses it, cannot be told from a valid return.
+Callers must pass each valid owned allocation exactly once. `XMEM-FREE` and
 `.XMEM` report the unused bump tail only, not bytes available in the free list.
 The floor constrains bulk reset only: free-list insertion does not compare a
 span with `XMEM-FLOOR`, so it is not an ownership barrier for persistent XBUF

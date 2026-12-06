@@ -854,7 +854,7 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `XMEM?` | `( -- flag )` | True when the reported size is positive as a signed cell. |
 | `XMEM-ALLOT` | `( u -- addr )` | Allocate a positive request, normalized to 16 bytes; abort on failure. |
 | `XMEM-ALLOT?` | `( u -- addr ior )` | Checked counterpart returning `(0,-1)` on failure. |
-| `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize and prepend one caller-owned span to the in-band free list after bounds checks. |
+| `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize one caller-owned span, check it, and list it in address order, joined with the free blocks it touches. |
 | `ALLOCATE` / `FREE` / `RESIZE` | standard | Prefer prefixed XMEM blocks when XMEM is present; otherwise retain the Bank-0 heap. |
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
 | `XMEM-TALIGN` | `( -- )` | Round the bump pointer upward to 64 bytes without a limit check. |
@@ -862,15 +862,20 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `XMEM-FREE` | `( -- u )` | Return virgin bump-tail capacity; reclaimed list nodes are not included. |
 | `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor, or use `CREATE ALLOT` without XMEM. |
 
-Free-list insertion is LIFO; allocation is first-fit, splits a block only when
-at least one 16-byte node remains, and does not coalesce. Public XMEM
-allocations carry an eight-byte total-size prefix. XMEM `RESIZE` allocates,
+The free list runs in address order. A freed span joins the free block that
+ends where it starts and the one that starts where it ends, so no two listed
+blocks touch; `FREE` walks the list to the span's place. Allocation takes the
+first block that fits, which is the lowest, and splits it only when at least
+one 16-byte node remains. Public XMEM allocations carry an eight-byte
+total-size prefix. XMEM `RESIZE` allocates,
 copies the lesser of the recorded old usable size and new request, and frees
 the old block; allocation failure returns the original address and `-1`.
 
-The current bounds checks are not an ownership proof. There is no live-block
-ledger, alignment/overlap validation, or double-free detection. An interior
-span can be returned and a repeated free can create a self-linked node. Public
+The free checks are not an ownership proof, since there is no live-block
+ledger. A freed span must start on a 16-byte boundary, lie below `XMEM-HERE`
+and overlap no listed free block; a repeated free, or the free of a span that
+reaches into a free block, aborts with the list unchanged and `HEAP-LOCK`
+free. A span inside a live block cannot be told from a valid return. Public
 `FREE` also treats every nonzero address at or above `MEM-SIZE` as XMEM and
 reads the prefix first, so its contract is restricted to allocator results.
 `XMEM-FLOOR` protects bulk reset only and is not checked by free insertion.
