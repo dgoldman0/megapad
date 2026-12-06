@@ -1849,10 +1849,12 @@ normalized and preflighted against the configured limit, 16-byte alignment,
 the current top `XMEM-HERE` and the listed free blocks before free-list
 metadata is written; a joined block that ends at `XMEM-HERE` lowers it, never
 below `XMEM-FLOOR`, instead of being listed. `XMEM-RESET`
-restores the floor (or base), clears the list, and neither wipes storage nor
-revokes old addresses; KDOS's action first moves a dictionary index table
-that lies above the floor, as described below. `XMEM-FREE` and `.XMEM` count only the unused bump tail,
-not recyclable list nodes.
+restores the floor (or base), drops the listed blocks above it, keeps those
+below it with the part below the floor of a block that reaches past it, and
+neither wipes storage nor revokes old addresses; KDOS's action first moves a
+dictionary index table that lies above the floor, as described below.
+`XMEM-FREE` and `.XMEM` count only the unused bump tail, not recyclable list
+nodes.
 
 When XMEM is present, public `ALLOCATE` stores an eight-byte total-size prefix
 and returns the following payload; `FREE` uses that prefix, and `RESIZE`
@@ -1948,8 +1950,9 @@ re-arms at three quarters of the new slots, and returns the old span to the
 free list. A refusal re-arms once, at the full count; a second leaves the
 saturated fallback. From the 2,048-byte boot the table therefore doubles at
 each definition to 32 slots and then stays saturated. `_DICT-XMEM-RESET`
-unbinds a table above `XMEM-FLOOR`, resets, binds the same slot count at the
-floor, and raises the floor past it.
+unbinds a table above `XMEM-FLOOR`, resets, and binds the same slot count
+again from the allocator, in a free block the reset kept below the floor when
+one holds it, or else at the floor, which then rises past it.
 
 The BIOS validates physical geometry, not allocator ownership or disjointness;
 a caller can bind over live XMEM data or dictionary headers and rebuild will

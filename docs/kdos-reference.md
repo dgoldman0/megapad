@@ -858,7 +858,7 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `ALLOCATE` / `FREE` / `RESIZE` | standard | Prefer prefixed XMEM blocks when XMEM is present; otherwise retain the Bank-0 heap. |
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
 | `XMEM-TALIGN` | `( -- )` | Round the bump pointer upward to 64 bytes without a limit check. |
-| `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base and clear the free list without wiping bytes. A dictionary index table above the floor is first bound again at the floor, which rises past it. |
+| `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base without wiping bytes, dropping the free blocks listed above that point and keeping those below it; a block that reaches past the floor keeps its part below. A dictionary index table above the floor is first bound again, in a kept free block that holds it or else at the floor, which rises past it. |
 | `XMEM-FREE` | `( -- u )` | Return the free tail above `XMEM-HERE`, which freed top blocks rejoin; listed free blocks are not included. |
 | `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor, or use `CREATE ALLOT` without XMEM. |
 
@@ -921,8 +921,10 @@ old table to the free list. A refused table re-arms once, for the moment the
 table is full; after a second refusal the saturated, linked-fallback state
 remains. The grower allocates only on core 0; a definition published on
 another core re-arms one name later. `_DICT-XMEM-RESET` unbinds a table that
-lies above `XMEM-FLOOR`, resets, binds the same number of slots again at the
-floor, and raises the floor past it; a table below the floor is untouched.
+lies above `XMEM-FLOOR`, resets, and binds the same number of slots again
+from the allocator: in a free block the reset kept below the floor when one
+holds the table, or else at the floor, which then rises past it. A table below
+the floor is untouched.
 
 Index geometry proves neither allocator ownership nor disjointness, so callers
 must reserve the supplied span exclusively. Rebuild clears it. Disable clears

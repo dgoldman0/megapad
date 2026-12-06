@@ -29,10 +29,10 @@ from tests.simulator.test_kdos_xmem import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-arena-2746-2950.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-arena-2753-2957.f"
 
-FIRST_LINE = 2746
-LAST_LINE = 2950
+FIRST_LINE = 2753
+LAST_LINE = 2957
 SLICE_SHA256 = (
     "71b9c742b769e18620e4ab60c592e5c0517dc46e924717dc29c4a8ea1e16e97a"
 )

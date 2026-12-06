@@ -28,14 +28,14 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2503.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2509.f"
 
 FIRST_LINE = 2151
-LAST_LINE = 2503
+LAST_LINE = 2509
 SLICE_SHA256 = (
-    "7430dbffedcc5671c411aec8026b9de4f07d51ca0e0dbd87e9c4524beabfa1c4"
+    "31e004f7f81911ce78b7109525ef686f6bc8932ada121978ef98846c612b5979"
 )
-SLICE_GIT_BLOB = "2b27b89a812b29e685bd82e5e1a738804da6a6b3"
+SLICE_GIT_BLOB = "2d9a68548e2e78500b710770fbda016a90361178"
 DEFINITIONS = (
     b"XMEM-HERE",
     b"XMEM-LIMIT",
@@ -83,7 +83,7 @@ CANONICAL_EXTERNAL_SIZE = 128 * (1 << 20)
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 14_990
+    assert len(source) == 15_362
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -536,6 +536,51 @@ def test_xbuf_sets_reset_floor_and_reset_reclaims_without_wiping() -> None:
     assert _pointer(runtime, "XMEM-FL") == 0
     assert _execute(runtime, "XMEM-FREE") == (192,)
     assert runtime.memory.read_bytes(temporary + 16, 16) == b"stale tail bytes"
+
+
+def test_xmem_reset_keeps_the_free_blocks_below_the_floor() -> None:
+    # With no floor set, the reset returns everything to the base.
+    runtime = _small_xmem()
+    first = _execute(runtime, "XMEM-ALLOT", 32)[0]
+    assert _execute(runtime, "XMEM-ALLOT", 32) == (first + 32,)
+    assert _execute(runtime, "XMEM-FREE-BLOCK", first, 32) == ()
+    assert _free_list(runtime) == [(first, 32)]
+    assert _execute(runtime, "XMEM-RESET") == ()
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE
+    assert _free_list(runtime) == []
+
+    # Four blocks below the floor and four above it.
+    runtime = _small_xmem()
+    blocks = [_execute(runtime, "XMEM-ALLOT", 32)[0] for _ in range(4)]
+    runtime.evaluate(b"XMEM-HERE @ XMEM-FLOOR !\n", source_name="floor")
+    blocks += [_execute(runtime, "XMEM-ALLOT", 32)[0] for _ in range(4)]
+    assert blocks == [EXTERNAL_BASE + 32 * k for k in range(8)]
+    floor = blocks[4]
+    assert _pointer(runtime, "XMEM-FLOOR") == floor
+    for block in (blocks[0], blocks[3], blocks[4], blocks[6]):
+        assert _execute(runtime, "XMEM-FREE-BLOCK", block, 32) == ()
+    # The fourth block joins the fifth, so one free block reaches past the
+    # floor.
+    assert _free_list(runtime) == [
+        (blocks[0], 32),
+        (blocks[3], 64),
+        (blocks[6], 32),
+    ]
+
+    assert _execute(runtime, "XMEM-RESET") == ()
+    assert _pointer(runtime, "XMEM-HERE") == floor
+    # The free blocks below the floor stay listed, the joined one with only
+    # its part below; the block above goes back with the span the reset
+    # reclaims.
+    assert _free_list(runtime) == [(blocks[0], 32), (blocks[3], 32)]
+    assert runtime.memory.read64(blocks[3] + 8) == 0
+    assert _execute(runtime, "XMEM-FREE") == (0x200 - 128,)
+
+    # They serve the next requests before the tail does.
+    assert _execute(runtime, "XMEM-ALLOT", 32) == (blocks[0],)
+    assert _execute(runtime, "XMEM-ALLOT", 32) == (blocks[3],)
+    assert _execute(runtime, "XMEM-ALLOT", 32) == (floor,)
+    assert _free_list(runtime) == []
 
 
 def test_absent_xmem_routes_public_allocation_and_xbuf_to_bank0() -> None:

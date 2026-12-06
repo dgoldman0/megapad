@@ -73,7 +73,8 @@ _DICT-INDEX-INIT
 
 \ _DICT-XMEM-RESET ( -- )  XMEM-RESET that keeps the dictionary index
 \   (XMEM-RESET) returns everything above XMEM-FLOOR to the bump allocator.
-\   A table that grew into that span is unbound, then bound again at the
+\   A table that grew into that span is unbound, then bound again in a
+\   free block below the floor when one is large enough, or else at the
 \   floor, which rises past it as XBUF raises it for other persistent kernel
 \   buffers.  A table below the floor is untouched.  A later subsystem that
 \   replaces XMEM-RESET should call this action rather than (XMEM-RESET).

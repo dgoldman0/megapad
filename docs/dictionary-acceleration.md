@@ -178,11 +178,13 @@ saturated fallback remains in charge. Growth allocates only on core 0, which
 owns the allocator; a definition published on another core arms one name
 later so that core 0 grows the table.
 
-A grown table lies in general XMEM, above `XMEM-FLOOR`. KDOS's `XMEM-RESET`
-action unbinds such a table, resets, binds the same slot count again at the
-floor, and raises the floor past it, as `XBUF` does for other persistent
-kernel buffers. A table below the floor, such as the first table, is not
-touched. `networking.f` wraps that action rather than the raw reset.
+A grown table comes from the general XMEM allocator and usually lies above
+`XMEM-FLOOR`. KDOS's `XMEM-RESET` action unbinds such a table, resets, and
+binds the same slot count again from the allocator: in a free block the reset
+kept below the floor when one holds it, or else at the floor, which then rises
+past it, as `XBUF` raises it for other persistent kernel buffers. A table below
+the floor, such as the first table, is not touched. `networking.f` wraps that
+action rather than the raw reset.
 
 ## Publication and rollback
 

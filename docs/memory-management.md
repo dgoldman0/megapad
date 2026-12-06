@@ -135,9 +135,9 @@ initialization; heap allocations begin above the reserve rather than occupying
 live late-dictionary space.
 
 An ordinary `ALLOCATE` result obtained while XMEM is present must not be kept
-across `XMEM-RESET`; the reset reclaims the general XMEM region and clears its
-free-list.  Choose the explicit Bank 0 API when reset-independent lifetime is
-required.
+across `XMEM-RESET`; the reset reclaims the general XMEM region above
+`XMEM-FLOOR`, with the free blocks listed there.  Choose the explicit Bank 0
+API when reset-independent lifetime is required.
 
 ```forth
 1024 ALLOCATE ABORT" OOM"   ( addr )
@@ -191,8 +191,11 @@ allocated span rather than a high-water mark. Allocation and free sizes are norm
 the size of a free-list node. First-fit reuse therefore splits only on
 recyclable boundaries: padding is temporary space owned by the live
 allocation and is recovered when the caller frees with its original request
-size. The underlying `(XMEM-RESET)` clears the free-list along with the
-pointer.
+size. The underlying `(XMEM-RESET)` lowers the pointer to the floor and drops
+the free blocks listed above it along with the rest of that span. Free blocks
+below the floor stay listed, and a block that reaches past the floor keeps
+its part below; the list runs in address order, so one walk to the floor
+finds where to cut it.
 
 XMEM allocation sizes are strictly positive. `XMEM-ALLOT` aborts on an
 invalid or out-of-range request, while `XMEM-ALLOT?` returns `0 -1`. Bounds
@@ -225,7 +228,8 @@ allocations; userland initialization advances it to `U-DICT-LIMIT`, thereby
 protecting both those earlier objects and the complete dictionary interval.
 The public `XMEM-RESET` is a deferred checked action whose underlying
 primitive never reclaims below the floor. KDOS's action keeps the dictionary
-index bound: a table that grew above the floor is bound again at the floor,
+index bound: a table that grew above the floor is bound again, in a free
+block the reset kept below the floor when one holds it, or else at the floor,
 which rises past it. The networking module wraps that action with a
 credential-aware check: on an XMEM machine it acquires TLS ownership, throws
 `TLS-CREDENTIAL-E-BUSY` if ownership is contended or any credential is
@@ -543,19 +547,21 @@ The defenses:
    allocation can't fragment.  When the arena is destroyed, 100% of
    its backing is returned as a single contiguous block.
 
-2. **Bank 0 heap blocks coalesce on FREE.**  Adjacent free blocks are merged
-   immediately (forward + backward coalescing).  XMEM frees instead enter its
-   reusable free-list.  These policies keep fragmentation bounded for
-   well-behaved alloc/free patterns.
+2. **Freed blocks coalesce.**  The Bank 0 heap and the XMEM free list both
+   merge a freed block with the free blocks on either side (forward +
+   backward coalescing), and a freed XMEM block that reaches `XMEM-HERE`
+   goes back to the bump tail.  These policies keep fragmentation bounded
+   for well-behaved alloc/free patterns.
 
 3. **HEAP-FRAG tells you the truth.**  A perfectly defragmented heap
    has `HEAP-FRAG` = 1 (one large free block).  Higher values mean
    the free list has been split.  Monitor this during development.
 
 4. **XMEM and HBW have bump allocation paths.** No fragmentation is
-   possible within the bump region.  The XMEM free-list (for
-   destroyed arenas) can fragment over many create/destroy cycles,
-   but `XMEM-RESET` clears it completely.
+   possible within the bump region.  The XMEM free list can still hold
+   holes between live blocks, which close as those blocks are freed;
+   `XMEM-RESET` returns the span above `XMEM-FLOOR` to the bump region and
+   keeps the free blocks listed below it.
 
 **The system pushes you toward arenas precisely because arenas cannot
 fragment.**  This is the correct default on a machine with no virtual
@@ -762,7 +768,7 @@ atomicity gap rather than an implied rollback guarantee.
 | Arena destroy | `arena ARENA-DESTROY` | One backing-release dispatch | Entire arena where the source supports reclaim |
 | Arena reset | `arena ARENA-RESET` | O(1) | All arena allocs (keeps backing) |
 | Arena rollback | `arena snap ARENA-ROLLBACK` | O(1) | Allocs after snapshot |
-| Checked bulk XMEM reset | `XMEM-RESET` | O(1) | All XMEM above floor, only when no TLS credential is active; no-op without XMEM |
+| Checked bulk XMEM reset | `XMEM-RESET` | O(free blocks listed below the floor) | All XMEM above floor, only when no TLS credential is active; no-op without XMEM |
 | Bulk HBW reset | `HBW-RESET` | O(1) | All HBW |
 
 ### Inspecting Memory

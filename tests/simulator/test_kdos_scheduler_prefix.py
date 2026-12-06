@@ -29,11 +29,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-scheduler-prefix-7140-7353.f"
+    / "kdos-scheduler-prefix-7147-7360.f"
 )
 
-FIRST_LINE = 7140
-LAST_LINE = 7353
+FIRST_LINE = 7147
+LAST_LINE = 7360
 SLICE_BYTES = 6_935
 SLICE_SHA256 = (
     "cc28cfab7033390f4efc885cc043feafecc136e913aa34cc6338f7ad1b6a1f4c"

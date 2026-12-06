@@ -2169,7 +2169,7 @@ HBW-INIT      \ initialise at load time
 \  XMEM-ALLOT   ( u -- addr )   allocate u bytes, return start addr
 \  XMEM-FREE-BLOCK ( addr u -- ) return a block of u bytes
 \  XMEM-TALIGN  ( -- )          align XMEM-HERE to 64-byte tile boundary
-\  XMEM-RESET   ( -- )          reclaim all ext mem
+\  XMEM-RESET   ( -- )          reclaim all ext mem above XMEM-FLOOR
 \  XMEM-FREE    ( -- u )        bytes remaining in ext mem
 \  .XMEM        ( -- )          display ext mem status
 
@@ -2456,13 +2456,19 @@ VARIABLE _RS-OLD   \ saved old-addr for xmem resize
     _XMEM-ACQUIRE  XMEM-HERE @  63 + -64 AND  XMEM-HERE !  _XMEM-RELEASE ;
 
 \ (XMEM-RESET) ( -- )  primitive external-memory bulk reset
-\   Respects XMEM-FLOOR — will not reset below the userland zone.
-\   Also clears the free-list (all blocks return to the bump region).
+\   Lowers XMEM-HERE to XMEM-FLOOR, or to the base when no floor is set, so
+\   it never resets below the userland zone.  The free blocks listed above
+\   the floor go back to the bump region with the rest of that span; those
+\   below it stay listed, and a block that reaches past it keeps the part
+\   below.  The list runs in address order, so one walk to the floor finds
+\   where to cut it.
 : (XMEM-RESET)  ( -- )
     XMEM? IF
         _XMEM-ACQUIRE
-        XMEM-FLOOR @ ?DUP IF XMEM-HERE ! ELSE EXT-MEM-BASE XMEM-HERE ! THEN
-        0 XMEM-FL !
+        XMEM-FLOOR @ ?DUP 0= IF EXT-MEM-BASE THEN
+        DUP XMEM-HERE !  DUP (XMEM-FL-SEEK)
+        FL-PREV @ ?DUP IF TUCK - OVER @ MIN OVER ! ELSE DROP 0 THEN
+        0 SWAP _XMEM-FL-CELL !
         _XMEM-RELEASE
     THEN ;
 
@@ -2577,7 +2583,8 @@ _DICT-INDEX-INIT
 
 \ _DICT-XMEM-RESET ( -- )  XMEM-RESET that keeps the dictionary index
 \   (XMEM-RESET) returns everything above XMEM-FLOOR to the bump allocator.
-\   A table that grew into that span is unbound, then bound again at the
+\   A table that grew into that span is unbound, then bound again in a
+\   free block below the floor when one is large enough, or else at the
 \   floor, which rises past it as XBUF raises it for other persistent kernel
 \   buffers.  A table below the floor is untouched.  A later subsystem that
 \   replaces XMEM-RESET should call this action rather than (XMEM-RESET).

@@ -364,7 +364,8 @@ XMEM now supports individual block reclaim via a free-list.
   means XMEM-backed arenas can be repeatedly created and destroyed without
   leaking backing memory. A dictionary descriptor created by `ARENA-NEW`
   remains; use caller-placed `ARENA-NEW-AT` when that growth is unwanted.
-  `XMEM-RESET` clears the free-list along with the bump pointer.
+  `XMEM-RESET` drops the free blocks listed above `XMEM-FLOOR` along with the
+  bump span it reclaims, and keeps those below the floor listed.
 
 - **HBW-backed arenas:** HBW remains a pure bump allocator. In practice, HBW
   arenas are short-lived high-bandwidth scratch and HBW is large (3 MiB), so

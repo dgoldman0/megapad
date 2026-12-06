@@ -24,6 +24,7 @@ from tests.simulator.test_kdos_aes import (
 from tests.simulator.test_kdos_x25519 import _execute
 from tests.simulator.test_kdos_xmem import (
     CANONICAL_EXTERNAL_SIZE,
+    _free_list,
     _load_xmem,
     _pointer,
 )
@@ -33,15 +34,15 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-dictionary-index-2505-2593.f"
+    / "kdos-dictionary-index-2511-2600.f"
 )
 
-FIRST_LINE = 2505
-LAST_LINE = 2593
+FIRST_LINE = 2511
+LAST_LINE = 2600
 SLICE_SHA256 = (
-    "c0a96826bdf91ede3a101e5c0ff32e97cd1a7074d99812c38e0dc2b66a84e054"
+    "425b806ade2c99d9ad45ef284ef8d495a8306ad93f8d6dc1d57a204042849c94"
 )
-SLICE_GIT_BLOB = "d73e709df413f2a32d6193d6e5558342e5c3acbf"
+SLICE_GIT_BLOB = "0bc84507237a4e30c8322405359a0f111c9a1b03"
 DEFINITIONS = (
     b"_DICT-POW2-FLOOR",
     b"_DICT-INDEX-DONE",
@@ -74,7 +75,7 @@ GROWTH_BOOT_SLOTS = 2_048
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 4_066
+    assert len(source) == 4_136
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -495,7 +496,9 @@ def test_xmem_reset_rebinds_a_grown_table_at_the_floor() -> None:
     )
     assert _pointer(runtime, "XMEM-HERE") == raised
     assert _pointer(runtime, "XMEM-FLOOR") == raised
-    assert _pointer(runtime, "XMEM-FL") == 0
+    # The boot table, freed when the index grew, lies below the floor and
+    # stays listed; it is too small for the rebound table.
+    assert _free_list(runtime) == [(EXTERNAL_BASE, GROWTH_BOOT_SLOTS * 16)]
     last = f"GROWN-{grown_names - 1}".encode()
     for name in (b"GROWN-0", last, b"_DICT-XMEM-RESET"):
         word = runtime.find(name)
@@ -507,6 +510,41 @@ def test_xmem_reset_rebinds_a_grown_table_at_the_floor() -> None:
     word = runtime.find("AFTER-RESET-0")
     assert word is not None
     assert _table_probe(runtime, b"AFTER-RESET-0")[1] == word.header_address
+
+
+def test_xmem_reset_rebinds_a_grown_table_in_a_free_block_below_the_floor() -> None:
+    runtime = _runtime_with_external_size(GROWTH_EXTERNAL_SIZE)
+    boot_bytes = GROWTH_BOOT_SLOTS * 16
+    grown_bytes = 2 * boot_bytes
+    below = EXTERNAL_BASE + boot_bytes
+    assert _execute(runtime, "XMEM-ALLOT", grown_bytes) == (below,)
+    runtime.evaluate(b"XMEM-HERE @ XMEM-FLOOR !\n", source_name="floor")
+    floor = below + grown_bytes
+    assert _pointer(runtime, "XMEM-FLOOR") == floor
+    grown_names = GROWTH_BOOT_SLOTS * 3 // 4 - BOOT_NAMES + 22
+    _define_words(runtime, "GROWN", grown_names)
+    assert _execute(runtime, "DICT-INDEX@")[:2] == (floor, 2 * GROWTH_BOOT_SLOTS)
+    # The block below the floor joins the boot table, freed when the index
+    # grew, into one free block below the floor.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", below, grown_bytes) == ()
+    assert _free_list(runtime) == [(EXTERNAL_BASE, boot_bytes + grown_bytes)]
+
+    assert _execute(runtime, "XMEM-RESET") == ()
+    # The table is bound again in that free block, so the floor stays.
+    assert _execute(runtime, "DICT-INDEX@") == (
+        EXTERNAL_BASE,
+        2 * GROWTH_BOOT_SLOTS,
+        BOOT_NAMES + grown_names,
+        DICT_INDEX_BOUND | DICT_INDEX_AUTHORITATIVE,
+    )
+    assert _pointer(runtime, "XMEM-HERE") == floor
+    assert _pointer(runtime, "XMEM-FLOOR") == floor
+    assert _free_list(runtime) == [(EXTERNAL_BASE + grown_bytes, boot_bytes)]
+    last = f"GROWN-{grown_names - 1}".encode()
+    for name in (b"GROWN-0", last, b"_DICT-XMEM-RESET"):
+        word = runtime.find(name)
+        assert word is not None
+        assert _table_probe(runtime, name)[1] == word.header_address
 
 
 def test_xmem_reset_leaves_a_table_below_the_floor_in_place(
