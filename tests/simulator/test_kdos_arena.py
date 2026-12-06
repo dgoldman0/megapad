@@ -29,10 +29,10 @@ from tests.simulator.test_kdos_xmem import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-arena-2736-2940.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-arena-2746-2950.f"
 
-FIRST_LINE = 2736
-LAST_LINE = 2940
+FIRST_LINE = 2746
+LAST_LINE = 2950
 SLICE_SHA256 = (
     "71b9c742b769e18620e4ab60c592e5c0517dc46e924717dc29c4a8ea1e16e97a"
 )
@@ -217,12 +217,11 @@ def test_arena_new_and_destroy_follow_each_backing_route(
     assert _execute(runtime, "ARENA-DESTROY", arena) == ()
     assert _descriptor(runtime, arena) == (0, 0, 0, 0)
     assert runtime.dictionary.here == dictionary_here + 32
-    if source == 0:
-        assert _pointer(runtime, "XMEM-FL") == base - 8
-    elif source == 1:
-        assert _pointer(runtime, "XMEM-FL") == base
-    else:
-        assert _pointer(runtime, "XMEM-FL") == 0
+    # The XMEM backing lay at XMEM-HERE, so either XMEM route gives it back
+    # to the free tail rather than the list; HBW backing is abandoned.
+    assert _pointer(runtime, "XMEM-FL") == 0
+    assert _pointer(runtime, "XMEM-HERE") == xmem_here
+    if source == 2:
         assert _pointer(runtime, "HBW-HERE") == hbw_here + 64
 
     released_state = (
@@ -412,9 +411,11 @@ def test_arena_new_at_can_overwrite_a_live_descriptor_and_lose_backing(
     assert _pointer(runtime, "XMEM-HERE") == xmem_here + 64
     assert _pointer(runtime, "XMEM-FL") == 0
 
+    # Destroying gives back only the second backing, which lay at XMEM-HERE;
+    # the first stays allocated with nothing left to free it.
     assert _execute(runtime, "ARENA-DESTROY", descriptor) == ()
-    assert _pointer(runtime, "XMEM-FL") == second_base
-    assert _pointer(runtime, "XMEM-HERE") == xmem_here + 64
+    assert _pointer(runtime, "XMEM-FL") == 0
+    assert _pointer(runtime, "XMEM-HERE") == second_base
 
 
 def test_arena_allot_alignment_exact_fit_and_destroyed_failures(

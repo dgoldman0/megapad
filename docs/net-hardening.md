@@ -290,7 +290,7 @@ semantics. The registry uses stable Bank-0 allocation and survives
 dictionary that is disjoint from general XMEM. BIOS active bounds preflight
 every complete HERE-growing operation: exact fit succeeds, and rewind, address
 wrap, or overrun throws caught KDOS dictionary fault `-8` before any write.
-XMEM floor, free-list, and live high-water checks prevent allocation into the
+XMEM floor, free-list, and `XMEM-HERE` checks prevent allocation into the
 dictionary span.
 
 The four-core networking source fixture at that checkpoint used a 485M-step

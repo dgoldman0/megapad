@@ -854,20 +854,23 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `XMEM?` | `( -- flag )` | True when the reported size is positive as a signed cell. |
 | `XMEM-ALLOT` | `( u -- addr )` | Allocate a positive request, normalized to 16 bytes; abort on failure. |
 | `XMEM-ALLOT?` | `( u -- addr ior )` | Checked counterpart returning `(0,-1)` on failure. |
-| `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize one caller-owned span, check it, and list it in address order, joined with the free blocks it touches. |
+| `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize one caller-owned span, check it, and list it in address order, joined with the free blocks it touches; a joined block that ends at `XMEM-HERE` lowers `XMEM-HERE` instead, never below `XMEM-FLOOR`. |
 | `ALLOCATE` / `FREE` / `RESIZE` | standard | Prefer prefixed XMEM blocks when XMEM is present; otherwise retain the Bank-0 heap. |
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
 | `XMEM-TALIGN` | `( -- )` | Round the bump pointer upward to 64 bytes without a limit check. |
 | `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base and clear the free list without wiping bytes. A dictionary index table above the floor is first bound again at the floor, which rises past it. |
-| `XMEM-FREE` | `( -- u )` | Return virgin bump-tail capacity; reclaimed list nodes are not included. |
+| `XMEM-FREE` | `( -- u )` | Return the free tail above `XMEM-HERE`, which freed top blocks rejoin; listed free blocks are not included. |
 | `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor, or use `CREATE ALLOT` without XMEM. |
 
 The free list runs in address order. A freed span joins the free block that
 ends where it starts and the one that starts where it ends, so no two listed
 blocks touch; `FREE` walks the list to the span's place. Allocation takes the
 first block that fits, which is the lowest, and splits it only when at least
-one 16-byte node remains. Public XMEM allocations carry an eight-byte
-total-size prefix. XMEM `RESIZE` allocates,
+one 16-byte node remains. A joined block that ends at `XMEM-HERE` is not
+listed: `XMEM-HERE` moves down to its start, or to `XMEM-FLOOR` when that is
+higher, and only the part below the floor stays listed. `XMEM-HERE` is thus
+the top of the allocated span, not a high-water mark. Public XMEM allocations
+carry an eight-byte total-size prefix. XMEM `RESIZE` allocates,
 copies the lesser of the recorded old usable size and new request, and frees
 the old block; allocation failure returns the original address and `-1`.
 
@@ -878,7 +881,8 @@ reaches into a free block, aborts with the list unchanged and `HEAP-LOCK`
 free. A span inside a live block cannot be told from a valid return. Public
 `FREE` also treats every nonzero address at or above `MEM-SIZE` as XMEM and
 reads the prefix first, so its contract is restricted to allocator results.
-`XMEM-FLOOR` protects bulk reset only and is not checked by free insertion.
+`XMEM-FLOOR` bounds bulk reset and how far a free lowers `XMEM-HERE`; free
+insertion does not refuse a span below it.
 Raw XMEM allocation, free, alignment, and reset serialize on `HEAP-LOCK`,
 hardware spinlock 3, which each word holds across its reads and writes of
 `XMEM-HERE`, the free list and the list's search scratch, so any core may
@@ -1007,7 +1011,8 @@ userland zone.  System words remain accessible.
 | `U-ZONE-SIZE` | `( -- u )` | Derived size `U-DICT-LIMIT - U-DICT-BASE`. |
 | `U-XMEM-RESERVE!` | `( u -- )` | Before initialization, request general-XMEM capacity rounded up to 16 bytes; zero selects the default half of remaining capacity. |
 
-`USERLAND-INIT` aligns above the live XMEM high-water mark and derives the
+`USERLAND-INIT` aligns above `XMEM-HERE`, the top of the live XMEM
+allocations, and derives the
 partition from `XMEM-LIMIT`. The default splits the remaining capacity in
 half; a positive `U-XMEM-RESERVE!` request is rounded to the allocator's
 16-byte boundary and leaves the complementary span to the dictionary. Both
@@ -1017,7 +1022,7 @@ partition cell; `USERLAND-INIT` leaves that low-level bound disarmed until the
 actual `ENTER-USERLAND` transition.
 
 Before that partition, KDOS's one-shot index initializer reserves at most
-1/128 of the virgin XMEM bump tail, rounded down to a power-of-two count of
+1/128 of the free XMEM tail above `XMEM-HERE`, rounded down to a power-of-two count of
 16-byte slots. Reclaimed free-list nodes are not included in that sizing. It
 uses checked allocation, advances `XMEM-FLOOR`, arms growth at three quarters
 of the slots, and leaves linked lookup active if no table can be allocated. `XMEM-INIT` is itself one-shot; `XMEM-RESET`, not
@@ -1053,8 +1058,8 @@ bounds still active. `DICT-ROLLBACK` refuses the below-base address and startup
 emits a secondary `Userland dictionary full` abort, masking the original
 failure. The message does not establish actual dictionary exhaustion.
 
-`XMEM-FREE-BLOCK` accepts only spans wholly below the current XMEM high-water
-mark, then applies the dictionary-overlap check after initialization. This
+`XMEM-FREE-BLOCK` accepts only spans wholly below the current `XMEM-HERE`,
+then applies the dictionary-overlap check after initialization. This
 prevents a forged pre-init free node from becoming later dictionary storage.
 
 Several edge results follow directly from the current source and are not

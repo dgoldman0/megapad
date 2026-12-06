@@ -184,7 +184,10 @@ order, and a returned block joins the free block that ends where it starts
 and the one that starts where it ends, as the Bank 0 heap's free list does,
 so blocks freed apart serve one larger request later.  Subsequent
 `XMEM-ALLOT` calls take the first listed block that fits, the lowest, before
-falling back to the bump pointer. Allocation and free sizes are normalized upward to 16 bytes,
+falling back to the bump pointer. A joined block that ends at `XMEM-HERE`
+goes back to the bump tail instead of the list: `XMEM-HERE` moves down to its
+start, or to `XMEM-FLOOR` when that is higher, so it is the top of the
+allocated span rather than a high-water mark. Allocation and free sizes are normalized upward to 16 bytes,
 the size of a free-list node. First-fit reuse therefore splits only on
 recyclable boundaries: padding is temporary space owned by the live
 allocation and is recovered when the caller frees with its original request
@@ -197,8 +200,8 @@ checks reject an impossible original request before normalizing it, then
 compare the rounded request with `limit - current` before advancing the bump
 pointer. `XMEM-FREE-BLOCK` similarly validates both the original and rounded
 span before writing free-list metadata; it also requires the span to start on
-a 16-byte boundary and to lie below the allocator's current high-water mark,
-and, under `HEAP-LOCK`, to overlap no listed free block. A rejected span
+a 16-byte boundary and to lie below `XMEM-HERE`, the top of the allocated
+span, and, under `HEAP-LOCK`, to overlap no listed free block. A rejected span
 aborts with the lock free and the list unchanged, and a caller cannot
 manufacture a future node beyond the current bump frontier. Once userland is initialized, the same
 pre-write validation rejects any returned span that intersects
@@ -211,12 +214,13 @@ listed free block, but a span inside a live allocation, or a live allocation
 freed while another owner still uses it, cannot be told from a valid return.
 Callers must pass each valid owned allocation exactly once. `XMEM-FREE` and
 `.XMEM` report the unused bump tail only, not bytes available in the free list.
-The floor constrains bulk reset only: free-list insertion does not compare a
-span with `XMEM-FLOOR`, so it is not an ownership barrier for persistent XBUF
-or dictionary-index storage.
+The floor bounds bulk reset and how far a free lowers `XMEM-HERE`; free-list
+insertion does not refuse a span below `XMEM-FLOOR`, so it is not an ownership
+barrier for persistent XBUF or dictionary-index storage.
 
 **Floor protection:** `XMEM-FLOOR` is the lowest address to which the bump
-allocator may reset. Before userland it protects persistent kernel XMEM
+allocator may reset, and the lowest to which a freed top block lowers
+`XMEM-HERE`. Before userland it protects persistent kernel XMEM
 allocations; userland initialization advances it to `U-DICT-LIMIT`, thereby
 protecting both those earlier objects and the complete dictionary interval.
 The public `XMEM-RESET` is a deferred checked action whose underlying
@@ -697,8 +701,8 @@ XMEM region:
   └──────────────────────────────┘  XMEM-LIMIT
 ```
 
-The one-shot KDOS initializer reserves at most 1/128 of the virgin XMEM bump
-tail for the first table of the BIOS dictionary index, rounded down to a
+The one-shot KDOS initializer reserves at most 1/128 of the free XMEM tail
+above `XMEM-HERE` for the first table of the BIOS dictionary index, rounded down to a
 power-of-two number of 16-byte slots. Reclaimed free-list bytes are not part of
 this sizing input. The canonical 128 MiB arrangement uses 1 MiB. `XMEM-FLOOR`
 protects that table, later kernel allocations, and the dictionary from

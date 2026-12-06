@@ -1033,7 +1033,7 @@ ALLOC_BACKENDS = [pytest.param(Emulated, id="emulator"),
 ALLOC_WORDS = [
     "256 CONSTANT TA-ITER  8 CONSTANT TA-K",
     "VARIABLE TA-BAD0  VARIABLE TA-BAD1  VARIABLE TA-N1  VARIABLE TA-SEEN",
-    "VARIABLE TA-FLN  VARIABLE TA-FLBAD",
+    "VARIABLE TA-FLN  VARIABLE TA-FLBAD  VARIABLE TA-HERE0",
     "CREATE TA0-ADDR TA-K CELLS ALLOT  CREATE TA0-SIZE TA-K CELLS ALLOT  "
     "CREATE TA0-TAG TA-K CELLS ALLOT  TA0-ADDR TA-K CELLS 0 FILL",
     "CREATE TA1-ADDR TA-K CELLS ALLOT  CREATE TA1-SIZE TA-K CELLS ALLOT  "
@@ -1064,7 +1064,9 @@ ALLOC_WORDS = [
     ": C0-ALLOC TA-N1 @ TA-SEEN ! TA-ITER 0 DO I TA0-STEP LOOP "
     "TA-K 0 DO I CELLS TA0-FREE LOOP TA-N1 @ TA-SEEN @ - TA-SEEN ! ;",
     # The free list afterwards: each node lies in external memory below
-    # XMEM-HERE, and holds a size that is a positive multiple of 16.
+    # XMEM-HERE, and holds a size that is a positive multiple of 16.  Every
+    # freed block joins its free neighbours, and a block that ends at
+    # XMEM-HERE goes back above the list.
     ": TA-WALK 0 TA-FLN ! 0 TA-FLBAD ! XMEM-FL @ BEGIN DUP TA-FLN @ 100000 < AND WHILE "
     "DUP EXT-MEM-BASE < OVER XMEM-HERE @ >= OR OVER @ 16 < OR OVER @ 15 AND 0<> OR "
     "IF 1 TA-FLBAD +! DROP 0 ELSE 1 TA-FLN +! 8 + @ THEN REPEAT DROP ;",
@@ -1076,14 +1078,16 @@ def test_allocation_from_two_cores(backend):
     """Core 1 allocates and frees through chiplet.f's words while core 0
     does through ALLOCATE and FREE, 256 blocks each.  No block was given to
     both cores, every block kept its tags until its own core freed it, the
-    two cores' steps overlapped, and the free list is whole."""
+    two cores' steps overlapped, and the free list is whole: once both
+    cores have freed every block, the blocks have joined and gone back, so
+    the list is empty and XMEM-HERE is where it was before."""
     machine = ready(backend, extra=CORE1 + ALLOC_WORDS)
     got = machine.run([
-        "' C1-ALLOC C1 C0-ALLOC C1-WAIT C1-DONE @ REPORT",
+        "XMEM-HERE @ TA-HERE0 !  ' C1-ALLOC C1 C0-ALLOC C1-WAIT C1-DONE @ REPORT",
         "TA-BAD0 @ REPORT TA-BAD1 @ REPORT TA-N1 @ REPORT TA-SEEN @ 0> REPORT",
-        "TA-WALK TA-FLBAD @ REPORT TA-FLN @ 0> REPORT",
+        "TA-WALK TA-FLBAD @ REPORT TA-FLN @ REPORT XMEM-HERE @ TA-HERE0 @ = REPORT",
     ])
-    assert got == [-1, 0, 0, 256, -1, 0, -1]
+    assert got == [-1, 0, 0, 256, -1, 0, 0, -1]
 
 
 # Whether ADDR lies in a chunk OWNER holds with RIGHTS, read under CHIP-LOCK

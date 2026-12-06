@@ -1846,8 +1846,9 @@ the aborting form publishes its source message; both preserve the bump pointer
 and free-list topology, although a completed failed search leaves the shared
 `FL-NEED`, `FL-PREV`, and `FL-CURR` scratch changed. Returned spans are
 normalized and preflighted against the configured limit, 16-byte alignment,
-the current high-water mark and the listed free blocks before free-list
-metadata is written. `XMEM-RESET`
+the current top `XMEM-HERE` and the listed free blocks before free-list
+metadata is written; a joined block that ends at `XMEM-HERE` lowers it, never
+below `XMEM-FLOOR`, instead of being listed. `XMEM-RESET`
 restores the floor (or base), clears the list, and neither wipes storage nor
 revokes old addresses; KDOS's action first moves a dictionary index table
 that lies above the floor, as described below. `XMEM-FREE` and `.XMEM` count only the unused bump tail,
@@ -1868,8 +1869,8 @@ subspan of a live allocation can be admitted; a repeated free, or a span that
 reaches into a listed block, aborts with the list unchanged. `FREE` classifies every nonzero address at or above
 `MEM-SIZE` as XMEM and reads its prefix before validation; qualification is
 therefore limited to zero or pointers returned by the corresponding allocator.
-`XMEM-FLOOR` constrains reset only; free insertion does not consult it, so a
-forged span can reclaim persistent XBUF or dictionary-index storage below the
+`XMEM-FLOOR` bounds reset and how far a free lowers `XMEM-HERE`; free
+insertion does not refuse a span below it, so a forged span can reclaim persistent XBUF or dictionary-index storage below the
 floor.
 `XBUF` allocation precedes constant publication and floor advancement, so a
 later dictionary fault can leak an unprotected block. These are open KDOS
@@ -1957,7 +1958,7 @@ bytes. `DICT-INDEX@` is four sequential BIOS loads rather than an epoch-retried
 multicore snapshot; the hosted word is one semantic operation, which returns
 one stable state on every profile, and does not claim that stronger hardware
 behavior. KDOS sizes from `XMEM-FREE`,
-which counts only virgin bump-tail capacity, not reclaimed nodes.
+which counts only the free tail above `XMEM-HERE`, not listed free blocks.
 
 KDOS sets `_DICT-INDEX-DONE` before allocation and installation. A status-1
 BIOS rejection after allocation therefore leaves retry disabled, the
@@ -1979,8 +1980,8 @@ new state.
 
 Exact unchanged `kdos.f` lines 2489 through 2638 define and execute the
 complete userland lifecycle. Loading the slice only publishes its 18 words and
-rebinds the XMEM free-span hook. Lazy initialization aligns above the live
-XMEM high-water mark, assigns either an explicit rounded reserve or half the
+rebinds the XMEM free-span hook. Lazy initialization aligns above
+`XMEM-HERE`, the top of the live XMEM allocations, assigns either an explicit rounded reserve or half the
 remaining capacity to general XMEM, temporarily validates the complementary
 dictionary interval, publishes its cells, and advances both XMEM HERE and
 floor to the dictionary limit. The canonical post-index 128 MiB profile uses

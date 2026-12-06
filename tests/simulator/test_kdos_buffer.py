@@ -25,10 +25,10 @@ from tests.simulator.test_kdos_xmem import CANONICAL_EXTERNAL_SIZE, _pointer
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-2957-3145.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-2967-3155.f"
 
-FIRST_LINE = 2957
-LAST_LINE = 3145
+FIRST_LINE = 2967
+LAST_LINE = 3155
 SLICE_SHA256 = (
     "68826ac284decca406051412e4478710dd9ebd81319109f5dd326a04ca205a93"
 )
@@ -129,7 +129,7 @@ def test_next_contiguous_tile_buffer_slice_is_now_admitted(
 ) -> None:
     lines = KDOS_SOURCE.read_bytes().splitlines(keepends=True)
     assert lines[LAST_LINE] == b"\n"
-    next_source = b"".join(lines[LAST_LINE:3269])
+    next_source = b"".join(lines[LAST_LINE:3279])
     assert next_source.count(b"\n") == 124
     assert next_source.startswith(b"\n\\ ====")
     assert next_source.endswith(b"    2DROP ;\n")
@@ -231,9 +231,11 @@ def test_xbuffer_records_the_address_returned_by_free_list_reuse(
 ) -> None:
     runtime = loaded_buffer
     recycled = _execute(runtime, "XMEM-ALLOT", 64)[0]
+    # A live block above keeps the freed one on the list.
+    assert _execute(runtime, "XMEM-ALLOT", 64) == (recycled + 64,)
     assert _execute(runtime, "XMEM-FREE-BLOCK", recycled, 64) == ()
     bump_frontier = _pointer(runtime, "XMEM-HERE")
-    assert bump_frontier == recycled + 64
+    assert bump_frontier == recycled + 128
     assert _pointer(runtime, "XMEM-FL") == recycled
 
     runtime.evaluate(b"0 1 64 XBUFFER RECYCLED-X", source_name="recycled-xbuffer")

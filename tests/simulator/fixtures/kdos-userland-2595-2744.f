@@ -20,7 +20,7 @@
 \      0x80000 .. 0xFFFFF     Stacks (data + return)
 \
 \    External RAM (capacity reported by hardware, at EXT-MEM-BASE):
-\      prior XMEM high-water .. U-DICT-BASE  existing kernel/loader objects
+\      EXT-MEM-BASE .. U-DICT-BASE           kernel/loader objects made earlier
 \      U-DICT-BASE .. U-DICT-LIMIT           userland dictionary
 \      U-DICT-LIMIT .. XMEM-LIMIT            XMEM bump allocator
 \

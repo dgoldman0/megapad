@@ -14372,32 +14372,27 @@ class TestKDOSArena(_KDOSTestBase):
     # -- Fix: XMEM free-list reclaim --
 
     def test_xmem_arena_reclaim(self):
-        """ARENA-DESTROY returns XMEM backing to the free-list for reuse."""
+        """ARENA-DESTROY returns XMEM backing, and a new arena reuses it."""
         text = self._run_kdos([
-            # Record XMEM free before
             'CR ." [F1=" XMEM-FREE . ." ]"',
-            # Create and destroy an XMEM arena
             '4096 A-XMEM ARENA-NEW DROP',
-            'ARENA-DESTROY',
-            # XMEM free should be restored (block on free-list)
             'CR ." [F2=" XMEM-FREE . ." ]"',
-            # Allocate again — should reuse the freed block
-            '4096 A-XMEM ARENA-NEW DROP',
-            'CR ." [F3=" XMEM-FREE . ." ]"',
             'ARENA-DESTROY',
+            'CR ." [F3=" XMEM-FREE . ." ]"',
+            '4096 A-XMEM ARENA-NEW DROP',
+            'CR ." [F4=" XMEM-FREE . ." ]"',
+            'ARENA-DESTROY',
+            'CR ." [F5=" XMEM-FREE . ." ]"',
         ])
         import re
-        f1 = re.search(r'\[F1=(\d+)', text)
-        f2 = re.search(r'\[F2=(\d+)', text)
-        f3 = re.search(r'\[F3=(\d+)', text)
-        self.assertTrue(f1 and f2 and f3,
-                        f"Could not parse XMEM-FREE from: {text}")
-        # After destroy, XMEM-FREE should stay the same as before
-        # (bump pointer unchanged, but the block is on the free-list).
-        # The second ARENA-NEW should find it on the free-list, so
-        # XMEM-FREE (bump-based) should equal F2.
-        self.assertEqual(int(f2.group(1)), int(f3.group(1)),
-                         f"Free-list block not reused: F2={f2.group(1)} F3={f3.group(1)}")
+        free = [re.search(rf'\[F{i}=(\d+)', text) for i in range(1, 6)]
+        self.assertTrue(all(free), f"Could not parse XMEM-FREE from: {text}")
+        f1, f2, f3, f4, f5 = (int(match.group(1)) for match in free)
+        # A block at XMEM-HERE goes back to the free tail when destroyed, so
+        # the tail is whole again; the second arena takes the same memory.
+        self.assertEqual(f3, f1, f"Destroyed arena not given back: {text}")
+        self.assertEqual(f4, f2, f"Second arena took fresh memory: {text}")
+        self.assertEqual(f5, f1, f"Second arena not given back: {text}")
 
     def test_xmem_arena_reclaim_loop(self):
         """Repeatedly creating/destroying XMEM arenas doesn't leak."""
@@ -45453,7 +45448,7 @@ class TestKDOSExtMem(_KDOSTestBase):
         self.assertIn('XMEM-FREE: exceeds limit', text)
 
     def test_xmem_free_rejects_unallocated_future_span(self):
-        """A forged node above the bump high-water cannot enter the list."""
+        """A forged node above XMEM-HERE cannot enter the list."""
         text = self._run_kdos([
             'VARIABLE XH-HERE VARIABLE XH-FL VARIABLE XH-ADDR',
             'XMEM-HERE @ XH-HERE ! XMEM-FL @ XH-FL !',
@@ -45464,10 +45459,10 @@ class TestKDOSExtMem(_KDOSTestBase):
             'XMEM-FL @ XH-FL @ = . '
             'XH-ADDR @ @ 0x1122334455667788 = . ." ]"',
         ])
-        self.assertIn('XMEM-FREE: above high water', text)
+        self.assertIn('XMEM-FREE: above XMEM-HERE', text)
         self.assertRegex(text, r"\[XH-FUTURE\s+(-1\s+){3}\]")
 
-    def test_xmem_free_rejects_owned_span_crossing_high_water(self):
+    def test_xmem_free_rejects_owned_span_crossing_xmem_here(self):
         """A real final block cannot be enlarged beyond allocated storage."""
         text = self._run_kdos([
             'VARIABLE XH-HERE VARIABLE XH-FL VARIABLE XH-ADDR',
@@ -45483,7 +45478,7 @@ class TestKDOSExtMem(_KDOSTestBase):
             'XH-ADDR @ XH-START @ = . ." ]"',
             'XH-ADDR @ 16 XMEM-FREE-BLOCK',
         ])
-        self.assertIn('XMEM-FREE: above high water', text)
+        self.assertIn('XMEM-FREE: above XMEM-HERE', text)
         self.assertRegex(text, r"\[XH-CROSS\s+(-1\s+){4}\]")
 
     def test_xmem_extreme_allot_requests_preserve_state(self):
@@ -45553,8 +45548,9 @@ class TestKDOSExtMem(_KDOSTestBase):
         text = self._run_kdos([
             'VARIABLE XM-P',
             '8 XMEM-ALLOT? DROP XM-P !',
+            '16 XMEM-ALLOT? 2DROP',
             'XM-P @ 8 XMEM-FREE-BLOCK',
-            '." [S=" XMEM-FL @ @ 16 = .',
+            '." [S=" XMEM-FL @ XM-P @ = XM-P @ @ 16 = AND .',
             '." R=" 8 XMEM-ALLOT? DROP XM-P @ = .',
             '." E=" XMEM-FL @ 0= . ." ]"',
         ])
@@ -45565,6 +45561,9 @@ class TestKDOSExtMem(_KDOSTestBase):
         """Repeated odd-sized reuse cannot accumulate sub-node tail loss."""
         text = self._run_kdos([
             'VARIABLE XM-P VARIABLE XM-BEFORE',
+            '17 XMEM-ALLOT? DROP XM-P !',
+            '16 XMEM-ALLOT? 2DROP',
+            'XM-P @ 17 XMEM-FREE-BLOCK',
             ': XM-AVAILABLE  ( -- u )',
             '  XMEM-FREE XMEM-FL @',
             '  BEGIN ?DUP WHILE',
@@ -45587,7 +45586,8 @@ class TestKDOSExtMem(_KDOSTestBase):
         """Small reuse preserves the remainder of a reclaimed XMEM block."""
         text = self._run_kdos([
             'VARIABLE XM-BIG VARIABLE XM-MARK',
-            '65536 XMEM-ALLOT? DROP DUP XM-BIG ! DROP',
+            '65536 XMEM-ALLOT? DROP XM-BIG !',
+            '16 XMEM-ALLOT? 2DROP',
             'XMEM-HERE @ XM-MARK !',
             'XM-BIG @ 65536 XMEM-FREE-BLOCK',
             '." [A=" 64 XMEM-ALLOT? DROP XM-BIG @ = .',

@@ -2173,9 +2173,13 @@ HBW-INIT      \ initialise at load time
 \  XMEM-FREE    ( -- u )        bytes remaining in ext mem
 \  .XMEM        ( -- )          display ext mem status
 
+\ XMEM-HERE is the top of the allocated span: [XMEM-HERE, XMEM-LIMIT) is
+\ free, and a freed block that ends at XMEM-HERE lowers it.  XMEM-FLOOR is
+\ the lowest it may go back to, by a free or by XMEM-RESET.
 VARIABLE XMEM-HERE       0 XMEM-HERE !
 VARIABLE XMEM-LIMIT      0 XMEM-LIMIT !
 VARIABLE XMEM-INIT-DONE  0 XMEM-INIT-DONE !
+VARIABLE XMEM-FLOOR      0 XMEM-FLOOR !
 
 \ -- XMEM free-list for individual block reclaim --
 \   Each freed block stores at its address:
@@ -2235,8 +2239,10 @@ DEFER _XMEM-FREE-SPAN-CHECK
     ?DUP IF 8 + ELSE XMEM-FL THEN ;
 
 \ (XMEM-FL-INSERT) ( addr size -- code )
-\   List a normalized span, joined with the free blocks it touches.  The
-\   code is 0 when the span is listed, 1 when it does not lie below
+\   List a normalized span, joined with the free blocks it touches; when
+\   the joined block ends at XMEM-HERE, lower XMEM-HERE to its start, or to
+\   XMEM-FLOOR when that is higher, and list only the part below.  The code
+\   is 0 when the span is taken back, 1 when it does not lie below
 \   XMEM-HERE, and 2 when a free block overlaps it, as one does after a
 \   double free or the free of a span inside a free block.  A refusal
 \   changes nothing.  The caller holds HEAP-LOCK.
@@ -2259,6 +2265,12 @@ DEFER _XMEM-FREE-SPAN-CHECK
             ROT DROP TUCK @ +  FL-PPREV @ FL-PREV !
         ELSE DROP THEN
     THEN
+    \ A block that ends at XMEM-HERE goes back above the list.
+    2DUP + XMEM-HERE @ = IF
+        OVER XMEM-FLOOR @ MAX
+        DUP 3 PICK 3 PICK + U< IF DUP XMEM-HERE ! NIP OVER - ELSE DROP THEN
+    THEN
+    ?DUP 0= IF DROP FL-CURR @ FL-PREV @ _XMEM-FL-CELL ! 0 EXIT THEN
     OVER !  FL-CURR @ OVER 8 + !  FL-PREV @ _XMEM-FL-CELL !  0 ;
 
 \ XMEM-FREE-BLOCK ( addr size -- )  return a block to the XMEM free-list
@@ -2285,7 +2297,7 @@ DEFER _XMEM-FREE-SPAN-CHECK
     OVER 15 AND ABORT" XMEM-FREE: misaligned"
     2DUP _XMEM-FREE-SPAN-CHECK
     _XMEM-ACQUIRE (XMEM-FL-INSERT) _XMEM-RELEASE
-    DUP 1 = ABORT" XMEM-FREE: above high water"
+    DUP 1 = ABORT" XMEM-FREE: above XMEM-HERE"
     ABORT" XMEM-FREE: overlaps a free block" ;
 
 \ _XMEM-FL-REPLACE ( replacement -- )
@@ -2442,8 +2454,6 @@ VARIABLE _RS-OLD   \ saved old-addr for xmem resize
 \ XMEM-TALIGN ( -- )  align XMEM-HERE up to 64-byte boundary
 : XMEM-TALIGN  ( -- )
     _XMEM-ACQUIRE  XMEM-HERE @  63 + -64 AND  XMEM-HERE !  _XMEM-RELEASE ;
-
-VARIABLE XMEM-FLOOR  0 XMEM-FLOOR !
 
 \ (XMEM-RESET) ( -- )  primitive external-memory bulk reset
 \   Respects XMEM-FLOOR — will not reset below the userland zone.
@@ -2604,7 +2614,7 @@ _DICT-INDEX-INIT
 \      0x80000 .. 0xFFFFF     Stacks (data + return)
 \
 \    External RAM (capacity reported by hardware, at EXT-MEM-BASE):
-\      prior XMEM high-water .. U-DICT-BASE  existing kernel/loader objects
+\      EXT-MEM-BASE .. U-DICT-BASE           kernel/loader objects made earlier
 \      U-DICT-BASE .. U-DICT-LIMIT           userland dictionary
 \      U-DICT-LIMIT .. XMEM-LIMIT            XMEM bump allocator
 \

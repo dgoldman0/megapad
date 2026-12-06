@@ -34,11 +34,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-run-queues-7542-8082.f"
+    / "kdos-run-queues-7552-8092.f"
 )
 
-FIRST_LINE = 7542
-LAST_LINE = 8082
+FIRST_LINE = 7552
+LAST_LINE = 8092
 SLICE_BYTES = 17_474
 SLICE_SHA256 = (
     "70aa059f84c12657ab878e633228fdff7b5d75318d597f6351300c84664ebe5a"

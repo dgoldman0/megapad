@@ -92,7 +92,7 @@ The BIOS exposes `DICT-BOUNDS!`, `DICT-BOUNDS-OFF`, `DICT-BASE@`,
 `WORD` preflights its complete span. Exact fit succeeds; rewind, address wrap,
 or overrun throws caught KDOS dictionary fault `-8` before the first write.
 Bank-0 stack/heap-margin enforcement remains active when external bounds are
-off, and XMEM floor/free-list/live-high-water validation prevents allocation
+off, and XMEM floor/free-list/`XMEM-HERE` validation prevents allocation
 into the user dictionary.
 
 `8f0e478` also fixes a general KDOS scheduler defect: `BALANCE` moves work only

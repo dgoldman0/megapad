@@ -156,8 +156,8 @@ KDOS definitions accumulated before installation, and arms growth at three
 quarters of the slots. If external memory is absent or the reservation cannot
 be made, installation is skipped and linked lookup remains the fallback.
 
-The sizing input is `XMEM-FREE`, meaning the virgin bump tail rather than the
-sum of that tail and reclaimed free-list nodes. `_DICT-INDEX-DONE` is published
+The sizing input is `XMEM-FREE`, meaning the free tail above `XMEM-HERE`
+rather than the sum of that tail and listed free blocks. `_DICT-INDEX-DONE` is published
 before allocation and installation. Consequently, a status-1 BIOS rejection
 after successful allocation aborts with the block consumed, the floor not yet
 advanced, and retry disabled. Normal fresh-boot sizing supplies aligned,
