@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 from pathlib import Path
 
 import pytest
@@ -404,6 +405,52 @@ def test_mixed_size_free_and_retake_cycles_keep_xmem_here_flat() -> None:
         marks.append(_pointer(runtime, "XMEM-HERE"))
         assert len(_free_list(runtime)) <= 1
     assert marks == [marks[0]] * 10
+
+
+def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> None:
+    """Seeded random XMEM-ALLOT?, XMEM-FREE-BLOCK, ALLOCATE and FREE: after
+    every step the list is in address order, no two listed blocks touch,
+    and the listed and the live blocks cover [EXT-MEM-BASE, XMEM-HERE)
+    exactly once."""
+
+    rng = random.Random(20261206)
+    runtime = _small_xmem(1 << 16)
+    live: dict[int, int] = {}
+    public: dict[int, int] = {}
+    for step in range(300):
+        if live and rng.random() < 0.45:
+            block = rng.choice(sorted(live))
+            pointer = next((p for p, b in public.items() if b == block), None)
+            if pointer is None:
+                # Any size that normalizes to the block's span returns it.
+                size = live[block] - rng.randrange(0, 16)
+                assert _execute(runtime, "XMEM-FREE-BLOCK", block, size) == ()
+            else:
+                assert _execute(runtime, "FREE", pointer) == ()
+                del public[pointer]
+            del live[block]
+        else:
+            request = rng.choice((1, 8, 16, 17, 24, 40, 64, 100, 256, 1000))
+            if rng.random() < 0.5:
+                block, status = _execute(runtime, "XMEM-ALLOT?", request)
+                if status:
+                    continue
+                live[block] = (request + 15) & -16
+            else:
+                pointer, status = _execute(runtime, "ALLOCATE", request)
+                if status:
+                    continue
+                block = pointer - 8
+                live[block] = (runtime.memory.read64(block) + 15) & -16
+                public[pointer] = block
+        listed = _free_list(runtime)
+        for (low, size), (high, _) in zip(listed, listed[1:]):
+            assert low + size < high, step
+        here = EXTERNAL_BASE
+        for block, size in sorted(listed + list(live.items())):
+            assert block == here, step
+            here = block + size
+        assert here == _pointer(runtime, "XMEM-HERE"), step
 
 
 def test_dma_allocation_stays_in_bank0_when_public_heap_routes_to_xmem() -> None:

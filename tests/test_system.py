@@ -45606,7 +45606,11 @@ class TestKDOSExtMem(_KDOSTestBase):
             'VARIABLE XM-A VARIABLE XM-B VARIABLE XM-TINY',
             'VARIABLE XM-NEXT VARIABLE XM-TAIL VARIABLE XM-LINK-OK',
             '65536 XMEM-ALLOT? DROP XM-A !',
+            # A live block after each keeps the free blocks apart, so the
+            # first does not join the second.
+            '16 XMEM-ALLOT? 2DROP',
             '65536 XMEM-ALLOT? DROP XM-B !',
+            '16 XMEM-ALLOT? 2DROP',
             'XM-B @ 65536 XMEM-FREE-BLOCK',
             'XM-A @ 65536 XMEM-FREE-BLOCK',
             '8 XMEM-ALLOT? DROP XM-TINY !',
