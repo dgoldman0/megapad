@@ -88,6 +88,19 @@ ordinary Sound Lab launch and final instrument frame, closing the previous
 failure stage. This is headless capture and software-viewer evidence; audible
 simulator playback remains unqualified. See `docs/simulator-native-execution.md`.
 
+## Implementation
+
+The register model in `shared/audio_output.py` is Python in both the
+instruction emulator and the hosted simulator. The emulator's `AudioOutput`
+device and the simulator's `HostedAudioService` share it, and the simulator
+attaches it to its native platform table through the table's adapter, as it
+does AES, SHA-3, the TRNG and the RTC. Since Phase 3C a submitted buffer is
+copied with one span read instead of byte by byte
+(`docs/unified-runtime-plan.md`). The emulator's audible playback goes through
+the pygame sink in `audio_sinks.py`. The [PCM input device](audio-input.md) is
+native C++ (`shared/accel/audio_input.h`). Porting the output device to native
+C++ in the same way is open work.
+
 ## Hardware direction
 
 The emulator model establishes the software-visible contract and test oracle;
@@ -95,4 +108,5 @@ it is not an excuse for an emulator-only BIOS shortcut. A hardware
 implementation should connect the same descriptor contract to an I2S or audio
 codec bridge and read PCM through a bounded DMA path. Streaming playback and physical audio interrupts remain open. The separate
 [PCM input device](audio-input.md) provides clocked capture on the emulator
-and hosted simulator.
+and hosted simulator. The chip's RTL has no audio path yet; designing its
+output and input paths is open work.

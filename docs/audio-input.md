@@ -42,3 +42,7 @@ with PipeWireCapture(memory.mmio.audio_input, name="megapad-input",
 ```
 
 Connect the chosen source port to `megapad-input:input_1` with the graph's patching tools. The graph callback takes its sample position and monotonic timestamp from the driver. It converts each channel to PCM16 and sends an atomic nonblocking socket record to the reader. Callback and queue capacities belong to the host opening the source. The capture object exposes the reader's counters, `wait_started(timeout)` and `error`. With `timing=True`, each block also carries `sent_ns`, the monotonic time just before the graph callback sent it, and `received_ns`, the time just after the reader received it. The cabled input and a physical DMA or interrupt implementation require separate qualification.
+
+## Implementation and hardware
+
+The device, its block queue and the capture reader are native C++ in `shared/accel/audio_input.h`, with Python bindings in `shared/accel/audio_input_bindings.h`. The simulator's window is in `simulator/accel/platform_bindings.h` and the emulator's dispatch in `emulator/accel/mp64_accel.cpp`; `host_audio/pipewire.py` only starts the capture client and hands its socket to the reader. The device exists in the instruction emulator and the hosted simulator. The chip's RTL has no audio path yet, and designing its input and output paths is open work, beside the [output device's hardware direction](audio-output.md#hardware-direction).
