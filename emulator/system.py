@@ -56,7 +56,6 @@ from .megapad64 import (
 )
 from .devices import (
     MMIO_BASE, DeviceBus, BusError, UART, Timer, Storage, SystemInfo, NetworkDevice,
-    AudioInput,
     AudioOutput,
     MailboxDevice, SpinlockDevice, NTTDevice, KemDevice,
     FramebufferDevice, CppFramebufferProxy, CppTimerProxy, CppUartGeomProxy,
@@ -1346,8 +1345,10 @@ class MegapadSystem:
         self._storage_dma_offered: Optional[tuple[Storage, int]] = None
         self._storage_dma_port_token: int = 0
         self.audio = AudioOutput()
-        self.audio_input = AudioInput()
-        self.audio_input.bind_writer(self._raw_mem_write_span)
+        # The native PCM input: every core reaches its window without a
+        # Python callback, and capture readers feed it from their own
+        # threads (docs/audio-input.md).
+        self.audio_input = self._native_system.audio_input
         self.nic = NetworkDevice(
             passthrough_port=nic_port,
             passthrough_peer_port=nic_peer_port,
@@ -1422,7 +1423,6 @@ class MegapadSystem:
         for controller in self._storage_controllers():
             self.bus.register(controller)
         self.bus.register(self.audio)
-        self.bus.register(self.audio_input)
         self.bus.register(self.sysinfo)
         # Retain the Python NIC for backend lifecycle and status. Native
         # execution and Python continuations probe the SystemState singleton

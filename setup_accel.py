@@ -85,6 +85,8 @@ ext = Extension(
         "emulator/accel/machine/settlement.cpp",
     ],
     depends=[
+        "shared/accel/audio_input.h",
+        "shared/accel/audio_input_bindings.h",
         "shared/accel/tile_values.h",
         "shared/accel/tile_values_bindings.h",
         "shared/accel/tile_guard_bindings.h",

@@ -15,9 +15,11 @@
 // The C++ devices here are System Info, built from the machine's topology
 // and memory geometry; the chiplet port window over the shared port model;
 // the mailbox, the shared model in shared/accel/mailbox.h, over the table
-// its ports ring through; and the spinlock bank of
+// its ports ring through; the spinlock bank of
 // shared/accel/spinlock_bank.h, whose window waits for the crypto guard's
-// lock 8 to become the bank's (docs/simulator-contract.md, section 6).
+// lock 8 to become the bank's (docs/simulator-contract.md, section 6); and
+// the audio input's window over the shared model of
+// shared/accel/audio_input.h, which writes taken blocks into guest memory.
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -32,12 +34,14 @@
 #include <utility>
 #include <vector>
 
+#include "../../shared/accel/audio_input_bindings.h"
 #include "../../shared/accel/chiplet_bindings.h"
 #include "../../shared/accel/mailbox.h"
 #include "../../shared/accel/mmio_device.h"
 #include "../../shared/accel/spinlock_bank.h"
 #include "collected.h"
 #include "core_scheduler.h"
+#include "guest_memory.h"
 
 namespace megapad::platform {
 namespace py = pybind11;
@@ -341,6 +345,70 @@ private:
     chiplet::ChipletLink* stepped_ = nullptr;
     std::shared_ptr<SignalTakers> takers_;
     bool detached_ = false;
+};
+
+// The audio input's register window over the platform's guest memory. The
+// device is the shared model of shared/accel/audio_input.h, which a capture
+// reader feeds on a thread of its own; a TAKE writes the block into the
+// memory the window was made over, and only a span that lies whole in one
+// ordinary region.
+class AudioInputWindow final : public mmio::Device, public audio_input::Destination {
+public:
+    static constexpr Offset OFFSET = audio_input::OFFSET;
+    static constexpr Offset LIMIT = audio_input::LIMIT;
+
+    AudioInputWindow(std::shared_ptr<audio_input::Input> input, py::object owner,
+                     guest::GuestMemory memory)
+        : input_(std::move(input)), owner_(std::move(owner)), memory_(std::move(memory)) {
+        if (!input_)
+            throw py::type_error("the audio input window needs an AudioInput");
+    }
+
+    const std::shared_ptr<audio_input::Input>& input() const noexcept { return input_; }
+
+    Verdict preflight(Offset offset, unsigned width, bool, Requester) override {
+        if (!mmio::scalar_width(width))
+            return Verdict::refuse("audio input width must be 1, 2, 4, or 8 bytes");
+        if (!mmio::inside(offset, width, OFFSET, LIMIT))
+            return Verdict::refuse("access is outside the audio input window");
+        if (!audio_input::admits(offset - OFFSET, width))
+            return Verdict::refuse("audio input access is not naturally aligned");
+        return Verdict::admit();
+    }
+    std::uint8_t read8(Offset offset, Requester) override {
+        require_byte(offset);
+        return static_cast<std::uint8_t>(input_->read(offset - OFFSET, 1));
+    }
+    void write8(Offset offset, std::uint8_t value, Requester) override {
+        require_byte(offset);
+        input_->write(offset - OFFSET, 1, value, *this);
+    }
+
+    bool write(audio_input::Cell address, const std::uint8_t* data, std::size_t size) override {
+        if (!memory_.contains(address, size))
+            return false;
+        memory_.write(address, data, size);
+        return true;
+    }
+
+    int gc_traverse(visitproc visit, void* arg) const noexcept {
+        Py_VISIT(owner_.ptr());
+        return memory_.gc_traverse(visit, arg);
+    }
+    void gc_clear() noexcept {
+        py::object owner = std::move(owner_);
+        memory_.gc_clear();
+    }
+
+private:
+    static void require_byte(Offset offset) {
+        if (offset < OFFSET || offset >= LIMIT)
+            throw mmio::Refused("byte access is outside the audio input window");
+    }
+
+    std::shared_ptr<audio_input::Input> input_;
+    py::object owner_;
+    guest::GuestMemory memory_;
 };
 
 // ---------------------------------------------------------------------------
@@ -690,6 +758,18 @@ inline void register_bindings(py::module_& module) {
         })
         .def_property_readonly_static("OFFSET", [](py::object) { return SysInfo::OFFSET; })
         .def_property_readonly_static("SIZE", [](py::object) { return SysInfo::SIZE; });
+
+    audio_input::register_bindings(module);
+    py::class_<AudioInputWindow, mmio::Device, std::shared_ptr<AudioInputWindow>>(
+        module, "AudioInputWindow", py::module_local(), collected::setup<AudioInputWindow>())
+        .def(py::init([](std::shared_ptr<audio_input::Input> input, py::object memory) {
+                 guest::GuestMemory bound =
+                     guest::address_space_memory(memory, "audio input DMA memory");
+                 return std::make_shared<AudioInputWindow>(std::move(input), std::move(memory),
+                                                           std::move(bound));
+             }),
+             py::arg("input"), py::arg("memory"))
+        .def_property_readonly("input", &AudioInputWindow::input);
 
     py::class_<SignalTakers, std::shared_ptr<SignalTakers>>(
         module, "SignalTakers", py::module_local())

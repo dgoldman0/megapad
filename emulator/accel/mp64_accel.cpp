@@ -43,6 +43,7 @@
 #include <pybind11/numpy.h>
 
 #include "../../shared/accel/scalar_fp_bindings.h"
+#include "../../shared/accel/audio_input_bindings.h"
 #include "../../shared/accel/keccak_bindings.h"
 #include "../../shared/accel/tile_values_bindings.h"
 #include "../../shared/accel/chiplet_bindings.h"
@@ -2394,6 +2395,8 @@ struct CPUState {
     // The machine's spinlocks; a standalone core reaches them, like the
     // mailbox, through its MMIO callbacks.
     SharedSpinlocks* spinlocks = nullptr;
+    // The machine's PCM input; a standalone core has none.
+    megapad::audio_input::Input* audio_input = nullptr;
     std::unique_ptr<UARTDevice> private_uart;
     UARTDevice* uart = nullptr;
 
@@ -5837,6 +5840,7 @@ struct SystemState {
             core->num_cores = static_cast<uint8_t>(all_core_count);
             core->chiplet = &shared_chiplet;
             core->spinlocks = &shared_spinlocks;
+            core->audio_input = shared_audio_input.get();
             cores.push_back(std::move(core));
         }
         if (all_core_count == 1) {
@@ -5865,6 +5869,7 @@ struct SystemState {
             core->num_cores = static_cast<uint8_t>(all_core_count);
             core->chiplet = &shared_chiplet;
             core->spinlocks = &shared_spinlocks;
+            core->audio_input = shared_audio_input.get();
             micro_cores.push_back(std::move(core));
         }
         execution_cores.reserve(static_cast<std::size_t>(all_core_count));
@@ -6232,6 +6237,10 @@ struct SystemState {
     RTCDevice shared_rtc{};
     InterruptRouter shared_interrupts{};
     SharedSpinlocks shared_spinlocks{};
+    // Shared with Python, whose capture readers feed it from their own
+    // threads; a TAKE reaches guest memory only through an executing core.
+    std::shared_ptr<megapad::audio_input::Input> shared_audio_input =
+        std::make_shared<megapad::audio_input::Input>();
     // After the memory and the router it uses, so its chiplets go first.
     ChipletDevice shared_chiplet{};
     SystemClock shared_clock{};
@@ -10527,6 +10536,72 @@ static inline bool write_signal_device(
     return true;
 }
 
+// The PCM input's window (shared/accel/audio_input.h). A TAKE writes the
+// block through the core's view of memory, where the core's own stores
+// land, and only when the whole span lies in one ordinary region.
+class CoreAudioDestination final : public megapad::audio_input::Destination {
+public:
+    explicit CoreAudioDestination(CPUState& state) : state_(state) {}
+
+    bool write(uint64_t address, const uint8_t* data, std::size_t size) override {
+        const ResolvedMemorySpan span = resolve_memory_span(
+            *state_.memory, address, MemoryAccessPolicy::SCALAR);
+        if (!span.covers(size))
+            return false;
+        std::memcpy(span.data, data, size);
+        icache_invalidate_span(state_, address, size);
+        return true;
+    }
+
+private:
+    CPUState& state_;
+};
+
+// Whether the access is the PCM input's; one the window does not take is a
+// bus fault.
+static inline bool audio_input_access(
+        CPUState& s,
+        uint64_t addr,
+        uint32_t mmio_off,
+        unsigned width) {
+    if (s.audio_input == nullptr || !megapad::audio_input::holds(mmio_off))
+        return false;
+    if (!megapad::audio_input::admits(
+            mmio_off - megapad::audio_input::OFFSET, width)) {
+        s.trap_addr = addr;
+        throw std::runtime_error("TRAP:BUS_FAULT");
+    }
+    return true;
+}
+
+static inline bool read_audio_input(
+        CPUState& s,
+        uint64_t addr,
+        uint32_t mmio_off,
+        unsigned width,
+        uint64_t& value) {
+    if (!audio_input_access(s, addr, mmio_off, width))
+        return false;
+    value = s.audio_input->read(
+        mmio_off - megapad::audio_input::OFFSET, width);
+    return true;
+}
+
+static inline bool write_audio_input(
+        CPUState& s,
+        uint64_t addr,
+        uint32_t mmio_off,
+        unsigned width,
+        uint64_t value) {
+    if (!audio_input_access(s, addr, mmio_off, width))
+        return false;
+    CoreAudioDestination memory(s);
+    s.audio_input->write(
+        mmio_off - megapad::audio_input::OFFSET, width, value, memory);
+    icache_invalidate_span(s, addr, width);
+    return true;
+}
+
 // Memory access with MMIO and HBW intercept
 static inline uint8_t sys_read8(
         CPUState& s,
@@ -10549,6 +10624,8 @@ static inline uint8_t sys_read8(
             reject_chiplet_access(s, addr);
         uint64_t signal = 0;
         if (read_signal_device(s, addr, mmio_off, 1, signal))
+            return static_cast<uint8_t>(signal);
+        if (read_audio_input(s, addr, mmio_off, 1, signal))
             return static_cast<uint8_t>(signal);
         if (s.nic->handles(mmio_off))
             return s.nic->read8(mmio_off);
@@ -10623,6 +10700,8 @@ static inline void sys_write8(
         if (s.chiplet != nullptr && s.chiplet->handles(mmio_off))
             reject_chiplet_access(s, addr);
         if (write_signal_device(s, addr, mmio_off, 1, val))
+            return;
+        if (write_audio_input(s, addr, mmio_off, 1, val))
             return;
         if (write_native_nic_bytes(
                 s, cb, mmio_off, val, 1)) {
@@ -10730,6 +10809,8 @@ static inline uint64_t sys_read64(
         uint64_t signal = 0;
         if (read_signal_device(s, addr, mmio_off, 8, signal))
             return signal;
+        if (read_audio_input(s, addr, mmio_off, 8, signal))
+            return signal;
         if (s.nic->handles(mmio_off)) {
             uint64_t v = 0;
             for (int i = 0; i < 8; i++)
@@ -10820,6 +10901,8 @@ static inline void sys_write64(
         }
         if (write_signal_device(s, addr, mmio_off, 8, val))
             return;
+        if (write_audio_input(s, addr, mmio_off, 8, val))
+            return;
         if (write_native_nic_bytes(
                 s, cb, mmio_off, val, 8)) {
             icache_invalidate_span(s, addr, 8);
@@ -10903,6 +10986,8 @@ static inline uint16_t sys_read16(
         uint64_t signal = 0;
         if (read_signal_device(s, addr, mmio_off, 2, signal))
             return static_cast<uint16_t>(signal);
+        if (read_audio_input(s, addr, mmio_off, 2, signal))
+            return static_cast<uint16_t>(signal);
         if (s.trng->handles(mmio_off)) {
             if (!s.trng->handles_span(mmio_off, 2))
                 throw std::runtime_error("TRAP:BUS_FAULT");
@@ -10961,6 +11046,8 @@ static inline void sys_write16(
         if (s.chiplet != nullptr && s.chiplet->handles(mmio_off))
             reject_chiplet_access(s, addr);
         if (write_signal_device(s, addr, mmio_off, 2, val))
+            return;
+        if (write_audio_input(s, addr, mmio_off, 2, val))
             return;
         if (write_native_nic_bytes(
                 s, cb, mmio_off, val, 2)) {
@@ -11044,6 +11131,8 @@ static inline uint32_t sys_read32(
         uint64_t signal = 0;
         if (read_signal_device(s, addr, mmio_off, 4, signal))
             return static_cast<uint32_t>(signal);
+        if (read_audio_input(s, addr, mmio_off, 4, signal))
+            return static_cast<uint32_t>(signal);
         if (s.trng->handles(mmio_off)) {
             if (!s.trng->handles_span(mmio_off, 4))
                 throw std::runtime_error("TRAP:BUS_FAULT");
@@ -11122,6 +11211,8 @@ static inline void sys_write32(
         if (s.chiplet != nullptr && s.chiplet->handles(mmio_off))
             reject_chiplet_access(s, addr);
         if (write_signal_device(s, addr, mmio_off, 4, val))
+            return;
+        if (write_audio_input(s, addr, mmio_off, 4, val))
             return;
         if (write_native_nic_bytes(
                 s, cb, mmio_off, val, 4)) {
@@ -32201,6 +32292,7 @@ build_system_dma_callbacks(
 // ---------------------------------------------------------------------------
 
 PYBIND11_MODULE(_mp64_accel, m) {
+    megapad::audio_input::register_bindings(m);
     megapad::scalar_fp::register_bindings(m);
     megapad::keccak::register_bindings(m);
     megapad::tile_values::register_bindings(m);
@@ -33288,6 +33380,10 @@ PYBIND11_MODULE(_mp64_accel, m) {
                 return s.nic->read8(mmio_off);
             if (s.trng->handles(mmio_off))
                 return s.trng->read8(mmio_off);
+            if (s.audio_input != nullptr &&
+                    megapad::audio_input::holds(mmio_off))
+                return static_cast<int>(s.audio_input->read(
+                    mmio_off - megapad::audio_input::OFFSET, 1));
             if (s.crypto->handles(mmio_off)) {
                 if (!s.crypto->access_shape_valid(mmio_off, 1, false))
                     throw py::value_error(
@@ -33337,6 +33433,10 @@ PYBIND11_MODULE(_mp64_accel, m) {
             status = check_span(s.trng);
             if (status >= 0)
                 return status;
+            if (s.audio_input != nullptr &&
+                    megapad::audio_input::holds(mmio_off))
+                return megapad::audio_input::admits(
+                    mmio_off - megapad::audio_input::OFFSET, width) ? 1 : 0;
             if (!s.crypto->handles(mmio_off))
                 return -1;
             return s.crypto->preflight(mmio_off, width, write) ? 1 : 0;
@@ -33396,6 +33496,14 @@ PYBIND11_MODULE(_mp64_accel, m) {
             }
             if (s.trng->handles(mmio_off)) {
                 s.trng->write8(mmio_off, value);
+                return true;
+            }
+            if (s.audio_input != nullptr &&
+                    megapad::audio_input::holds(mmio_off)) {
+                CoreAudioDestination memory(s);
+                s.audio_input->write(
+                    mmio_off - megapad::audio_input::OFFSET, 1, value,
+                    memory);
                 return true;
             }
             if (s.crypto->handles(mmio_off)) {
@@ -34676,6 +34784,12 @@ PYBIND11_MODULE(_mp64_accel, m) {
             [](const SystemState& system) {
                 return system.shared_interrupts.first_port_id();
             })
+        .def_property_readonly(
+            "audio_input",
+            [](const SystemState& system) {
+                return system.shared_audio_input;
+            },
+            "The machine's PCM input device (docs/audio-input.md).")
         .def_property_readonly(
             "full_core_count", &SystemState::full_core_count)
         .def_property_readonly(

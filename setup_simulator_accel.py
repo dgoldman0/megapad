@@ -81,6 +81,7 @@ setup(
                  "simulator/accel/platform_bindings.h",
                  "simulator/accel/core_scheduler.h",
                  "shared/accel/mmio_device.h", "shared/accel/mailbox.h",
+                 "shared/accel/audio_input.h", "shared/accel/audio_input_bindings.h",
                  "shared/accel/spinlock_bank.h",
                  "shared/accel/scalar_fp.h", "shared/accel/scalar_fp_bindings.h",
                  "shared/accel/keccak.h", "shared/accel/keccak_bindings.h",

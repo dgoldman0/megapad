@@ -39,7 +39,6 @@ from _mp64_accel import (
     storage_fault,
     storage_fault_result,
 )
-from shared.audio_input import INPUT_OFFSET, INPUT_SIZE, AudioInputModel
 from shared.audio_output import (
     AUDIO_OFFSET,
     AUDIO_SIZE,
@@ -1877,12 +1876,6 @@ class Storage(Device):
         self._active_request = None
         self._active_effect = False
         self._active_transferred = 0
-
-
-class AudioInput(AudioInputModel, Device):
-    def __init__(self):
-        Device.__init__(self, "AudioIn", INPUT_OFFSET, INPUT_SIZE)
-        AudioInputModel.__init__(self)
 
 
 class AudioOutput(AudioOutputModel, Device):

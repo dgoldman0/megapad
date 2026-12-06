@@ -25,7 +25,6 @@ from typing import Literal
 
 from shared.cells import MASK64
 from shared.memory_backing import DenseMemoryBacking
-from shared.audio_input import INPUT_OFFSET, INPUT_SIZE
 from shared.audio_output import AUDIO_LIMIT, AUDIO_OFFSET
 from shared.crypto_caps import (
     CRYPTO_CAP_CRC_REFLECT_RAW,
@@ -34,7 +33,6 @@ from shared.crypto_caps import (
 )
 from simulator.aes import AES_LIMIT, AES_OFFSET, HostedAESService
 from simulator.audio import HostedAudioService
-from simulator.audio_input import HostedAudioInput
 from simulator.chiplet import (
     CHIPLET_LIMIT,
     CHIPLET_OFFSET,
@@ -99,7 +97,6 @@ _PYTHON_DEVICE_WINDOWS = {
     "entropy": ((TRNG_OFFSET, TRNG_LIMIT),),
     "rtc": ((RTC_UPTIME, RTC_EPOCH_LIMIT), (RTC_EPOCH_STAT, RTC_EPOCH_STAT + 1)),
     "audio": ((AUDIO_OFFSET, AUDIO_LIMIT),),
-    "audio_input": ((INPUT_OFFSET, INPUT_OFFSET + INPUT_SIZE),),
 }
 _PYTHON_DEVICE_TYPES = {
     "aes": HostedAESService,
@@ -107,7 +104,6 @@ _PYTHON_DEVICE_TYPES = {
     "entropy": HostedTRNGService,
     "rtc": HostedRTCService,
     "audio": HostedAudioService,
-    "audio_input": HostedAudioInput,
 }
 
 
@@ -221,7 +217,8 @@ class HostedPlatform:
 
     __slots__ = (
         "_table", "_topology", "_crypto_capabilities", "_chiplet",
-        "_sysinfo", "_mailbox", "_signal_takers", "_bound", "__weakref__",
+        "_sysinfo", "_mailbox", "_signal_takers", "_audio_input", "_bound",
+        "__weakref__",
     )
 
     def __init__(
@@ -258,15 +255,18 @@ class HostedPlatform:
         services = {
             "aes": aes, "sha3": sha3, "entropy": entropy, "rtc": rtc,
             "audio": HostedAudioService() if audio is None else audio,
-            "audio_input": HostedAudioInput(),
         }
         for name, service in services.items():
             self._check_service(name, service)
-        table = _native_extension().PlatformTable()
+        extension = _native_extension()
+        table = extension.PlatformTable()
         table.set_refusal(_refuse)
         for name, service in services.items():
             table.attach(name, service, _PYTHON_DEVICE_WINDOWS[name])
         self._table = table
+        # The native input takes blocks from a capture reader's own thread;
+        # its window attaches once the platform has memory to write into.
+        self._audio_input = extension.AudioInput()
         self._topology = topology
         self._crypto_capabilities = crypto_capabilities
         self._chiplet = chiplet
@@ -316,7 +316,12 @@ class HostedPlatform:
             chiplet_ports=0 if chiplet is None else chiplet.port_count_word,
         )
         self.audio.bind(memory)
-        self.audio_input.bind(memory)
+        device = self._audio_input
+        self._table.attach(
+            "audio_input",
+            extension.AudioInputWindow(device, memory),
+            ((device.OFFSET, device.OFFSET + device.SIZE),),
+        )
         # The cores that take a chiplet's signal at once when it arrives in
         # one of their own accesses; the core scheduler names the workers.
         self._signal_takers = extension.SignalTakers()
@@ -393,7 +398,9 @@ class HostedPlatform:
 
     @property
     def audio_input(self):
-        return self._table.device("audio_input")
+        """The native PCM input device (docs/audio-input.md)."""
+
+        return self._audio_input
 
 
 # Capture the original route identities before any platform instance or
