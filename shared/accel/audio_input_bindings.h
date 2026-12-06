@@ -4,6 +4,11 @@
 // host interface, the blocks it hands back and the capture reader. Each
 // backend keeps the device and passes guest memory with each access; the
 // model in audio_input.h has no Python dependency.
+//
+// Every call that takes the device's lock releases the interpreter lock
+// first. A take holds the device's lock while it writes guest memory, and on
+// the simulator that write can allocate pages and so run Python code, which
+// may hand the interpreter to a thread waiting for the device.
 
 #include <pybind11/pybind11.h>
 
@@ -105,12 +110,14 @@ inline void register_bindings(pybind11::module_& module) {
     py::class_<Input, std::shared_ptr<Input>> input(module, "AudioInput", py::module_local());
     input.def(py::init<>())
         .def("attach", &Input::attach, py::arg("rate"), py::arg("channels"),
-             py::arg("capacity_frames"))
-        .def("detach", &Input::detach, py::arg("clock"))
+             py::arg("capacity_frames"), py::call_guard<py::gil_scoped_release>())
+        .def("detach", &Input::detach, py::arg("clock"),
+             py::call_guard<py::gil_scoped_release>())
         // True when the queue holds the block; False when the queue bound
         // dropped it, its frames counted as lost, or CLOCK is not attached.
         .def("offer", [](Input& device, Cell clock, Cell first, py::handle pcm, Cell ready_ns) {
                  detail::ByteView bytes(pcm);
+                 py::gil_scoped_release unlocked;
                  return device.offer(clock, first, bytes.data(), bytes.size(), ready_ns) ==
                         Offered::QUEUED;
              }, py::arg("clock"), py::arg("first"), py::arg("pcm"), py::arg("ready_ns"))
@@ -119,7 +126,7 @@ inline void register_bindings(pybind11::module_& module) {
                  py::gil_scoped_release unlocked;
                  return device.wait(bound);
              }, py::arg("timeout") = py::none())
-        .def("reset", &Input::reset)
+        .def("reset", &Input::reset, py::call_guard<py::gil_scoped_release>())
         // Receive a capture client's records from socket FD on a native
         // thread and offer them under a bound of QUEUE_FRAMES frames.
         .def("capture", [](std::shared_ptr<Input> device, int fd, Cell channels,
@@ -128,12 +135,28 @@ inline void register_bindings(pybind11::module_& module) {
                                                   max_block_frames, queue_frames, timing);
              }, py::arg("fd"), py::kw_only(), py::arg("channels"), py::arg("max_block_frames"),
              py::arg("queue_frames"), py::arg("timing") = false)
-        .def_property_readonly("attached", &Input::attached)
-        .def_property_readonly("lost", &Input::lost)
-        .def_property_readonly("peak_frames", &Input::peak_frames)
-        .def_property_readonly("queued_frames", &Input::queued_frames)
+        .def_property_readonly("attached", [](const Input& device) {
+            py::gil_scoped_release unlocked;
+            return device.attached();
+        })
+        .def_property_readonly("lost", [](const Input& device) {
+            py::gil_scoped_release unlocked;
+            return device.lost();
+        })
+        .def_property_readonly("peak_frames", [](const Input& device) {
+            py::gil_scoped_release unlocked;
+            return device.peak_frames();
+        })
+        .def_property_readonly("queued_frames", [](const Input& device) {
+            py::gil_scoped_release unlocked;
+            return device.queued_frames();
+        })
         .def_property_readonly("last", [](const Input& device) -> py::object {
-            std::optional<Block> block = device.last();
+            std::optional<Block> block;
+            {
+                py::gil_scoped_release unlocked;
+                block = device.last();
+            }
             if (!block)
                 return py::none();
             return py::cast(std::move(*block));
