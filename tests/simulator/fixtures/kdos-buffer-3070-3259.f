@@ -67,7 +67,8 @@ VARIABLE BDESC
     BDESC @ CONSTANT ;
 
 \ XBUFFER ( type width length "name" -- )
-\   Like BUFFER, but allocates the data region in external memory.
+\   Like BUFFER, but allocates the data region in external memory, on a
+\   64-byte tile boundary as BUFFER and HBW-BUFFER align theirs.
 \   Descriptor stays in Bank 0 (dictionary); data in ext mem.
 \   Requires external memory (XMEM? must be true).
 : XBUFFER
@@ -77,8 +78,8 @@ VARIABLE BDESC
     DUP ,                     \ +16 store length
     BDESC @ B.WIDTH *         \ total data bytes
     0 ,                       \ +24 reserve cell for data_addr
-    XMEM-TALIGN               \ align ext mem pointer
-    XMEM-ALLOT BDESC @ 24 + ! \ allocate and publish returned address
+    64 XMEM-ALLOT-ALIGNED     \ allocate on a tile boundary
+    BDESC @ 24 + !            \ publish the returned address
 
     \ register
     BDESC @ (BUF-REG)

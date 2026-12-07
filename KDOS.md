@@ -717,7 +717,9 @@ and applies signed `/`, so its ceiling result assumes an ordinary nonnegative,
 nonoverflowing size.
 
 `XBUFFER` and `HBW-BUFFER` publish the exact address returned by their
-allocator, including XMEM free-list reuse. `ARENA-BUFFER` still rounds data
+allocator, and both place their data on a 64-byte tile boundary, as `BUFFER`
+does; `XBUFFER` takes it from a listed XMEM free block or from the tail
+through `XMEM-ALLOT-ALIGNED`. `ARENA-BUFFER` still rounds data
 only to eight bytes, and `ARENA-DESTROY` unlinks its descriptor without reclaiming the
 dictionary link node or undefining the now-dangling constant. `ARENA-RESET`
 makes the storage reusable without unregistering it, and dictionary rollback

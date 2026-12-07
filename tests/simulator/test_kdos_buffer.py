@@ -20,19 +20,23 @@ from tests.simulator.test_kdos_aes import (
 from tests.simulator.test_kdos_arena import _load_arena
 from tests.simulator.test_kdos_hbw import CANONICAL_HBW_SIZE
 from tests.simulator.test_kdos_x25519 import _execute
-from tests.simulator.test_kdos_xmem import CANONICAL_EXTERNAL_SIZE, _pointer
+from tests.simulator.test_kdos_xmem import (
+    CANONICAL_EXTERNAL_SIZE,
+    _free_list,
+    _pointer,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-3029-3217.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-3070-3259.f"
 
-FIRST_LINE = 3029
-LAST_LINE = 3217
+FIRST_LINE = 3070
+LAST_LINE = 3259
 SLICE_SHA256 = (
-    "68826ac284decca406051412e4478710dd9ebd81319109f5dd326a04ca205a93"
+    "8f54abf041483367be8547d37a6e0d1b7060f4ca06901312744bea0a8665f196"
 )
-SLICE_GIT_BLOB = "cbf10f550499d59aa5c6721024ee4ba46b8b0acb"
+SLICE_GIT_BLOB = "ba3650261ae8617b85ce1233a1662ddf1ecbcd50"
 DEFINITIONS = (
     b"BUF-COUNT",
     b"BUF-HEAD",
@@ -63,7 +67,7 @@ DEFINITIONS = (
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 7_084
+    assert len(source) == 7_151
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -129,7 +133,7 @@ def test_next_contiguous_tile_buffer_slice_is_now_admitted(
 ) -> None:
     lines = KDOS_SOURCE.read_bytes().splitlines(keepends=True)
     assert lines[LAST_LINE] == b"\n"
-    next_source = b"".join(lines[LAST_LINE:3341])
+    next_source = b"".join(lines[LAST_LINE:3383])
     assert next_source.count(b"\n") == 124
     assert next_source.startswith(b"\n\\ ====")
     assert next_source.endswith(b"    2DROP ;\n")
@@ -226,27 +230,44 @@ def test_hbw_and_xmem_constructors_route_data_but_keep_descriptors_registered() 
     assert runtime.memory.read64(previous + 8) == 0
 
 
-def test_xbuffer_records_the_address_returned_by_free_list_reuse(
+def test_xbuffer_data_starts_on_a_tile_boundary_from_a_listed_block_or_the_tail(
     loaded_buffer: MegaForthRuntime,
 ) -> None:
     runtime = loaded_buffer
-    recycled = _execute(runtime, "XMEM-ALLOT", 64)[0]
-    # A live block above keeps the freed one on the list.
-    assert _execute(runtime, "XMEM-ALLOT", 64) == (recycled + 64,)
-    assert _execute(runtime, "XMEM-FREE-BLOCK", recycled, 64) == ()
-    bump_frontier = _pointer(runtime, "XMEM-HERE")
-    assert bump_frontier == recycled + 128
-    assert _pointer(runtime, "XMEM-FL") == recycled
-
-    runtime.evaluate(b"0 1 64 XBUFFER RECYCLED-X", source_name="recycled-xbuffer")
-    descriptor = _execute(runtime, "RECYCLED-X")[0]
-
-    assert _descriptor(runtime, descriptor) == (0, 1, 64, recycled)
-    assert _pointer(runtime, "XMEM-HERE") == bump_frontier
     assert _pointer(runtime, "XMEM-FL") == 0
-    assert _execute(runtime, "B.DATA", descriptor) == (recycled,)
-    assert recycled != bump_frontier
-    assert _execute(runtime, "XMEM-ALLOT", 16) == (bump_frontier,)
+    pad = -_pointer(runtime, "XMEM-HERE") % 64
+    if pad:
+        _execute(runtime, "XMEM-ALLOT", pad)
+    tile = _pointer(runtime, "XMEM-HERE")
+    assert tile % 64 == 0
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (tile,)
+    assert _execute(runtime, "XMEM-ALLOT", 128) == (tile + 16,)
+    # A live block above keeps the freed one on the list.
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (tile + 144,)
+    assert _execute(runtime, "XMEM-FREE-BLOCK", tile + 16, 128) == ()
+    assert _pointer(runtime, "XMEM-HERE") == tile + 160
+
+    # The listed block holds 64 bytes from tile+64; its parts below and past
+    # them stay listed, and XMEM-HERE stays where it is.
+    runtime.evaluate(b"0 1 64 XBUFFER LISTED-X", source_name="listed-xbuffer")
+    listed = _execute(runtime, "LISTED-X")[0]
+    assert _descriptor(runtime, listed) == (0, 1, 64, tile + 64)
+    assert _execute(runtime, "B.DATA", listed) == (tile + 64,)
+    assert _free_list(runtime) == [(tile + 16, 48), (tile + 128, 16)]
+    assert _pointer(runtime, "XMEM-HERE") == tile + 160
+
+    # No listed block holds 64 more from a boundary, so the next buffer's
+    # data comes from the tail at tile+192, and the 32 bytes below that
+    # boundary are listed.
+    runtime.evaluate(b"0 1 64 XBUFFER TAIL-X", source_name="tail-xbuffer")
+    tail = _execute(runtime, "TAIL-X")[0]
+    assert _descriptor(runtime, tail) == (0, 1, 64, tile + 192)
+    assert _free_list(runtime) == [
+        (tile + 16, 48),
+        (tile + 128, 16),
+        (tile + 160, 32),
+    ]
+    assert _pointer(runtime, "XMEM-HERE") == tile + 256
 
 
 def test_hbw_constructor_failure_leaves_its_partial_descriptor_published() -> None:

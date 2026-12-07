@@ -854,10 +854,11 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `XMEM?` | `( -- flag )` | True when the reported size is positive as a signed cell. |
 | `XMEM-ALLOT` | `( u -- addr )` | Allocate a positive request, normalized to 16 bytes; abort on failure. |
 | `XMEM-ALLOT?` | `( u -- addr ior )` | Checked counterpart returning `(0,-1)` on failure. |
+| `XMEM-ALLOT-ALIGNED` | `( u align -- addr )` | Allocate a positive request, normalized to 16 bytes, starting on an *align* boundary; abort on failure. |
+| `XMEM-ALLOT-ALIGNED?` | `( u align -- addr ior )` | Checked counterpart returning `(0,-1)` on failure, which an *align* that is not a power of two of at least 16 also gets. |
 | `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize one caller-owned span, check it, and list it in address order, joined with the free blocks it touches; a joined block that ends at `XMEM-HERE` lowers `XMEM-HERE` instead, never below `XMEM-FLOOR`. |
 | `ALLOCATE` / `FREE` / `RESIZE` | standard | Prefer prefixed XMEM blocks when XMEM is present; otherwise retain the Bank-0 heap. |
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
-| `XMEM-TALIGN` | `( -- )` | Round `XMEM-HERE` up to a 64-byte boundary and list the bytes passed over as a free block, which does not go back to the tail; a boundary past `XMEM-LIMIT` leaves `XMEM-HERE` in place. |
 | `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base without wiping bytes, dropping the free blocks listed above that point and keeping those below it; a block that reaches past the floor keeps its part below. A dictionary index table above the floor is first bound again, in a kept free block that holds it or else at the floor, which rises past it. |
 | `XMEM-FLOOR-RAISE` | `( -- )` | Raise `XMEM-FLOOR` to `XMEM-HERE`, reading the one and writing the other under `HEAP-LOCK`, which protects every allocation made so far from `XMEM-RESET`. |
 | `XMEM-FREE` | `( -- u )` | Return the free tail above `XMEM-HERE`, which freed top blocks rejoin; listed free blocks are not included. |
@@ -865,15 +866,29 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 
 The free list runs in address order. A freed span joins the free block that
 ends where it starts and the one that starts where it ends, so no two listed
-blocks touch; `FREE` walks the list to the span's place. Allocation takes the
-first block that fits, which is the lowest, and splits it only when at least
-one 16-byte node remains. A joined block that ends at `XMEM-HERE` is not
-listed: `XMEM-HERE` moves down to its start, or to `XMEM-FLOOR` when that is
-higher, and only the part below the floor stays listed. `XMEM-HERE` is thus
-the top of the allocated span, not a high-water mark. `XMEM-TALIGN` lists the
-gap below the boundary it moves `XMEM-HERE` to through the same join, without
-giving it back, so the gap serves later requests and the next bump allocation
-starts on the boundary. Public XMEM allocations
+blocks touch; `FREE` walks the list to the span's place. A joined block that
+ends at `XMEM-HERE` is not listed: `XMEM-HERE` moves down to its start, or to
+`XMEM-FLOOR` when that is higher, and only the part below the floor stays
+listed. `XMEM-HERE` is thus the top of the allocated span, not a high-water
+mark.
+
+Allocation takes the first listed block that holds the request from a
+boundary of the alignment asked for, which is the lowest such block, and
+lists the parts of the block below and past the request in its place; every
+part left is a 16-byte node or more, since both ends lie on 16-byte
+boundaries. When no listed block holds it, the request starts at the first
+boundary at or above `XMEM-HERE`, and the bytes below that boundary are
+listed, joined with a free block that ends where they start as a freed span
+would be, but never given back to the tail, so they serve later requests. A
+request that fits nowhere returns `(0,-1)` with the list and `XMEM-HERE`
+unchanged. `XMEM-ALLOT`, `XMEM-ALLOT?` and `ALLOCATE` ask for no boundary,
+so a request takes the front of the first block big enough, or else starts at
+`XMEM-HERE`, and lists nothing below it. Every listed block starts on a
+16-byte boundary, and so does `XMEM-HERE` unless `USERLAND-INIT` has sealed
+the dictionary below a limit that is not on one; an aligned request then lists
+the bytes below its boundary from their first 16-byte boundary on, as whole
+nodes, and the bytes before that stay unlisted. `HEAP-LOCK` is held from the
+search to the last write. Public XMEM allocations
 carry an eight-byte total-size prefix. XMEM `RESIZE` allocates,
 copies the lesser of the recorded old usable size and new request, and frees
 the old block; allocation failure returns the original address and `-1`.
@@ -1297,10 +1312,11 @@ corresponding sections below and in `docs/simulator-contract.md`.
 
 Buffers are the core data container in KDOS. A buffer has a 4-cell (32-byte)
 descriptor and a contiguous data span. Alignment depends on the constructor:
-`BUFFER` and `HBW-BUFFER` align their data frontier to 64 bytes;
-`ARENA-BUFFER` rounds only to the Arena allocator's eight-byte alignment; and
-`XBUFFER` publishes the exact address returned by the external allocator. The registry is a
-linked list with no fixed slot limit, rather than a 16-entry table.
+`BUFFER` and `HBW-BUFFER` align their data frontier to 64 bytes; `XBUFFER`
+asks the external allocator for data on a 64-byte boundary, from a listed
+free block or from the tail; and `ARENA-BUFFER` rounds only to the Arena
+allocator's eight-byte alignment. The registry is a linked list with no fixed
+slot limit, rather than a 16-entry table.
 
 ### Buffer Descriptor Layout
 
@@ -1319,7 +1335,7 @@ Offset   Field         Meaning
 |------|-------------|-------------|
 | `BUFFER` | `( type width length "name" -- )` | Append the descriptor and 64-byte-align the data at dictionary `HERE`, register it, then define *name* as a constant containing the descriptor address. |
 | `HBW-BUFFER` | `( type width length "name" -- )` | Append the descriptor in the dictionary, 64-byte-align and allocate the data from HBW, register it, then define the descriptor constant. |
-| `XBUFFER` | `( type width length "name" -- )` | Append the descriptor in the dictionary, request external-memory data, and publish the address actually returned, including free-list reuse. |
+| `XBUFFER` | `( type width length "name" -- )` | Append the descriptor in the dictionary, allocate the data in external memory on a 64-byte boundary through `XMEM-ALLOT-ALIGNED`, register it, then define the descriptor constant. |
 | `ARENA-BUFFER` | `( type width length arena "name" -- )` | Allocate both descriptor and data from *arena*, register the descriptor, and define its constant. Data is rounded to eight bytes, not necessarily tile-aligned. |
 | `BUF-NTH` | `( n -- desc )` | Walk newest-first from `BUF-HEAD` and return the zero-based descriptor; *n* is not bounds-checked. |
 | `B.TYPE` | `( desc -- type )` | Read the buffer type field. |
@@ -1360,8 +1376,9 @@ only in the ordinary nonnegative, nonoverflowing size domain. `B.FILL` and
 the tile engine.
 
 `XBUFFER` and `HBW-BUFFER` store the exact address returned by their allocator.
-This matters when `XMEM-ALLOT` satisfies a request from its free list rather
-than the bump frontier. Both constructors remain nontransactional: allocation
+For `XBUFFER` that is a 64-byte boundary inside a listed free block, whose
+parts below and past the data stay listed, or the first boundary at or above
+`XMEM-HERE`. Both constructors remain nontransactional: allocation
 failure can leave partial dictionary state, but the descriptor's reserved
 data-address cell remains zero because publication follows successful
 allocation.

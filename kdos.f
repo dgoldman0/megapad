@@ -2154,8 +2154,10 @@ HBW-INIT      \ initialise at load time
 \
 \  Allocator for external RAM (HyperRAM / SDRAM) starting at
 \  EXT-MEM-BASE (typically 0x0010_0000, right after 1 MiB Bank 0).
-\  A request takes the first free block that fits, which is the lowest,
-\  or else advances XMEM-HERE.  A freed block is listed in address order
+\  A request takes the first free block that holds it, which is the
+\  lowest, or else advances XMEM-HERE.  It starts on a boundary of the
+\  alignment asked for, 16 bytes unless a caller asks for more, as XBUFFER
+\  asks for a 64-byte tile.  A freed block is listed in address order
 \  and joined with the free blocks on either side, as the Bank 0 heap
 \  joins its blocks (§1.1), so neighbours freed apart serve one larger
 \  request.
@@ -2167,8 +2169,8 @@ HBW-INIT      \ initialise at load time
 \  XMEM?        ( -- flag )     true if external memory is present
 \  XMEM-INIT    ( -- )          initialise ext mem allocator
 \  XMEM-ALLOT   ( u -- addr )   allocate u bytes, return start addr
+\  XMEM-ALLOT-ALIGNED ( u align -- addr )  the same at an align boundary
 \  XMEM-FREE-BLOCK ( addr u -- ) return a block of u bytes
-\  XMEM-TALIGN  ( -- )          align XMEM-HERE to 64-byte tile boundary
 \  XMEM-RESET   ( -- )          reclaim all ext mem above XMEM-FLOOR
 \  XMEM-FLOOR-RAISE ( -- )      raise XMEM-FLOOR to XMEM-HERE
 \  XMEM-FREE    ( -- u )        bytes remaining in ext mem
@@ -2198,6 +2200,7 @@ VARIABLE FL-PREV                     \ search scratch
 VARIABLE FL-CURR                     \ search scratch
 VARIABLE FL-NEED                     \ requested bytes during first-fit
 VARIABLE FL-PPREV                    \ free: the block before FL-PREV
+VARIABLE FL-MASK                     \ requested alignment less one
 
 \ The allocator's state, XMEM-HERE and XMEM-FLOOR with the free list and its
 \ search scratch, is shared by every core that allocates: KDOS's own words on core
@@ -2328,28 +2331,46 @@ DEFER _XMEM-FREE-SPAN-CHECK
         FL-PREV @ 8 + !
     THEN ;
 
-\ (XMEM-FL-FIND) ( u -- addr true | false )
-\   First-fit search of the address-ordered XMEM free-list.  A larger
-\   reclaimed block is split so a small allocation cannot strand the unused
-\   tail, which stays listed in its place.  The caller holds HEAP-LOCK.
-: (XMEM-FL-FIND)  ( u -- addr true | false )
-    FL-NEED !
+\ _XMEM-FL-CARVE ( lead -- addr )
+\   Take FL-NEED bytes, lead bytes into the free block FL-CURR, out of the
+\   block, which holds them, and return their address.  The lead bytes keep
+\   the block's node, the bytes past the span get a node of their own with
+\   the block's successor, and either part is listed in the block's place,
+\   so a request cannot strand them.  Both ends of the span lie on 16-byte
+\   boundaries, so a part left is a node or more.  The caller holds
+\   HEAP-LOCK.
+: _XMEM-FL-CARVE  ( lead -- addr )
+    FL-CURR @ @ OVER - FL-NEED @ -               ( lead past )
+    OVER FL-CURR @ + SWAP                         ( lead addr past )
+    ?DUP IF
+        OVER FL-NEED @ +  TUCK !                  ( lead addr node )
+        FL-CURR @ 8 + @ OVER 8 + !                ( lead addr node )
+    ELSE
+        FL-CURR @ 8 + @                           ( lead addr next )
+    THEN
+    ROT ?DUP IF                                   ( addr successor lead )
+        FL-CURR @ !  FL-CURR @ 8 + !
+    ELSE
+        _XMEM-FL-REPLACE
+    THEN ;
+
+\ (XMEM-FL-FIND) ( u mask -- addr true | false )
+\   First-fit search of the address-ordered XMEM free-list for u bytes that
+\   start on a boundary of mask+1 bytes: the lowest listed block that holds
+\   them gives them up through _XMEM-FL-CARVE.  A block smaller than u is
+\   passed over before the lead to its boundary is worked out; with the
+\   16-byte mask every listed block starts on one.  The caller holds
+\   HEAP-LOCK.
+: (XMEM-FL-FIND)  ( u mask -- addr true | false )
+    FL-MASK !  FL-NEED !
     0 FL-PREV !   XMEM-FL @ FL-CURR !
     BEGIN FL-CURR @ WHILE
         FL-CURR @ @ FL-NEED @ >= IF       \ curr.size >= need ?
-            FL-CURR @ @ FL-NEED @ -
-            DUP 16 >= IF
-                \ Keep the tail as a recyclable free block with the current
-                \ successor.  Normalized requests put its header at least
-                \ 16 bytes beyond the current node.
-                FL-CURR @ FL-NEED @ +
-                SWAP OVER !
-                FL-CURR @ 8 + @ OVER 8 + !
-                _XMEM-FL-REPLACE
-            ELSE
-                DROP FL-CURR @ 8 + @ _XMEM-FL-REPLACE
+            FL-CURR @ NEGATE FL-MASK @ AND               ( lead )
+            DUP FL-NEED @ +  FL-CURR @ @ U> 0= IF
+                _XMEM-FL-CARVE TRUE EXIT
             THEN
-            FL-CURR @ TRUE EXIT
+            DROP
         THEN
         FL-CURR @ FL-PREV !
         FL-CURR @ 8 + @ FL-CURR !
@@ -2371,32 +2392,68 @@ DEFER _XMEM-FREE-SPAN-CHECK
     THEN
     1 XMEM-INIT-DONE ! ;
 
-\ XMEM-ALLOT? ( u -- addr ior )  allocate u bytes from ext mem, or fail
-\   Rounds positive requests to 16 bytes, tries the free-list first
-\   (first-fit), then falls back to bump allocation, holding HEAP-LOCK for
-\   both.
-: XMEM-ALLOT?  ( u -- addr ior )
-    XMEM? 0= IF DROP 0 -1 EXIT THEN
-    DUP 0< OVER 0= OR IF DROP 0 -1 EXIT THEN
-    DUP XMEM-LIMIT @ EXT-MEM-BASE - > IF DROP 0 -1 EXIT THEN
-    _XMEM-NORMALIZE-SIZE
+\ (XMEM-ALLOT) ( u mask -- addr ior )  allocate u bytes from ext mem
+\   starting on a boundary of mask+1 bytes, or fail
+\   mask+1 is 1 for a plain request, or else a power of two of at least 16;
+\   u is rounded up to 16 bytes.  Holding HEAP-LOCK throughout, the request
+\   takes the lowest listed free block that holds u bytes from a boundary,
+\   whose parts below and past them stay listed, or else takes them from
+\   the first boundary at or above XMEM-HERE and lists the bytes below that
+\   boundary as a free block, joined with a free block that ends where they
+\   start.  When neither holds them it returns 0 -1 and changes nothing.
+: (XMEM-ALLOT)  ( u mask -- addr ior )
+    XMEM? 0= IF 2DROP 0 -1 EXIT THEN
+    OVER 0< 2 PICK 0= OR IF 2DROP 0 -1 EXIT THEN
+    OVER XMEM-LIMIT @ EXT-MEM-BASE - > IF 2DROP 0 -1 EXIT THEN
+    SWAP _XMEM-NORMALIZE-SIZE SWAP
     _XMEM-ACQUIRE
-    DUP (XMEM-FL-FIND) IF NIP 0 _XMEM-RELEASE EXIT THEN
-    \ Prove the request fits in the remaining span before adding it to the
-    \ bump pointer; base+size must never be used as the bounds check.
-    DUP XMEM-LIMIT @ XMEM-HERE @ - > IF
+    (XMEM-FL-FIND) IF 0 _XMEM-RELEASE EXIT THEN
+    \ Prove the bytes below the boundary and the span fit in the remaining
+    \ span before moving XMEM-HERE; base+size must never be used as the
+    \ bounds check.
+    XMEM-HERE @ NEGATE FL-MASK @ AND                       ( gap )
+    DUP FL-NEED @ + XMEM-LIMIT @ XMEM-HERE @ - > IF
         DROP 0 -1 _XMEM-RELEASE EXIT
     THEN
-    XMEM-HERE @ SWAP
-    OVER +
-    XMEM-HERE ! 0
-    _XMEM-RELEASE ;
+    XMEM-HERE @ TUCK +  DUP FL-NEED @ + XMEM-HERE !       ( here addr )
+    \ The bytes below the boundary lie under the new XMEM-HERE and above
+    \ every listed block, so the join cannot refuse them.  They are listed
+    \ from their first 16-byte boundary on, as whole nodes: USERLAND-INIT
+    \ can leave XMEM-HERE off one, and the bytes before it stay unlisted.
+    TUCK OVER - IF                                         ( addr here )
+        15 + -16 AND  2DUP - ?DUP IF
+            (XMEM-FL-JOIN) IF 2DROP ELSE (XMEM-FL-LINK) THEN
+        ELSE DROP THEN
+    ELSE DROP THEN
+    0 _XMEM-RELEASE ;
+
+\ XMEM-ALLOT? ( u -- addr ior )  allocate u bytes from ext mem, or fail
+\   (XMEM-ALLOT) asking for no boundary: the front of the first listed block
+\   big enough, or else XMEM-HERE.
+: XMEM-ALLOT?  ( u -- addr ior )
+    0 (XMEM-ALLOT) ;
+
+\ XMEM-ALLOT-ALIGNED? ( u align -- addr ior )  allocate u bytes from ext mem
+\   starting on an align boundary, or fail
+\   align is a power of two of at least 16; any other align is refused as a
+\   request that fits nowhere is.
+: XMEM-ALLOT-ALIGNED?  ( u align -- addr ior )
+    DUP 16 < OVER DUP 1- AND OR IF 2DROP 0 -1 EXIT THEN
+    1- (XMEM-ALLOT) ;
+
+\ _XMEM-ALLOT-CHECK ( u -- u )  abort a request no allocation can take
+: _XMEM-ALLOT-CHECK  ( u -- u )
+    XMEM? 0= ABORT" No external memory"
+    DUP 0< OVER 0= OR ABORT" Invalid ext mem size" ;
+
+\ XMEM-ALLOT-ALIGNED ( u align -- addr )  allocate u bytes from ext mem
+\   starting on an align boundary, or abort
+: XMEM-ALLOT-ALIGNED  ( u align -- addr )
+    SWAP _XMEM-ALLOT-CHECK SWAP XMEM-ALLOT-ALIGNED? ABORT" Ext mem overflow" ;
 
 \ XMEM-ALLOT ( u -- addr )  allocate u bytes from ext mem, or abort
 : XMEM-ALLOT  ( u -- addr )
-    XMEM? 0= ABORT" No external memory"
-    DUP 0< OVER 0= OR ABORT" Invalid ext mem size"
-    XMEM-ALLOT? ABORT" Ext mem overflow" ;
+    _XMEM-ALLOT-CHECK XMEM-ALLOT? ABORT" Ext mem overflow" ;
 
 \ =====================================================================
 \  §1.0b  Xmem-aware allocation dispatch
@@ -2469,22 +2526,6 @@ VARIABLE _RS-OLD   \ saved old-addr for xmem resize
 \   Resize a Bank 0 heap block.
 : DMA-RESIZE  ( a1 u -- a2 ior )
     (BANK0-RESIZE) ;
-
-\ XMEM-TALIGN ( -- )  align XMEM-HERE up to a 64-byte boundary
-\   The bytes it passes over become a free block, joined with a free block
-\   that ends where they start.  They are listed without going back to the
-\   tail, as a freed block that reaches XMEM-HERE would, so the next bump
-\   allocation starts on the boundary.  A boundary above XMEM-LIMIT leaves
-\   XMEM-HERE where it is.
-: XMEM-TALIGN  ( -- )
-    _XMEM-ACQUIRE
-    XMEM-HERE @ DUP 63 + -64 AND
-    2DUP = OVER XMEM-LIMIT @ U> OR IF 2DROP _XMEM-RELEASE EXIT THEN
-    \ The gap lies below the new XMEM-HERE and above every listed block, so
-    \ the join cannot refuse it.
-    DUP XMEM-HERE !  OVER -
-    (XMEM-FL-JOIN) IF 2DROP ELSE (XMEM-FL-LINK) THEN
-    _XMEM-RELEASE ;
 
 \ (XMEM-RESET) ( -- )  primitive external-memory bulk reset
 \   Lowers XMEM-HERE to XMEM-FLOOR, or to the base when no floor is set, so
@@ -3095,7 +3136,8 @@ VARIABLE BDESC
     BDESC @ CONSTANT ;
 
 \ XBUFFER ( type width length "name" -- )
-\   Like BUFFER, but allocates the data region in external memory.
+\   Like BUFFER, but allocates the data region in external memory, on a
+\   64-byte tile boundary as BUFFER and HBW-BUFFER align theirs.
 \   Descriptor stays in Bank 0 (dictionary); data in ext mem.
 \   Requires external memory (XMEM? must be true).
 : XBUFFER
@@ -3105,8 +3147,8 @@ VARIABLE BDESC
     DUP ,                     \ +16 store length
     BDESC @ B.WIDTH *         \ total data bytes
     0 ,                       \ +24 reserve cell for data_addr
-    XMEM-TALIGN               \ align ext mem pointer
-    XMEM-ALLOT BDESC @ 24 + ! \ allocate and publish returned address
+    64 XMEM-ALLOT-ALIGNED     \ allocate on a tile boundary
+    BDESC @ 24 + !            \ publish the returned address
 
     \ register
     BDESC @ (BUF-REG)

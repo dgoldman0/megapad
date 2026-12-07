@@ -820,16 +820,16 @@ reuse and splitting, the eight-byte public-allocation prefix, resize copying,
 Bank-0 DMA routing, reset floors, XBUF publication, and present/absent status
 output. No host allocation object replaces guest-visible links or metadata.
 
-Qualification covers normal owned pointers. The source's bounds checks are
-failure-atomic but do not prove allocation ownership, alignment, disjointness,
-or single free; interior and repeated frees can corrupt or cycle the list.
-Free-list bytes are also excluded from `XMEM-FREE` accounting. `FREE` treats
-every address at or above `MEM-SIZE` as XMEM, reset leaves stale bytes and
-pointers, `XMEM-TALIGN` may cross a nonaligned limit, and XBUF can leak an
-allocation if constant publication faults before the floor advances. The
-shared XMEM state is unsynchronized, and several raw/free/reset paths lack the
-documented core-0 guard. These are explicit source-contract gaps rather than
-hosted fixes.
+Qualification covers normal owned pointers. The shared XMEM state changes
+only under `HEAP-LOCK`, and an aligned allocation stays within a limit that is
+not on its boundary. The source's bounds checks are failure-atomic but do not
+prove allocation ownership: a repeated free, a misaligned free and a free that
+reaches into a listed block abort with the list unchanged, while a span inside
+a live block cannot be told from a valid return. Free-list bytes are also
+excluded from `XMEM-FREE` accounting. `FREE` treats every address at or above
+`MEM-SIZE` as XMEM, reset leaves stale bytes and pointers, and XBUF can leak
+an allocation if constant publication faults before the floor advances. These
+are explicit source-contract gaps rather than hosted fixes.
 
 The hosted and executable-emulator constructors use external size zero for an
 absent region; that meaning is normative for optional XMEM and HBW. Ordinary
@@ -1104,7 +1104,8 @@ Source discrepancies remain visible. `BUF-NTH` is unchecked;
 `ARENA-BUFFER` gives its data only eight-byte alignment; and Arena destruction
 unlinks a descriptor without reclaiming its link node or undefining its
 now-dangling constant. `XBUFFER` and `HBW-BUFFER` publish the address actually
-returned by their allocator, including an XMEM free-list reuse.
+returned by their allocator, on a 64-byte boundary; `XBUFFER`'s comes from a
+listed XMEM free block or from the tail.
 `ARENA-RESET` does no unregistration,
 and dictionary rollback after registration does not repair `BUF-HEAD` or
 `BUF-COUNT`.

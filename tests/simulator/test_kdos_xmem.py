@@ -29,14 +29,14 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2548.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2589.f"
 
 FIRST_LINE = 2151
-LAST_LINE = 2548
+LAST_LINE = 2589
 SLICE_SHA256 = (
-    "0a70a4a038fd6f741a6242b64684fda7100830883b0766ed99f5b635d6f7c8c9"
+    "ce3ba72052ff6d658bd356e14e8f4d31168692bd026a26098516108c59e3eb94"
 )
-SLICE_GIT_BLOB = "e3b5ed256d4148d03dca5d1631f9e8ef074c109f"
+SLICE_GIT_BLOB = "3793d24ade139c4e5eb028fd72a03b26b2a480ad"
 DEFINITIONS = (
     b"XMEM-HERE",
     b"XMEM-LIMIT",
@@ -47,6 +47,7 @@ DEFINITIONS = (
     b"FL-CURR",
     b"FL-NEED",
     b"FL-PPREV",
+    b"FL-MASK",
     b"HEAP-LOCK",
     b"_XMEM-ACQUIRE",
     b"_XMEM-RELEASE",
@@ -60,10 +61,15 @@ DEFINITIONS = (
     b"(XMEM-FL-INSERT)",
     b"XMEM-FREE-BLOCK",
     b"_XMEM-FL-REPLACE",
+    b"_XMEM-FL-CARVE",
     b"(XMEM-FL-FIND)",
     b"XMEM?",
     b"XMEM-INIT",
+    b"(XMEM-ALLOT)",
     b"XMEM-ALLOT?",
+    b"XMEM-ALLOT-ALIGNED?",
+    b"_XMEM-ALLOT-CHECK",
+    b"XMEM-ALLOT-ALIGNED",
     b"XMEM-ALLOT",
     b"ALLOCATE",
     b"FREE",
@@ -72,7 +78,6 @@ DEFINITIONS = (
     b"DMA-ALLOCATE",
     b"DMA-FREE",
     b"DMA-RESIZE",
-    b"XMEM-TALIGN",
     b"(XMEM-RESET)",
     b"XMEM-RESET",
     b"XMEM-FLOOR-RAISE",
@@ -87,7 +92,7 @@ CANONICAL_EXTERNAL_SIZE = 128 * (1 << 20)
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 17_256
+    assert len(source) == 19_654
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -180,7 +185,7 @@ def _free_list(runtime: MegaForthRuntime) -> list[tuple[int, int]]:
 def test_xmem_slice_is_exact_and_initializes_complete_ledger(
     loaded_xmem: MegaForthRuntime,
 ) -> None:
-    assert len(DEFINITIONS) == 41
+    assert len(DEFINITIONS) == 46
     for name in DEFINITIONS + BIOS_WORDS:
         assert loaded_xmem.find(name) is not None
 
@@ -462,15 +467,18 @@ def test_a_freed_top_block_goes_back_no_lower_than_the_floor() -> None:
 
 
 def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> None:
-    """Seeded random XMEM-ALLOT?, XMEM-TALIGN, XMEM-FREE-BLOCK, ALLOCATE and
-    FREE: after every step the list is in address order, no two listed
-    blocks touch, and the listed and the live blocks cover
-    [EXT-MEM-BASE, XMEM-HERE) exactly once."""
+    """Seeded random XMEM-ALLOT?, XMEM-ALLOT-ALIGNED?, XMEM-FREE-BLOCK,
+    ALLOCATE and FREE: after every step the list is in address order, no two
+    listed blocks touch, and the listed and the live blocks cover
+    [EXT-MEM-BASE, XMEM-HERE) exactly once.  Aligned requests are taken both
+    from listed blocks, whose parts below and past them stay listed, and
+    from the tail, whose bytes below the boundary are listed."""
 
     rng = random.Random(20261206)
     runtime = _small_xmem(1 << 16)
     live: dict[int, int] = {}
     public: dict[int, int] = {}
+    aligned_from = {"list": 0, "tail": 0}
     for step in range(300):
         if live and rng.random() < 0.45:
             block = rng.choice(sorted(live))
@@ -485,10 +493,19 @@ def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> N
             del live[block]
         else:
             request = rng.choice((1, 8, 16, 17, 24, 40, 64, 100, 256, 1000))
-            if rng.random() < 0.1:
-                # Align first, as XBUFFER does; the gap is listed.
-                assert _execute(runtime, "XMEM-TALIGN") == ()
-            if rng.random() < 0.5:
+            kind = rng.random()
+            if kind < 0.25:
+                align = rng.choice((32, 64, 128, 256))
+                here = _pointer(runtime, "XMEM-HERE")
+                block, status = _execute(
+                    runtime, "XMEM-ALLOT-ALIGNED?", request, align
+                )
+                if status:
+                    continue
+                assert block % align == 0, step
+                aligned_from["list" if block < here else "tail"] += 1
+                live[block] = (request + 15) & -16
+            elif kind < 0.6:
                 block, status = _execute(runtime, "XMEM-ALLOT?", request)
                 if status:
                     continue
@@ -508,6 +525,7 @@ def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> N
             assert block == here, step
             here = block + size
         assert here == _pointer(runtime, "XMEM-HERE"), step
+    assert aligned_from["list"] and aligned_from["tail"], aligned_from
 
 
 def test_dma_allocation_stays_in_bank0_when_public_heap_routes_to_xmem() -> None:
@@ -641,9 +659,11 @@ def test_absent_xmem_routes_public_allocation_and_xbuf_to_bank0() -> None:
     assert _pointer(runtime, "XMEM-LIMIT") == 0
     assert _execute(runtime, "XMEM-ALLOT?", 1) == (0, MASK64)
     assert _execute(runtime, "XMEM-ALLOT?", 0) == (0, MASK64)
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (0, MASK64)
     assert _execute(runtime, "XMEM-FREE") == (0,)
     _expect_abort(runtime, "XMEM-ALLOT", b"No external memory", 1)
     _expect_abort(runtime, "XMEM-ALLOT", b"No external memory", 0)
+    _expect_abort(runtime, "XMEM-ALLOT-ALIGNED", b"No external memory", 64, 64)
 
     allocated, status = _execute(runtime, "ALLOCATE", 24)
     assert status == 0
@@ -688,37 +708,82 @@ def test_xmem_status_reports_only_live_bump_tail_for_present_and_absent() -> Non
     )
 
 
-def test_xmem_alignment_lists_the_bytes_it_passes_over() -> None:
+def test_aligned_allocation_from_the_tail_lists_the_bytes_below_its_boundary() -> None:
     runtime = _small_xmem()
     first = _execute(runtime, "XMEM-ALLOT", 16)[0]
     assert first == EXTERNAL_BASE
-    assert _execute(runtime, "XMEM-TALIGN") == ()
     boundary = EXTERNAL_BASE + 64
-    assert _pointer(runtime, "XMEM-HERE") == boundary
-    # The 48 bytes passed over are listed, not given back to the tail.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (boundary, 0)
+    assert _pointer(runtime, "XMEM-HERE") == boundary + 64
+    # The 48 bytes below the boundary are listed, not given back to the tail.
     assert _free_list(runtime) == [(first + 16, 48)]
     assert runtime.spinlocks.owner(HEAP_LOCK) is None
-    # An aligned XMEM-HERE stays where it is.
-    assert _execute(runtime, "XMEM-TALIGN") == ()
-    assert _pointer(runtime, "XMEM-HERE") == boundary
+
+    # The listed block holds 16 bytes but no 16 from a 64-byte boundary, so
+    # the next aligned request comes from an XMEM-HERE already on one, which
+    # passes nothing over.  The aborting form returns the address alone.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED", 16, 64) == (boundary + 64,)
+    assert _pointer(runtime, "XMEM-HERE") == boundary + 80
     assert _free_list(runtime) == [(first + 16, 48)]
 
-    # A request the gap cannot hold starts on the boundary; one it can hold
-    # takes the gap.
-    tile = _execute(runtime, "XMEM-ALLOT", 64)[0]
-    assert tile == boundary
+    # A plain request the listed bytes can hold takes them.
     assert _execute(runtime, "XMEM-ALLOT", 48) == (first + 16,)
     assert _free_list(runtime) == []
 
-    # Freed, the block in the gap and the tile go back to the tail together.
+    # Freed, the blocks go back to the tail together.
     assert _execute(runtime, "XMEM-FREE-BLOCK", first + 16, 48) == ()
+    assert _execute(runtime, "XMEM-FREE-BLOCK", boundary + 64, 16) == ()
+    assert _pointer(runtime, "XMEM-HERE") == boundary + 64
     assert _free_list(runtime) == [(first + 16, 48)]
-    assert _execute(runtime, "XMEM-FREE-BLOCK", tile, 64) == ()
+    assert _execute(runtime, "XMEM-FREE-BLOCK", boundary, 64) == ()
     assert _pointer(runtime, "XMEM-HERE") == first + 16
     assert _free_list(runtime) == []
 
 
-def test_xmem_alignment_joins_its_gap_with_a_free_block_below() -> None:
+def test_aligned_allocation_carves_the_lowest_listed_block_that_holds_it() -> None:
+    base = EXTERNAL_BASE
+    assert base % 256 == 0
+    runtime = _small_xmem(0x400)
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (base,)
+    assert _execute(runtime, "XMEM-ALLOT", 64) == (base + 16,)
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (base + 80,)
+    assert _execute(runtime, "XMEM-ALLOT", 160) == (base + 96,)
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (base + 256,)
+    here = base + 272
+    assert _execute(runtime, "XMEM-FREE-BLOCK", base + 16, 64) == ()
+    assert _execute(runtime, "XMEM-FREE-BLOCK", base + 96, 160) == ()
+    assert _free_list(runtime) == [(base + 16, 64), (base + 96, 160)]
+
+    # The first block holds 64 bytes but not from a 64-byte boundary; the
+    # second holds them from base+128, and its parts below and past them
+    # stay listed in its place.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (base + 128, 0)
+    assert _free_list(runtime) == [
+        (base + 16, 64),
+        (base + 96, 32),
+        (base + 192, 64),
+    ]
+    # A block that starts on the boundary and holds the span exactly is
+    # taken whole; one too small is passed over.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (base + 192, 0)
+    assert _free_list(runtime) == [(base + 16, 64), (base + 96, 32)]
+    # Parts of one node each stay listed on both sides.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 32, 32) == (base + 32, 0)
+    assert _free_list(runtime) == [
+        (base + 16, 16),
+        (base + 64, 16),
+        (base + 96, 32),
+    ]
+    assert _pointer(runtime, "XMEM-HERE") == here
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+
+    # Plain requests take the parts first fit, as before.
+    assert _execute(runtime, "XMEM-ALLOT?", 16) == (base + 16, 0)
+    assert _execute(runtime, "XMEM-ALLOT?", 32) == (base + 96, 0)
+    assert _free_list(runtime) == [(base + 64, 16)]
+
+
+def test_aligned_allocation_joins_the_bytes_below_its_boundary_with_a_free_block() -> None:
     runtime = _small_xmem()
     assert _execute(runtime, "XMEM-ALLOT", 16) == (EXTERNAL_BASE,)
     second = _execute(runtime, "XMEM-ALLOT", 16)[0]
@@ -728,28 +793,80 @@ def test_xmem_alignment_joins_its_gap_with_a_free_block_below() -> None:
     assert _pointer(runtime, "XMEM-HERE") == second + 16
     assert _free_list(runtime) == [(second, 16)]
 
-    assert _execute(runtime, "XMEM-TALIGN") == ()
-    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 64
+    boundary = EXTERNAL_BASE + 64
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (boundary, 0)
+    assert _pointer(runtime, "XMEM-HERE") == boundary + 64
     assert _free_list(runtime) == [(second, 48)]
 
 
-def test_xmem_alignment_stays_within_a_nonaligned_limit() -> None:
+def test_xmem_here_off_a_node_boundary_keeps_plain_bumps_and_lists_whole_nodes() -> None:
+    # USERLAND-INIT leaves XMEM-HERE off a 16-byte boundary when it seals the
+    # dictionary below a limit that is off one, as test_kdos_userland's
+    # 17-byte geometry shows; stand that state up directly.
+    base = EXTERNAL_BASE
+    runtime = _small_xmem()
+    runtime.evaluate(b"EXT-MEM-BASE 1+ XMEM-HERE !\n", source_name="off-boundary")
+    # A plain request still starts at XMEM-HERE as it is.
+    assert _execute(runtime, "XMEM-ALLOT?", 16) == (base + 1, 0)
+    assert _pointer(runtime, "XMEM-HERE") == base + 17
+    # An aligned request starts on its boundary, and of the bytes below it
+    # only the whole nodes from their first 16-byte boundary on are listed.
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 16, 64) == (base + 64, 0)
+    assert _free_list(runtime) == [(base + 32, 32)]
+    assert _pointer(runtime, "XMEM-HERE") == base + 80
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+
+
+def test_aligned_allocation_refuses_what_does_not_fit_and_changes_nothing() -> None:
+    # The next boundary lies past a limit that is not on one.
     runtime = _small_xmem(63)
     assert _execute(runtime, "XMEM-ALLOT", 1) == (EXTERNAL_BASE,)
-    # The next boundary lies past XMEM-LIMIT, so XMEM-HERE stays put.
-    assert _execute(runtime, "XMEM-TALIGN") == ()
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 16, 64) == (0, MASK64)
     assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 16
     assert _free_list(runtime) == []
     assert _execute(runtime, "XMEM-FREE") == (47,)
     assert runtime.spinlocks.owner(HEAP_LOCK) is None
+    assert _execute(runtime, "XMEM-ALLOT?", 32) == (EXTERNAL_BASE + 16, 0)
 
-    # A boundary at XMEM-LIMIT itself is taken.
-    runtime = _small_xmem(64)
+    # The boundary lies below the limit but the span does not fit past it:
+    # the bytes below the boundary stay in the tail.
+    runtime = _small_xmem(100)
     assert _execute(runtime, "XMEM-ALLOT", 1) == (EXTERNAL_BASE,)
-    assert _execute(runtime, "XMEM-TALIGN") == ()
-    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 64
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (0, MASK64)
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 16
+    assert _free_list(runtime) == []
+    _expect_abort(runtime, "XMEM-ALLOT-ALIGNED", b"Ext mem overflow", 64, 64)
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 16
+
+    # A span that ends at XMEM-LIMIT itself is taken.
+    runtime = _small_xmem(128)
+    assert _execute(runtime, "XMEM-ALLOT", 1) == (EXTERNAL_BASE,)
+    assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 64, 64) == (
+        EXTERNAL_BASE + 64,
+        0,
+    )
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 128
     assert _free_list(runtime) == [(EXTERNAL_BASE + 16, 48)]
     assert _execute(runtime, "XMEM-FREE") == (0,)
+
+
+def test_aligned_allocation_refuses_bad_arguments_and_changes_nothing() -> None:
+    runtime = _small_xmem()
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (EXTERNAL_BASE,)
+    before = _pointer(runtime, "XMEM-HERE")
+    # An align that is not a power of two of at least 16 is refused.
+    for align in (0, 1, 8, 24, 48, 96, MASK64 & -64, MASK64):
+        assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", 16, align) == (0, MASK64)
+    for request in (0, MASK64, 0x201):
+        assert _execute(runtime, "XMEM-ALLOT-ALIGNED?", request, 64) == (0, MASK64)
+    assert _pointer(runtime, "XMEM-HERE") == before
+    assert _free_list(runtime) == []
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+    _expect_abort(runtime, "XMEM-ALLOT-ALIGNED", b"Invalid ext mem size", 0, 64)
+    _expect_abort(runtime, "XMEM-ALLOT-ALIGNED", b"Ext mem overflow", 0x201, 64)
+    _expect_abort(runtime, "XMEM-ALLOT-ALIGNED", b"Ext mem overflow", 16, 48)
+    assert _pointer(runtime, "XMEM-HERE") == before
+    assert _free_list(runtime) == []
 
 
 def test_xmem_pointer_and_free_list_are_shared_across_contexts() -> None:

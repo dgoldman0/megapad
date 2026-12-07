@@ -28,18 +28,18 @@ from tests.simulator.test_kdos_storage_block_volume import _variable
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-startup-10568-10607.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-startup-10610-10649.f"
 
-FIRST_LINE = 10568
-LAST_LINE = 10607
+FIRST_LINE = 10610
+LAST_LINE = 10649
 FIXTURE_BYTES = 1_398
 FIXTURE_SHA256 = (
     "d75984f7fd3d55cb8c573da5b9f494ff1c1e8bba32b3537fa2270669add3ca8a"
 )
 FIXTURE_GIT_BLOB = "1354db80222545647369729b93526831ff0a21ec"
-KDOS_BYTES = 377_287
+KDOS_BYTES = 379_752
 KDOS_SHA256 = (
-    "1ebfc1766070a0348f9eed541204f786127554f8e8b00638b5f99c70b2700ea7"
+    "f2a3ec482f4955b1ffd4fe07773f9720174d6d5421472aabe17bb82dcd04acf0"
 )
 
 HOSTED_WORD_FIXED_BYTES = 17

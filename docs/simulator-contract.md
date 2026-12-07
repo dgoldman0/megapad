@@ -1879,8 +1879,8 @@ later dictionary fault can leak an unprotected block. These are open KDOS
 contract gaps, not simulator-side repairs.
 
 Allocator variables, free-list links, search scratch, the resize scratch cell,
-and the floor are runtime-global. Raw XMEM allocation, free, alignment, and
-reset hold `HEAP-LOCK`, hardware spinlock 3, across their reads and writes of
+and the floor are runtime-global. Raw XMEM allocation, aligned or not, free
+and reset hold `HEAP-LOCK`, hardware spinlock 3, across their reads and writes of
 `XMEM-HERE`, the list and its scratch, so any core may call them, and
 `USERLAND-INIT` holds it from its read of `XMEM-HERE` until it has pushed
 `XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit. Every other
@@ -1896,9 +1896,14 @@ contract gap.
 
 The qualified geometry has a positive signed size below the next physical
 window and a nonwrapping base-plus-size. `XMEM?` uses signed `0>`.
-`XMEM-TALIGN` lists the gap it passes over as a free block and stays within a
-configured limit that is not 64-byte aligned: when the next boundary lies past
-the limit, `XMEM-HERE` stays where it is. The
+An aligned allocation (`XMEM-ALLOT-ALIGNED?`) takes its span from inside a
+listed block, whose parts below and past it stay listed, or from the first
+boundary at or above `XMEM-HERE`, listing the gap below that boundary as a
+free block from the gap's first 16-byte boundary on (`USERLAND-INIT` can leave
+`XMEM-HERE` off one, and the bytes before it stay unlisted); it stays within a
+configured limit that is not on a boundary:
+when the span does not fit below the limit, it returns `(0,-1)` and nothing
+changes. The
 public size guard also admits `0x7fff_ffff_ffff_fff0` before adding its
 eight-byte prefix even though subsequent 16-byte normalization cannot remain
 positive; ordinary sub-VRAM geometry rejects that request before the edge can
@@ -2097,7 +2102,8 @@ transaction. Descriptor fields, allocator movement, registry links/count, and
 the final named constant can consequently be only partly published when a
 later step fails. Width and length multiplication wraps as cell arithmetic and
 the source does not validate its documented type/width conventions.
-`BUFFER` and `HBW-BUFFER` align the selected data frontier to 64 bytes, while
+`BUFFER` and `HBW-BUFFER` align the selected data frontier to 64 bytes, and
+`XBUFFER` asks the XMEM allocator for a 64-byte boundary, while
 `ARENA-BUFFER` rounds its data request only to eight bytes. `B.PREVIEW` always
 reads 64 bytes in four rows and uses current `BASE`; it does not force hex or
 clip a short buffer. `B.TILES` adds 63 to the wrapped byte count and then uses
@@ -2105,7 +2111,8 @@ signed `/`, so its ceiling calculation is qualified only for ordinary
 nonnegative sizes that do not overflow either arithmetic step.
 
 `XBUFFER` and `HBW-BUFFER` publish the exact address returned by their
-allocator, including an address reused from the XMEM free list. Construction
+allocator. Both place their data on a 64-byte boundary; `XBUFFER` takes it
+from a listed XMEM free block or from the tail. Construction
 is still not transactional: an allocation failure can leave a partial
 descriptor whose data-address field remains zero. Arena destruction unlinks
 matching descriptors and decrements `BUF-COUNT`,

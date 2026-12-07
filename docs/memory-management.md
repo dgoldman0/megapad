@@ -187,11 +187,19 @@ so blocks freed apart serve one larger request later.  Subsequent
 falling back to the bump pointer. A joined block that ends at `XMEM-HERE`
 goes back to the bump tail instead of the list: `XMEM-HERE` moves down to its
 start, or to `XMEM-FLOOR` when that is higher, so it is the top of the
-allocated span rather than a high-water mark. `XMEM-TALIGN`, which rounds
-`XMEM-HERE` up to a 64-byte tile boundary for `XBUFFER`, lists the bytes it
-passes over the same way but without giving them back to the tail, so the
-gap serves later requests; a boundary past `XMEM-LIMIT` leaves `XMEM-HERE`
-where it is. Allocation and free sizes are normalized upward to 16 bytes,
+allocated span rather than a high-water mark.
+
+A request can also ask for a larger power-of-two alignment through
+`XMEM-ALLOT-ALIGNED?` and `XMEM-ALLOT-ALIGNED`, as `XBUFFER` asks for a
+64-byte tile boundary; `XMEM-ALLOT`, `XMEM-ALLOT?` and `ALLOCATE` take the
+same path asking for no boundary.
+The first listed block that holds the request from such a boundary gives it
+up, and the parts of the block below and past it stay listed. When no listed
+block holds it, the request starts at the first boundary at or above
+`XMEM-HERE`, and the bytes below that boundary are listed the way a freed
+span is, but without going back to the tail, so they serve later requests;
+a request that fits nowhere, a boundary past `XMEM-LIMIT` among them,
+changes nothing. Allocation and free sizes are normalized upward to 16 bytes,
 the size of a free-list node. First-fit reuse therefore splits only on
 recyclable boundaries: padding is temporary space owned by the live
 allocation and is recovered when the caller frees with its original request
@@ -592,17 +600,18 @@ silently destroy the free list, so their words are core-0 only.
 
 The external-memory allocator serializes its state instead. `XMEM-HERE`,
 `XMEM-FLOOR`, the XMEM free list and the list's search scratch (`FL-PREV`,
-`FL-CURR`, `FL-PPREV`, `FL-NEED`) change only while a core holds
-`HEAP-LOCK`, hardware spinlock 3: `XMEM-ALLOT?` holds it across its free-list
-search and its bump, `XMEM-FREE-BLOCK`, `XMEM-TALIGN` and `(XMEM-RESET)`
-across their writes, `XMEM-FLOOR-RAISE` from its read of `XMEM-HERE` to its
-write of the floor, and `USERLAND-INIT` from its read of `XMEM-HERE` until it
+`FL-CURR`, `FL-PPREV`, `FL-NEED`, `FL-MASK`) change only while a core holds
+`HEAP-LOCK`, hardware spinlock 3: `(XMEM-ALLOT)` holds it across its
+free-list search and its take from a listed block or the tail,
+`XMEM-FREE-BLOCK` and `(XMEM-RESET)` across their writes, `XMEM-FLOOR-RAISE`
+from its read of `XMEM-HERE` to its write of the floor, and `USERLAND-INIT` from its read of `XMEM-HERE` until it
 has pushed `XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit, so no
 allocation on another core lands in the dictionary zone; its refusals release
 the lock before they abort. `XBUF`, the dictionary index and the networking
 module raise the floor through `XMEM-FLOOR-RAISE`, so a free on another core
 cannot lower `XMEM-HERE` between the read and the write and leave the floor
-above it. `XMEM-ALLOT` allocates through `XMEM-ALLOT?`. Any core may allocate and
+above it. `XMEM-ALLOT?` and `XMEM-ALLOT-ALIGNED?` allocate through
+`(XMEM-ALLOT)`, and `XMEM-ALLOT` and `XMEM-ALLOT-ALIGNED` through those two. Any core may allocate and
 free through these words; system modules whose words run on any core, such
 as `chiplet.f`, take their memory this way. A caller must not hold
 `HEAP-LOCK` around one of them: the spinlock grants a lock its own core

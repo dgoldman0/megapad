@@ -31,12 +31,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-micro-clusters-8155-8262.f"
+    / "kdos-micro-clusters-8197-8304.f"
 )
 
-FIRST_LINE = 8155
-FIXTURE_LAST_LINE = 8262
-LAST_LINE = 8261
+FIRST_LINE = 8197
+FIXTURE_LAST_LINE = 8304
+LAST_LINE = 8303
 FIXTURE_BYTES = 3_755
 FIXTURE_SHA256 = (
     "ab779a33407b88f24c44bd058ce9c389e90531c80506ef0b16a6aab43c6062cc"

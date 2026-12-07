@@ -45357,14 +45357,20 @@ class TestKDOSExtMem(_KDOSTestBase):
         ])
         self.assertIn('-1', text)
 
-    def test_xmem_talign(self):
-        """XMEM-TALIGN aligns to 64-byte boundary."""
+    def test_xmem_allot_aligned(self):
+        """XMEM-ALLOT-ALIGNED? starts its block on a 64-byte boundary."""
         text = self._run_kdos([
-            '100 XMEM-ALLOT DROP',        # allot 100 bytes
-            'XMEM-TALIGN',
-            'XMEM-HERE @ 63 AND .',       # check low 6 bits are zero
+            '100 XMEM-ALLOT DROP',                  # leave XMEM-HERE off a tile
+            '200 64 XMEM-ALLOT-ALIGNED? .',         # ior, 0 when it allocates
+            '63 AND . CR',                          # the address's low 6 bits
         ])
-        self.assertIn('0 ', text.split('AND')[1])
+        import re
+        ior = re.search(r'(-?\d+)', text.split('ALIGNED? .')[1])
+        low = re.search(r'(-?\d+)', text.split('AND . CR')[1])
+        self.assertIsNotNone(ior)
+        self.assertIsNotNone(low)
+        self.assertEqual(int(ior.group(1)), 0)
+        self.assertEqual(int(low.group(1)), 0)
 
     def test_xmem_read_write(self):
         """Data can be stored in and read from ext mem."""
