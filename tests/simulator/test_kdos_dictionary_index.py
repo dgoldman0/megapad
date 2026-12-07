@@ -34,15 +34,15 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-dictionary-index-2540-2629.f"
+    / "kdos-dictionary-index-2550-2639.f"
 )
 
-FIRST_LINE = 2540
-LAST_LINE = 2629
+FIRST_LINE = 2550
+LAST_LINE = 2639
 SLICE_SHA256 = (
-    "425b806ade2c99d9ad45ef284ef8d495a8306ad93f8d6dc1d57a204042849c94"
+    "abb9bb1076d916d3b41231f1f29205268f077ef645dc7e00364be17915c16403"
 )
-SLICE_GIT_BLOB = "0bc84507237a4e30c8322405359a0f111c9a1b03"
+SLICE_GIT_BLOB = "6cd0ecddd3189641f5ebe2ee5fb3b9dd9399ec0f"
 DEFINITIONS = (
     b"_DICT-POW2-FLOOR",
     b"_DICT-INDEX-DONE",
@@ -66,7 +66,7 @@ CANONICAL_INDEX_SLOTS = 65_536
 CANONICAL_INDEX_BYTES = CANONICAL_INDEX_SLOTS * 16
 # The unique names in the dictionary once this slice has loaded: the hosted
 # core words and KDOS's definitions through the slice's last line.
-BOOT_NAMES = 807
+BOOT_NAMES = 808
 # A 4 MiB XMEM gives the boot table 2,048 slots, which hold the boot's names
 # below the three quarters at which the table doubles.
 GROWTH_EXTERNAL_SIZE = 4 << 20
@@ -75,7 +75,7 @@ GROWTH_BOOT_SLOTS = 2_048
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 4_136
+    assert len(source) == 4_120
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB

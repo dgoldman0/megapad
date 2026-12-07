@@ -859,8 +859,9 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
 | `XMEM-TALIGN` | `( -- )` | Round `XMEM-HERE` up to a 64-byte boundary and list the bytes passed over as a free block, which does not go back to the tail; a boundary past `XMEM-LIMIT` leaves `XMEM-HERE` in place. |
 | `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base without wiping bytes, dropping the free blocks listed above that point and keeping those below it; a block that reaches past the floor keeps its part below. A dictionary index table above the floor is first bound again, in a kept free block that holds it or else at the floor, which rises past it. |
+| `XMEM-FLOOR-RAISE` | `( -- )` | Raise `XMEM-FLOOR` to `XMEM-HERE`, reading the one and writing the other under `HEAP-LOCK`, which protects every allocation made so far from `XMEM-RESET`. |
 | `XMEM-FREE` | `( -- u )` | Return the free tail above `XMEM-HERE`, which freed top blocks rejoin; listed free blocks are not included. |
-| `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor, or use `CREATE ALLOT` without XMEM. |
+| `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor through `XMEM-FLOOR-RAISE`, or use `CREATE ALLOT` without XMEM. |
 
 The free list runs in address order. A freed span joins the free block that
 ends where it starts and the one that starts where it ends, so no two listed
@@ -892,7 +893,10 @@ hardware spinlock 3, which each word holds across its reads and writes of
 call them; `chiplet.f` allocates through them on whichever core runs its
 words. `USERLAND-INIT` holds the same lock from its read of `XMEM-HERE` until
 it has pushed `XMEM-HERE` and `XMEM-FLOOR` past the userland dictionary, so
-no allocation lands in the zone meanwhile. No caller holds `HEAP-LOCK` around one of them, because a same-core
+no allocation lands in the zone meanwhile, and `XMEM-FLOOR-RAISE` holds it
+from its read of `XMEM-HERE` to its write of the floor, so a free on another
+core cannot leave the floor above `XMEM-HERE`; `XBUF`, the dictionary index
+and the networking module raise the floor through it. No caller holds `HEAP-LOCK` around one of them, because a same-core
 reacquire adds no depth and the inner release would end the outer critical
 section. The XMEM branch of `ALLOCATE` keeps its core-0 guard and XMEM
 `FREE` reaches the locked raw free, while `RESIZE` writes shared scratch

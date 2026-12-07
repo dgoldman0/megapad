@@ -30,11 +30,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-mp64fs-free-5709-5743.f"
+    / "kdos-mp64fs-free-5719-5753.f"
 )
 
-FIRST_LINE = 5709
-LAST_LINE = 5743
+FIRST_LINE = 5719
+LAST_LINE = 5753
 SLICE_SHA256 = (
     "6ad3b135d3b2b69f651814349899f507d56dde4c876c8be9e0cd7aefd4a1d75c"
 )

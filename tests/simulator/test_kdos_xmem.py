@@ -16,7 +16,8 @@ from simulator.platform import (
     SYSINFO_EXTERNAL_SIZE,
     create_address_space,
 )
-from simulator.runtime import MegaForthRuntime
+from simulator.runtime import MegaForthRuntime, YieldedExecution
+from simulator.spinlocks import HostedSpinlockBank, SPINLOCK_ACQUIRED
 from tests.simulator.test_kdos_aes import (
     KDOS_GIT_BLOB,
     MEGAPAD_REVISION,
@@ -28,14 +29,14 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2538.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2548.f"
 
 FIRST_LINE = 2151
-LAST_LINE = 2538
+LAST_LINE = 2548
 SLICE_SHA256 = (
-    "0a8e2fa5187277da584e772e4e5cbbcfd8e24de39bd090fddc0001dce1959204"
+    "0a70a4a038fd6f741a6242b64684fda7100830883b0766ed99f5b635d6f7c8c9"
 )
-SLICE_GIT_BLOB = "c76921266d5f6e16b5b0eb195e95968da75a3ab7"
+SLICE_GIT_BLOB = "e3b5ed256d4148d03dca5d1631f9e8ef074c109f"
 DEFINITIONS = (
     b"XMEM-HERE",
     b"XMEM-LIMIT",
@@ -74,6 +75,7 @@ DEFINITIONS = (
     b"XMEM-TALIGN",
     b"(XMEM-RESET)",
     b"XMEM-RESET",
+    b"XMEM-FLOOR-RAISE",
     b"XMEM-FREE",
     b".XMEM",
     b"XBUF",
@@ -85,7 +87,7 @@ CANONICAL_EXTERNAL_SIZE = 128 * (1 << 20)
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 16_694
+    assert len(source) == 17_256
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -178,7 +180,7 @@ def _free_list(runtime: MegaForthRuntime) -> list[tuple[int, int]]:
 def test_xmem_slice_is_exact_and_initializes_complete_ledger(
     loaded_xmem: MegaForthRuntime,
 ) -> None:
-    assert len(DEFINITIONS) == 40
+    assert len(DEFINITIONS) == 41
     for name in DEFINITIONS + BIOS_WORDS:
         assert loaded_xmem.find(name) is not None
 
@@ -585,6 +587,45 @@ def test_xmem_reset_keeps_the_free_blocks_below_the_floor() -> None:
     assert _execute(runtime, "XMEM-ALLOT", 32) == (blocks[0],)
     assert _execute(runtime, "XMEM-ALLOT", 32) == (blocks[3],)
     assert _execute(runtime, "XMEM-ALLOT", 32) == (floor,)
+    assert _free_list(runtime) == []
+
+
+def test_floor_raise_waits_for_heap_lock_before_it_reads_xmem_here() -> None:
+    runtime = _small_xmem()
+    below, top = (_execute(runtime, "XMEM-ALLOT", 32)[0] for _ in range(2))
+    assert below == EXTERNAL_BASE
+    runtime.spinlocks = HostedSpinlockBank(core_count=2)
+    assert runtime.spinlocks.acquire(HEAP_LOCK, 1) == SPINLOCK_ACQUIRED
+
+    # While core 1 holds the allocator's lock, XMEM-FLOOR-RAISE on core 0
+    # waits in _XMEM-ACQUIRE before it has read XMEM-HERE or written the
+    # floor.
+    waiting = runtime.run_until_blocked(
+        "XMEM-FLOOR-RAISE",
+        quantum_steps=5_000,
+        step_budget=250_000,
+    )
+    assert isinstance(waiting, YieldedExecution)
+    assert [
+        runtime.dictionary.resolve(xt).name
+        for xt in runtime.suspended_call_chain()
+    ] == [b"_XMEM-ACQUIRE", b"XMEM-FLOOR-RAISE"]
+    assert _pointer(runtime, "XMEM-FLOOR") == 0
+    assert runtime.spinlocks.owner(HEAP_LOCK) == 1
+    runtime.cancel_suspension(waiting.suspension)
+    runtime.main_context.data.clear()
+
+    # Once a free has given the top block back and the lock is free, the
+    # floor rises to the lowered XMEM-HERE, not above it, so a reset leaves
+    # XMEM-HERE where the free put it.
+    runtime.spinlocks.release(HEAP_LOCK, 1)
+    assert _execute(runtime, "XMEM-FREE-BLOCK", top, 32) == ()
+    assert _pointer(runtime, "XMEM-HERE") == top
+    assert _execute(runtime, "XMEM-FLOOR-RAISE") == ()
+    assert _pointer(runtime, "XMEM-FLOOR") == top
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+    assert _execute(runtime, "XMEM-RESET") == ()
+    assert _pointer(runtime, "XMEM-HERE") == top
     assert _free_list(runtime) == []
 
 

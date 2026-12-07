@@ -2170,12 +2170,14 @@ HBW-INIT      \ initialise at load time
 \  XMEM-FREE-BLOCK ( addr u -- ) return a block of u bytes
 \  XMEM-TALIGN  ( -- )          align XMEM-HERE to 64-byte tile boundary
 \  XMEM-RESET   ( -- )          reclaim all ext mem above XMEM-FLOOR
+\  XMEM-FLOOR-RAISE ( -- )      raise XMEM-FLOOR to XMEM-HERE
 \  XMEM-FREE    ( -- u )        bytes remaining in ext mem
 \  .XMEM        ( -- )          display ext mem status
 
 \ XMEM-HERE is the top of the allocated span: [XMEM-HERE, XMEM-LIMIT) is
 \ free, and a freed block that ends at XMEM-HERE lowers it.  XMEM-FLOOR is
-\ the lowest it may go back to, by a free or by XMEM-RESET.
+\ the lowest it may go back to, by a free or by XMEM-RESET; XMEM-FLOOR-RAISE
+\ moves it up to XMEM-HERE.
 VARIABLE XMEM-HERE       0 XMEM-HERE !
 VARIABLE XMEM-LIMIT      0 XMEM-LIMIT !
 VARIABLE XMEM-INIT-DONE  0 XMEM-INIT-DONE !
@@ -2197,8 +2199,8 @@ VARIABLE FL-CURR                     \ search scratch
 VARIABLE FL-NEED                     \ requested bytes during first-fit
 VARIABLE FL-PPREV                    \ free: the block before FL-PREV
 
-\ The allocator's state, XMEM-HERE with the free list and its search
-\ scratch, is shared by every core that allocates: KDOS's own words on core
+\ The allocator's state, XMEM-HERE and XMEM-FLOOR with the free list and its
+\ search scratch, is shared by every core that allocates: KDOS's own words on core
 \ 0, and system modules whose words run on any core, such as chiplet.f.
 \ Each word that changes it holds HEAP-LOCK, hardware spinlock 3 (section
 \ 8.7), for the accesses the change makes, at most one walk of the free
@@ -2506,6 +2508,14 @@ VARIABLE _RS-OLD   \ saved old-addr for xmem resize
 DEFER XMEM-RESET
 ' (XMEM-RESET) IS XMEM-RESET
 
+\ XMEM-FLOOR-RAISE ( -- )  protect every allocation so far from XMEM-RESET
+\   Raises XMEM-FLOOR to XMEM-HERE, reading the one and writing the other
+\   under HEAP-LOCK.  A free on another core therefore cannot lower
+\   XMEM-HERE between the two and leave the floor above it, where a reset
+\   would raise XMEM-HERE to the floor and strand the span between.
+: XMEM-FLOOR-RAISE  ( -- )
+    _XMEM-ACQUIRE  XMEM-HERE @ XMEM-FLOOR !  _XMEM-RELEASE ;
+
 \ XMEM-FREE ( -- u )  bytes remaining in ext mem
 : XMEM-FREE  ( -- u )
     XMEM? IF XMEM-LIMIT @ XMEM-HERE @ - ELSE 0 THEN ;
@@ -2532,7 +2542,7 @@ XMEM-INIT      \ initialise at load time
 : XBUF  ( size "name" -- )
     XMEM? IF
         XMEM-ALLOT CONSTANT
-        XMEM-HERE @ XMEM-FLOOR !
+        XMEM-FLOOR-RAISE
     ELSE
         CREATE ALLOT
     THEN ;
@@ -2605,7 +2615,7 @@ VARIABLE _DICT-INDEX-GROW-XT  0 _DICT-INDEX-GROW-XT !
     OVER DICT-INDEX!                  ( slots status )
     DUP 1 = ABORT" BIOS rejected dictionary index"
     DROP                              ( slots ; status 0 or safe status 2 )
-    XMEM-HERE @ XMEM-FLOOR !
+    XMEM-FLOOR-RAISE
     _DICT-INDEX-WATERMARK _DICT-INDEX-ARM ;
 
 _DICT-INDEX-INIT
@@ -2624,7 +2634,7 @@ _DICT-INDEX-INIT
     (XMEM-RESET)
     DUP 16 * XMEM-ALLOT? IF 2DROP EXIT THEN    ( slots base )
     SWAP DICT-INDEX! DROP
-    XMEM-HERE @ XMEM-FLOOR ! ;
+    XMEM-FLOOR-RAISE ;
 
 ' _DICT-XMEM-RESET IS XMEM-RESET
 

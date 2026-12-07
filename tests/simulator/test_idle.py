@@ -29,9 +29,9 @@ from simulator.runtime import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).parent / "fixtures" / "kdos-idle-3004-3018.f"
-FIRST_LINE = 3004
-LAST_LINE = 3018
+FIXTURE = Path(__file__).parent / "fixtures" / "kdos-idle-3014-3028.f"
+FIRST_LINE = 3014
+LAST_LINE = 3028
 SOURCE_SHA256 = "a2f9030f6bf1f3e1bd7c17dfcbd9695b2b6ae844844da48c322ee01ba3a0ab7c"
 SOURCE_GIT_BLOB = "1d89babfba5514cd1b969aca4ee7a9e9b0f37f70"
 

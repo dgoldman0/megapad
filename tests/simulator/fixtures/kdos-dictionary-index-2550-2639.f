@@ -66,7 +66,7 @@ VARIABLE _DICT-INDEX-GROW-XT  0 _DICT-INDEX-GROW-XT !
     OVER DICT-INDEX!                  ( slots status )
     DUP 1 = ABORT" BIOS rejected dictionary index"
     DROP                              ( slots ; status 0 or safe status 2 )
-    XMEM-HERE @ XMEM-FLOOR !
+    XMEM-FLOOR-RAISE
     _DICT-INDEX-WATERMARK _DICT-INDEX-ARM ;
 
 _DICT-INDEX-INIT
@@ -85,6 +85,6 @@ _DICT-INDEX-INIT
     (XMEM-RESET)
     DUP 16 * XMEM-ALLOT? IF 2DROP EXIT THEN    ( slots base )
     SWAP DICT-INDEX! DROP
-    XMEM-HERE @ XMEM-FLOOR ! ;
+    XMEM-FLOOR-RAISE ;
 
 ' _DICT-XMEM-RESET IS XMEM-RESET

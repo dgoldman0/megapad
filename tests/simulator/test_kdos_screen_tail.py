@@ -28,11 +28,11 @@ from tests.simulator.test_kdos_storage_block_volume import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-screen-tail-9023-9252.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-screen-tail-9033-9262.f"
 
-FIRST_LINE = 9023
-FIXTURE_LAST_LINE = 9252
-LAST_LINE = 9251
+FIRST_LINE = 9033
+FIXTURE_LAST_LINE = 9262
+LAST_LINE = 9261
 FIXTURE_BYTES = 7_844
 FIXTURE_SHA256 = (
     "b4b1421ed629128bdbfd0b63870cdd57707407659140765a97689ed6afb04726"

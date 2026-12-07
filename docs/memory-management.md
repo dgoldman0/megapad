@@ -228,8 +228,11 @@ barrier for persistent XBUF or dictionary-index storage.
 **Floor protection:** `XMEM-FLOOR` is the lowest address to which the bump
 allocator may reset, and the lowest to which a freed top block lowers
 `XMEM-HERE`. Before userland it protects persistent kernel XMEM
-allocations; userland initialization advances it to `U-DICT-LIMIT`, thereby
-protecting both those earlier objects and the complete dictionary interval.
+allocations: `XBUF`, the dictionary index and the networking module call
+`XMEM-FLOOR-RAISE ( -- )`, which raises the floor to `XMEM-HERE` under
+`HEAP-LOCK`, once their storage is allocated. Userland initialization advances
+it to `U-DICT-LIMIT`, thereby protecting both those earlier objects and the
+complete dictionary interval.
 The public `XMEM-RESET` is a deferred checked action whose underlying
 primitive never reclaims below the floor. KDOS's action keeps the dictionary
 index bound: a table that grew above the floor is bound again, in a free
@@ -588,14 +591,18 @@ Two cores running them at once would corrupt these variables and
 silently destroy the free list, so their words are core-0 only.
 
 The external-memory allocator serializes its state instead. `XMEM-HERE`,
-the XMEM free list and the list's search scratch (`FL-PREV`, `FL-CURR`,
-`FL-PPREV`, `FL-NEED`) change only while a core holds `HEAP-LOCK`, hardware
-spinlock 3: `XMEM-ALLOT?` holds it across its free-list search and its bump,
-`XMEM-FREE-BLOCK`, `XMEM-TALIGN` and `(XMEM-RESET)` across their writes, and
-`USERLAND-INIT` from its read of `XMEM-HERE` until it has pushed `XMEM-HERE`
-and `XMEM-FLOOR` to the sealed dictionary limit, so no allocation on another
-core lands in the dictionary zone; its refusals release the lock before they
-abort. `XMEM-ALLOT` allocates through `XMEM-ALLOT?`. Any core may allocate and
+`XMEM-FLOOR`, the XMEM free list and the list's search scratch (`FL-PREV`,
+`FL-CURR`, `FL-PPREV`, `FL-NEED`) change only while a core holds
+`HEAP-LOCK`, hardware spinlock 3: `XMEM-ALLOT?` holds it across its free-list
+search and its bump, `XMEM-FREE-BLOCK`, `XMEM-TALIGN` and `(XMEM-RESET)`
+across their writes, `XMEM-FLOOR-RAISE` from its read of `XMEM-HERE` to its
+write of the floor, and `USERLAND-INIT` from its read of `XMEM-HERE` until it
+has pushed `XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit, so no
+allocation on another core lands in the dictionary zone; its refusals release
+the lock before they abort. `XBUF`, the dictionary index and the networking
+module raise the floor through `XMEM-FLOOR-RAISE`, so a free on another core
+cannot lower `XMEM-HERE` between the read and the write and leave the floor
+above it. `XMEM-ALLOT` allocates through `XMEM-ALLOT?`. Any core may allocate and
 free through these words; system modules whose words run on any core, such
 as `chiplet.f`, take their memory this way. A caller must not hold
 `HEAP-LOCK` around one of them: the spinlock grants a lock its own core

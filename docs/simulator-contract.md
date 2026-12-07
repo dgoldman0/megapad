@@ -1883,13 +1883,16 @@ and the floor are runtime-global. Raw XMEM allocation, free, alignment, and
 reset hold `HEAP-LOCK`, hardware spinlock 3, across their reads and writes of
 `XMEM-HERE`, the list and its scratch, so any core may call them, and
 `USERLAND-INIT` holds it from its read of `XMEM-HERE` until it has pushed
-`XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit. A `SPIN@` that
-finds the lock busy ends the hosted core's turn. The public XMEM `ALLOCATE`
-branch also checks `?CORE0`, and XMEM `FREE` reaches the locked raw free,
-while XMEM `RESIZE` writes `_RS-OLD` before its nested allocation reaches the
-guard, and `XBUF`, the dictionary index and the networking module copy
-`XMEM-HERE` into `XMEM-FLOOR` without the lock; both remain open KDOS
-contract gaps.
+`XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit. Every other
+write of the floor goes through `XMEM-FLOOR-RAISE`, which reads `XMEM-HERE`
+and stores it in `XMEM-FLOOR` under the lock: `XBUF`, the dictionary index's
+initializer and reset action, and the networking module's table and
+credential-pool setup raise the floor that way, so a free on another core
+cannot leave the floor above `XMEM-HERE`. A `SPIN@` that finds the lock busy
+ends the hosted core's turn. The public XMEM `ALLOCATE` branch also checks
+`?CORE0`, and XMEM `FREE` reaches the locked raw free, while XMEM `RESIZE`
+writes `_RS-OLD` before its nested allocation reaches the guard, an open KDOS
+contract gap.
 
 The qualified geometry has a positive signed size below the next physical
 window and a nonwrapping base-plus-size. `XMEM?` uses signed `0>`.
