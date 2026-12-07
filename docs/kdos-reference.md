@@ -857,7 +857,7 @@ region. Load-time `XMEM-INIT` snapshots that geometry into `XMEM-HERE` and
 | `XMEM-FREE-BLOCK` | `( addr u -- )` | Normalize one caller-owned span, check it, and list it in address order, joined with the free blocks it touches; a joined block that ends at `XMEM-HERE` lowers `XMEM-HERE` instead, never below `XMEM-FLOOR`. |
 | `ALLOCATE` / `FREE` / `RESIZE` | standard | Prefer prefixed XMEM blocks when XMEM is present; otherwise retain the Bank-0 heap. |
 | `DMA-ALLOCATE` / `DMA-FREE` / `DMA-RESIZE` | standard | Always use the Bank-0 heap. |
-| `XMEM-TALIGN` | `( -- )` | Round the bump pointer upward to 64 bytes without a limit check. |
+| `XMEM-TALIGN` | `( -- )` | Round `XMEM-HERE` up to a 64-byte boundary and list the bytes passed over as a free block, which does not go back to the tail; a boundary past `XMEM-LIMIT` leaves `XMEM-HERE` in place. |
 | `XMEM-RESET` | `( -- )` | Reset to `XMEM-FLOOR` or the base without wiping bytes, dropping the free blocks listed above that point and keeping those below it; a block that reaches past the floor keeps its part below. A dictionary index table above the floor is first bound again, in a kept free block that holds it or else at the floor, which rises past it. |
 | `XMEM-FREE` | `( -- u )` | Return the free tail above `XMEM-HERE`, which freed top blocks rejoin; listed free blocks are not included. |
 | `XBUF` | `( u "name" -- )` | Allocate a persistent XMEM constant and advance the floor, or use `CREATE ALLOT` without XMEM. |
@@ -869,7 +869,10 @@ first block that fits, which is the lowest, and splits it only when at least
 one 16-byte node remains. A joined block that ends at `XMEM-HERE` is not
 listed: `XMEM-HERE` moves down to its start, or to `XMEM-FLOOR` when that is
 higher, and only the part below the floor stays listed. `XMEM-HERE` is thus
-the top of the allocated span, not a high-water mark. Public XMEM allocations
+the top of the allocated span, not a high-water mark. `XMEM-TALIGN` lists the
+gap below the boundary it moves `XMEM-HERE` to through the same join, without
+giving it back, so the gap serves later requests and the next bump allocation
+starts on the boundary. Public XMEM allocations
 carry an eight-byte total-size prefix. XMEM `RESIZE` allocates,
 copies the lesser of the recorded old usable size and new request, and frees
 the old block; allocation failure returns the original address and `-1`.
@@ -895,7 +898,7 @@ before its nested allocation guard, a discrepancy that remains open.
 
 `XBUF` allocation precedes constant publication and floor advancement, so a
 dictionary fault in between can leak an unprotected block. Reset does not
-revoke stale pointers. `XMEM-TALIGN` can cross a nonaligned configured limit.
+revoke stale pointers.
 The hosted and executable-emulator zero-size profiles mean absence; this is
 the locked meaning for optional XMEM and HBW. The RTL parameter value zero
 currently selects the maximum window up to VRAM, a deferred RTL implementation

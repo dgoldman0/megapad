@@ -2238,23 +2238,23 @@ DEFER _XMEM-FREE-SPAN-CHECK
 : _XMEM-FL-CELL  ( block -- cell )
     ?DUP IF 8 + ELSE XMEM-FL THEN ;
 
-\ (XMEM-FL-INSERT) ( addr size -- code )
-\   List a normalized span, joined with the free blocks it touches; when
-\   the joined block ends at XMEM-HERE, lower XMEM-HERE to its start, or to
-\   XMEM-FLOOR when that is higher, and list only the part below.  The code
-\   is 0 when the span is taken back, 1 when it does not lie below
-\   XMEM-HERE, and 2 when a free block overlaps it, as one does after a
-\   double free or the free of a span inside a free block.  A refusal
-\   changes nothing.  The caller holds HEAP-LOCK.
-: (XMEM-FL-INSERT)  ( addr size -- code )
+\ (XMEM-FL-JOIN) ( addr size -- addr' size' code )
+\   Check a normalized span against XMEM-HERE and the free blocks beside
+\   it, and join it with the free blocks it touches.  Code 0 leaves the
+\   joined block, with FL-PREV and FL-CURR at the free blocks below and
+\   above it.  Code 1, when the span does not lie below XMEM-HERE, and
+\   code 2, when a free block overlaps it, as one does after a double free
+\   or the free of a span inside a free block, leave the span as it came.
+\   Nothing is written to the list.  The caller holds HEAP-LOCK.
+: (XMEM-FL-JOIN)  ( addr size -- addr' size' code )
     \ A returned block must lie in the span allocated so far.  This rejects
     \ manufactured future free-list nodes before USERLAND-INIT as well as
     \ after the dictionary/general-XMEM partition is sealed.
-    OVER XMEM-HERE @ U< 0= IF 2DROP 1 EXIT THEN
-    2DUP SWAP XMEM-HERE @ SWAP - U> IF 2DROP 1 EXIT THEN
+    OVER XMEM-HERE @ U< 0= IF 1 EXIT THEN
+    2DUP SWAP XMEM-HERE @ SWAP - U> IF 1 EXIT THEN
     OVER (XMEM-FL-SEEK)
-    FL-CURR @ ?DUP IF 2 PICK - OVER U< IF 2DROP 2 EXIT THEN THEN
-    FL-PREV @ ?DUP IF DUP @ + 2 PICK U> IF 2DROP 2 EXIT THEN THEN
+    FL-CURR @ ?DUP IF 2 PICK - OVER U< IF 2 EXIT THEN THEN
+    FL-PREV @ ?DUP IF DUP @ + 2 PICK U> IF 2 EXIT THEN THEN
     \ Join the block that starts where the span ends ...
     FL-CURR @ ?DUP IF
         >R 2DUP + R@ = IF R@ @ + R> 8 + @ FL-CURR ! ELSE R> DROP THEN
@@ -2265,13 +2265,30 @@ DEFER _XMEM-FREE-SPAN-CHECK
             ROT DROP TUCK @ +  FL-PPREV @ FL-PREV !
         ELSE DROP THEN
     THEN
+    0 ;
+
+\ (XMEM-FL-LINK) ( addr size -- )
+\   List a block that (XMEM-FL-JOIN) left, between FL-PREV and FL-CURR.  A
+\   size of 0 lists nothing and only unlinks the free blocks it joined.
+\   The caller holds HEAP-LOCK.
+: (XMEM-FL-LINK)  ( addr size -- )
+    ?DUP 0= IF DROP FL-CURR @ FL-PREV @ _XMEM-FL-CELL ! EXIT THEN
+    OVER !  FL-CURR @ OVER 8 + !  FL-PREV @ _XMEM-FL-CELL ! ;
+
+\ (XMEM-FL-INSERT) ( addr size -- code )
+\   Take a normalized span back: join it as (XMEM-FL-JOIN) does, with the
+\   same code.  When the joined block ends at XMEM-HERE, lower XMEM-HERE to
+\   its start, or to XMEM-FLOOR when that is higher, and list only the part
+\   below; list any other joined block whole.  A refusal changes nothing.
+\   The caller holds HEAP-LOCK.
+: (XMEM-FL-INSERT)  ( addr size -- code )
+    (XMEM-FL-JOIN) ?DUP IF NIP NIP EXIT THEN
     \ A block that ends at XMEM-HERE goes back above the list.
     2DUP + XMEM-HERE @ = IF
         OVER XMEM-FLOOR @ MAX
         DUP 3 PICK 3 PICK + U< IF DUP XMEM-HERE ! NIP OVER - ELSE DROP THEN
     THEN
-    ?DUP 0= IF DROP FL-CURR @ FL-PREV @ _XMEM-FL-CELL ! 0 EXIT THEN
-    OVER !  FL-CURR @ OVER 8 + !  FL-PREV @ _XMEM-FL-CELL !  0 ;
+    (XMEM-FL-LINK) 0 ;
 
 \ XMEM-FREE-BLOCK ( addr size -- )  return a block to the XMEM free-list
 \   Validates that addr is 16-byte aligned and falls within
@@ -2451,9 +2468,21 @@ VARIABLE _RS-OLD   \ saved old-addr for xmem resize
 : DMA-RESIZE  ( a1 u -- a2 ior )
     (BANK0-RESIZE) ;
 
-\ XMEM-TALIGN ( -- )  align XMEM-HERE up to 64-byte boundary
+\ XMEM-TALIGN ( -- )  align XMEM-HERE up to a 64-byte boundary
+\   The bytes it passes over become a free block, joined with a free block
+\   that ends where they start.  They are listed without going back to the
+\   tail, as a freed block that reaches XMEM-HERE would, so the next bump
+\   allocation starts on the boundary.  A boundary above XMEM-LIMIT leaves
+\   XMEM-HERE where it is.
 : XMEM-TALIGN  ( -- )
-    _XMEM-ACQUIRE  XMEM-HERE @  63 + -64 AND  XMEM-HERE !  _XMEM-RELEASE ;
+    _XMEM-ACQUIRE
+    XMEM-HERE @ DUP 63 + -64 AND
+    2DUP = OVER XMEM-LIMIT @ U> OR IF 2DROP _XMEM-RELEASE EXIT THEN
+    \ The gap lies below the new XMEM-HERE and above every listed block, so
+    \ the join cannot refuse it.
+    DUP XMEM-HERE !  OVER -
+    (XMEM-FL-JOIN) IF 2DROP ELSE (XMEM-FL-LINK) THEN
+    _XMEM-RELEASE ;
 
 \ (XMEM-RESET) ( -- )  primitive external-memory bulk reset
 \   Lowers XMEM-HERE to XMEM-FLOOR, or to the base when no floor is set, so

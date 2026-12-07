@@ -1888,8 +1888,10 @@ source/enforcement discrepancy rather than claiming every shared operation is
 self-guarded.
 
 The qualified geometry has a positive signed size below the next physical
-window and a nonwrapping base-plus-size. `XMEM?` uses signed `0>`, and
-`XMEM-TALIGN` can advance beyond a non-64-byte-aligned configured limit. The
+window and a nonwrapping base-plus-size. `XMEM?` uses signed `0>`.
+`XMEM-TALIGN` lists the gap it passes over as a free block and stays within a
+configured limit that is not 64-byte aligned: when the next boundary lies past
+the limit, `XMEM-HERE` stays where it is. The
 public size guard also admits `0x7fff_ffff_ffff_fff0` before adding its
 eight-byte prefix even though subsequent 16-byte normalization cannot remain
 positive; ordinary sub-VRAM geometry rejects that request before the edge can

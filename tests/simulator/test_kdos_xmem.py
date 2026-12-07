@@ -28,14 +28,14 @@ from tests.simulator.test_kdos_x25519 import _execute
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2509.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-xmem-2151-2538.f"
 
 FIRST_LINE = 2151
-LAST_LINE = 2509
+LAST_LINE = 2538
 SLICE_SHA256 = (
-    "31e004f7f81911ce78b7109525ef686f6bc8932ada121978ef98846c612b5979"
+    "0a8e2fa5187277da584e772e4e5cbbcfd8e24de39bd090fddc0001dce1959204"
 )
-SLICE_GIT_BLOB = "2d9a68548e2e78500b710770fbda016a90361178"
+SLICE_GIT_BLOB = "c76921266d5f6e16b5b0eb195e95968da75a3ab7"
 DEFINITIONS = (
     b"XMEM-HERE",
     b"XMEM-LIMIT",
@@ -54,6 +54,8 @@ DEFINITIONS = (
     b"_XMEM-NORMALIZE-SIZE",
     b"(XMEM-FL-SEEK)",
     b"_XMEM-FL-CELL",
+    b"(XMEM-FL-JOIN)",
+    b"(XMEM-FL-LINK)",
     b"(XMEM-FL-INSERT)",
     b"XMEM-FREE-BLOCK",
     b"_XMEM-FL-REPLACE",
@@ -83,7 +85,7 @@ CANONICAL_EXTERNAL_SIZE = 128 * (1 << 20)
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 15_362
+    assert len(source) == 16_694
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -176,7 +178,7 @@ def _free_list(runtime: MegaForthRuntime) -> list[tuple[int, int]]:
 def test_xmem_slice_is_exact_and_initializes_complete_ledger(
     loaded_xmem: MegaForthRuntime,
 ) -> None:
-    assert len(DEFINITIONS) == 38
+    assert len(DEFINITIONS) == 40
     for name in DEFINITIONS + BIOS_WORDS:
         assert loaded_xmem.find(name) is not None
 
@@ -458,10 +460,10 @@ def test_a_freed_top_block_goes_back_no_lower_than_the_floor() -> None:
 
 
 def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> None:
-    """Seeded random XMEM-ALLOT?, XMEM-FREE-BLOCK, ALLOCATE and FREE: after
-    every step the list is in address order, no two listed blocks touch,
-    and the listed and the live blocks cover [EXT-MEM-BASE, XMEM-HERE)
-    exactly once."""
+    """Seeded random XMEM-ALLOT?, XMEM-TALIGN, XMEM-FREE-BLOCK, ALLOCATE and
+    FREE: after every step the list is in address order, no two listed
+    blocks touch, and the listed and the live blocks cover
+    [EXT-MEM-BASE, XMEM-HERE) exactly once."""
 
     rng = random.Random(20261206)
     runtime = _small_xmem(1 << 16)
@@ -481,6 +483,9 @@ def test_random_frees_keep_free_and_live_blocks_tiling_the_allocated_span() -> N
             del live[block]
         else:
             request = rng.choice((1, 8, 16, 17, 24, 40, 64, 100, 256, 1000))
+            if rng.random() < 0.1:
+                # Align first, as XBUFFER does; the gap is listed.
+                assert _execute(runtime, "XMEM-TALIGN") == ()
             if rng.random() < 0.5:
                 block, status = _execute(runtime, "XMEM-ALLOT?", request)
                 if status:
@@ -642,12 +647,68 @@ def test_xmem_status_reports_only_live_bump_tail_for_present_and_absent() -> Non
     )
 
 
-def test_xmem_alignment_can_cross_a_nonaligned_limit() -> None:
+def test_xmem_alignment_lists_the_bytes_it_passes_over() -> None:
+    runtime = _small_xmem()
+    first = _execute(runtime, "XMEM-ALLOT", 16)[0]
+    assert first == EXTERNAL_BASE
+    assert _execute(runtime, "XMEM-TALIGN") == ()
+    boundary = EXTERNAL_BASE + 64
+    assert _pointer(runtime, "XMEM-HERE") == boundary
+    # The 48 bytes passed over are listed, not given back to the tail.
+    assert _free_list(runtime) == [(first + 16, 48)]
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+    # An aligned XMEM-HERE stays where it is.
+    assert _execute(runtime, "XMEM-TALIGN") == ()
+    assert _pointer(runtime, "XMEM-HERE") == boundary
+    assert _free_list(runtime) == [(first + 16, 48)]
+
+    # A request the gap cannot hold starts on the boundary; one it can hold
+    # takes the gap.
+    tile = _execute(runtime, "XMEM-ALLOT", 64)[0]
+    assert tile == boundary
+    assert _execute(runtime, "XMEM-ALLOT", 48) == (first + 16,)
+    assert _free_list(runtime) == []
+
+    # Freed, the block in the gap and the tile go back to the tail together.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", first + 16, 48) == ()
+    assert _free_list(runtime) == [(first + 16, 48)]
+    assert _execute(runtime, "XMEM-FREE-BLOCK", tile, 64) == ()
+    assert _pointer(runtime, "XMEM-HERE") == first + 16
+    assert _free_list(runtime) == []
+
+
+def test_xmem_alignment_joins_its_gap_with_a_free_block_below() -> None:
+    runtime = _small_xmem()
+    assert _execute(runtime, "XMEM-ALLOT", 16) == (EXTERNAL_BASE,)
+    second = _execute(runtime, "XMEM-ALLOT", 16)[0]
+    runtime.evaluate(b"XMEM-HERE @ XMEM-FLOOR !\n", source_name="floor")
+    # The second block ends at XMEM-HERE, but the floor keeps it listed.
+    assert _execute(runtime, "XMEM-FREE-BLOCK", second, 16) == ()
+    assert _pointer(runtime, "XMEM-HERE") == second + 16
+    assert _free_list(runtime) == [(second, 16)]
+
+    assert _execute(runtime, "XMEM-TALIGN") == ()
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 64
+    assert _free_list(runtime) == [(second, 48)]
+
+
+def test_xmem_alignment_stays_within_a_nonaligned_limit() -> None:
     runtime = _small_xmem(63)
+    assert _execute(runtime, "XMEM-ALLOT", 1) == (EXTERNAL_BASE,)
+    # The next boundary lies past XMEM-LIMIT, so XMEM-HERE stays put.
+    assert _execute(runtime, "XMEM-TALIGN") == ()
+    assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 16
+    assert _free_list(runtime) == []
+    assert _execute(runtime, "XMEM-FREE") == (47,)
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+
+    # A boundary at XMEM-LIMIT itself is taken.
+    runtime = _small_xmem(64)
     assert _execute(runtime, "XMEM-ALLOT", 1) == (EXTERNAL_BASE,)
     assert _execute(runtime, "XMEM-TALIGN") == ()
     assert _pointer(runtime, "XMEM-HERE") == EXTERNAL_BASE + 64
-    assert _execute(runtime, "XMEM-FREE") == (MASK64,)
+    assert _free_list(runtime) == [(EXTERNAL_BASE + 16, 48)]
+    assert _execute(runtime, "XMEM-FREE") == (0,)
 
 
 def test_xmem_pointer_and_free_list_are_shared_across_contexts() -> None:

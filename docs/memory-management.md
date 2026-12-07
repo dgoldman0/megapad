@@ -187,7 +187,11 @@ so blocks freed apart serve one larger request later.  Subsequent
 falling back to the bump pointer. A joined block that ends at `XMEM-HERE`
 goes back to the bump tail instead of the list: `XMEM-HERE` moves down to its
 start, or to `XMEM-FLOOR` when that is higher, so it is the top of the
-allocated span rather than a high-water mark. Allocation and free sizes are normalized upward to 16 bytes,
+allocated span rather than a high-water mark. `XMEM-TALIGN`, which rounds
+`XMEM-HERE` up to a 64-byte tile boundary for `XBUFFER`, lists the bytes it
+passes over the same way but without giving them back to the tail, so the
+gap serves later requests; a boundary past `XMEM-LIMIT` leaves `XMEM-HERE`
+where it is. Allocation and free sizes are normalized upward to 16 bytes,
 the size of a free-list node. First-fit reuse therefore splits only on
 recyclable boundaries: padding is temporary space owned by the live
 allocation and is recovered when the caller frees with its original request

@@ -35,12 +35,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-screen-definitions-8477-8978.f"
+    / "kdos-screen-definitions-8506-9007.f"
 )
 
-FIRST_LINE = 8477
-FIXTURE_LAST_LINE = 8978
-LAST_LINE = 8977
+FIRST_LINE = 8506
+FIXTURE_LAST_LINE = 9007
+LAST_LINE = 9006
 FIXTURE_BYTES = 18_097
 FIXTURE_SHA256 = (
     "77df42902c4a666ade0d81a7d8402f56f2b29e1b937d34c0c963157c6f191058"
