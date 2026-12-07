@@ -66,6 +66,26 @@ VARIABLE _U-AVAILABLE   0 _U-AVAILABLE !
 
 ' _U-XMEM-FREE-SPAN-CHECK IS _XMEM-FREE-SPAN-CHECK
 
+\ _U-PARTITION ( here -- base dict-limit code )
+\   The dictionary interval of a partition sealed above here, with code 0
+\   when it fits.  Code 1 means no byte is left above here, 2 a general-XMEM
+\   reserve under 16 bytes, and 3 no byte left for the dictionary.  Once
+\   here is below XMEM-LIMIT, the capacity above it goes to _U-AVAILABLE.
+: _U-PARTITION  ( here -- base dict-limit code )
+    15 + -16 AND
+    DUP XMEM-LIMIT @ >= IF 0 1 EXIT THEN
+    XMEM-LIMIT @ OVER - _U-AVAILABLE !
+    U-XMEM-RESERVE @ ?DUP IF
+        15 + -16 AND
+    ELSE
+        _U-AVAILABLE @ 2/ 15 + -16 AND
+    THEN
+    DUP 16 < IF 2 EXIT THEN
+    DUP _U-AVAILABLE @ >= IF 3 EXIT THEN
+    XMEM-LIMIT @ SWAP -              ( base dict-limit )
+    2DUP >= IF 3 EXIT THEN
+    0 ;
+
 \ USERLAND-INIT ( -- )  Seal a dictionary/general-XMEM partition above every
 \   live pre-init allocation.  The default assigns half the remaining capacity
 \   to each side; U-XMEM-RESERVE! may instead provide an explicit runtime
@@ -79,28 +99,24 @@ VARIABLE _U-AVAILABLE   0 _U-AVAILABLE !
     \ source buffers use reclaimable ALLOCATE/FREE storage, while persistent
     \ XBUF kernel buffers remain below this boundary.  Align to the XMEM
     \ allocator's 16-byte recyclable-block geometry (and therefore cells).
-    XMEM-HERE @ 15 + -16 AND
-    DUP XMEM-LIMIT @ >= ABORT" Insufficient ext mem for userland partition"
-    XMEM-LIMIT @ OVER - DUP _U-AVAILABLE ! DROP
-    U-XMEM-RESERVE @ ?DUP IF
-        15 + -16 AND
-    ELSE
-        _U-AVAILABLE @ 2/ 15 + -16 AND
-    THEN
-    DUP 16 < ABORT" Insufficient XMEM reserve"
-    DUP _U-AVAILABLE @ >= ABORT" Insufficient ext mem for userland dictionary"
-    XMEM-LIMIT @ SWAP -              ( base dict-limit )
-    2DUP >= ABORT" Insufficient ext mem for userland dictionary"
-    \ Validate the physical interval before publishing any KDOS partition
-    \ cell.  USERLAND-INIT is independently callable, so disarm the checked
-    \ interval again until ENTER-USERLAND redirects HERE into it.
+    \ HEAP-LOCK is held from reading XMEM-HERE until the general allocator is
+    \ pushed to the sealed dictionary limit, so no allocation on another core
+    \ lands in the zone meanwhile.  The limit is also the reset floor, so
+    \ neither reset nor bump allocation can enter the zone afterwards.
+    _XMEM-ACQUIRE
+    XMEM-HERE @ _U-PARTITION
+    DUP 0= IF OVER DUP XMEM-HERE ! XMEM-FLOOR ! THEN
+    _XMEM-RELEASE
+    DUP 1 = ABORT" Insufficient ext mem for userland partition"
+    DUP 2 = ABORT" Insufficient XMEM reserve"
+    ABORT" Insufficient ext mem for userland dictionary"
+    \ The BIOS checks the physical interval again before the userland cells
+    \ are published.  USERLAND-INIT is independently callable, so disarm the
+    \ checked interval again until ENTER-USERLAND redirects HERE into it.
     2DUP DICT-BOUNDS! DICT-BOUNDS-OFF
     DUP U-DICT-LIMIT !
     OVER U-DICT-BASE !
     OVER U-DICT-HERE !
-    \ Push the general allocator to the sealed dictionary limit.  This is also
-    \ the reset floor, so neither reset nor bump allocation can enter the zone.
-    DUP XMEM-HERE ! DUP XMEM-FLOOR !
     2DROP
     1 U-INIT-DONE ! ;
 

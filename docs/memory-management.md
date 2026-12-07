@@ -589,10 +589,13 @@ silently destroy the free list, so their words are core-0 only.
 
 The external-memory allocator serializes its state instead. `XMEM-HERE`,
 the XMEM free list and the list's search scratch (`FL-PREV`, `FL-CURR`,
-`FL-NEED`) change only while a core holds `HEAP-LOCK`, hardware spinlock
-3: `XMEM-ALLOT?` holds it across its free-list search and its bump, and
-`XMEM-FREE-BLOCK`, `XMEM-TALIGN` and `(XMEM-RESET)` across their writes.
-`XMEM-ALLOT` allocates through `XMEM-ALLOT?`. Any core may allocate and
+`FL-PPREV`, `FL-NEED`) change only while a core holds `HEAP-LOCK`, hardware
+spinlock 3: `XMEM-ALLOT?` holds it across its free-list search and its bump,
+`XMEM-FREE-BLOCK`, `XMEM-TALIGN` and `(XMEM-RESET)` across their writes, and
+`USERLAND-INIT` from its read of `XMEM-HERE` until it has pushed `XMEM-HERE`
+and `XMEM-FLOOR` to the sealed dictionary limit, so no allocation on another
+core lands in the dictionary zone; its refusals release the lock before they
+abort. `XMEM-ALLOT` allocates through `XMEM-ALLOT?`. Any core may allocate and
 free through these words; system modules whose words run on any core, such
 as `chiplet.f`, take their memory this way. A caller must not hold
 `HEAP-LOCK` around one of them: the spinlock grants a lock its own core

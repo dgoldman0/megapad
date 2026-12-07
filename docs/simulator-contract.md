@@ -1879,13 +1879,17 @@ later dictionary fault can leak an unprotected block. These are open KDOS
 contract gaps, not simulator-side repairs.
 
 Allocator variables, free-list links, search scratch, the resize scratch cell,
-and floor are runtime-global and unsynchronized. The public XMEM `ALLOCATE`
-branch checks `?CORE0`, but raw XMEM allocation/free/alignment/reset do not;
-XMEM `FREE` is consequently unguarded, and XMEM `RESIZE` writes `_RS-OLD`
-before its nested allocation reaches the guard. Hosted one-core evidence does
-not claim multicore safety. The general memory documentation now records this
-source/enforcement discrepancy rather than claiming every shared operation is
-self-guarded.
+and the floor are runtime-global. Raw XMEM allocation, free, alignment, and
+reset hold `HEAP-LOCK`, hardware spinlock 3, across their reads and writes of
+`XMEM-HERE`, the list and its scratch, so any core may call them, and
+`USERLAND-INIT` holds it from its read of `XMEM-HERE` until it has pushed
+`XMEM-HERE` and `XMEM-FLOOR` to the sealed dictionary limit. A `SPIN@` that
+finds the lock busy ends the hosted core's turn. The public XMEM `ALLOCATE`
+branch also checks `?CORE0`, and XMEM `FREE` reaches the locked raw free,
+while XMEM `RESIZE` writes `_RS-OLD` before its nested allocation reaches the
+guard, and `XBUF`, the dictionary index and the networking module copy
+`XMEM-HERE` into `XMEM-FLOOR` without the lock; both remain open KDOS
+contract gaps.
 
 The qualified geometry has a positive signed size below the next physical
 window and a nonwrapping base-plus-size. `XMEM?` uses signed `0>`.

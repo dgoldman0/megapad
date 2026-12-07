@@ -15,7 +15,8 @@ from simulator.dictionary_index import (
 from simulator.errors import ForthAbort
 from simulator.memory import EXTERNAL_BASE
 from simulator.platform import create_address_space
-from simulator.runtime import MegaForthRuntime
+from simulator.runtime import MegaForthRuntime, YieldedExecution
+from simulator.spinlocks import HostedSpinlockBank, SPINLOCK_ACQUIRED
 from tests.simulator.test_kdos_aes import (
     KDOS_GIT_BLOB,
     MEGAPAD_REVISION,
@@ -29,20 +30,22 @@ from tests.simulator.test_kdos_dictionary_index import (
 from tests.simulator.test_kdos_x25519 import _execute
 from tests.simulator.test_kdos_xmem import (
     CANONICAL_EXTERNAL_SIZE,
+    HEAP_LOCK,
+    _body,
     _pointer,
 )
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-userland-2631-2780.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-userland-2631-2796.f"
 
 FIRST_LINE = 2631
-LAST_LINE = 2780
+LAST_LINE = 2796
 SLICE_SHA256 = (
-    "fd52769585e74552c526b266509bbff91b1a3d31ccd8f5c37a2d794a04785550"
+    "357a13aee7fcd12654f3cc6641607e3748f56517bb7e79eff57967b1f3bb1a47"
 )
-SLICE_GIT_BLOB = "fb1a2181dc8a38cbc00d6da83d0d7bdbfc1c0e9b"
+SLICE_GIT_BLOB = "e52c4eef71f61f0c2bfa23a3aabd42cb5d840383"
 DEFINITIONS = (
     b"ULAND",
     b"SYS-HERE-SAVE",
@@ -55,6 +58,7 @@ DEFINITIONS = (
     b"U-ZONE-SIZE",
     b"U-XMEM-RESERVE!",
     b"_U-XMEM-FREE-SPAN-CHECK",
+    b"_U-PARTITION",
     b"USERLAND-INIT",
     b"ENTER-USERLAND",
     b"LEAVE-USERLAND",
@@ -79,7 +83,7 @@ CANONICAL_USER_LIMIT = CANONICAL_EXTERNAL_END - CANONICAL_RESERVE
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 6_508
+    assert len(source) == 7_162
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB
@@ -138,7 +142,7 @@ def test_userland_slice_is_exact_and_load_time_only_binds_the_free_hook(
     loaded_userland: MegaForthRuntime,
 ) -> None:
     runtime = loaded_userland
-    assert len(DEFINITIONS) == 18
+    assert len(DEFINITIONS) == 19
     for name in DEFINITIONS + BIOS_WORDS:
         assert runtime.find(name) is not None
 
@@ -445,6 +449,47 @@ def test_exact_limit_allot_succeeds_and_next_store_faults_atomically(
     assert runtime.dictionary_base == runtime.dictionary_limit == 0
 
 
+def test_init_waits_for_heap_lock_before_it_reads_xmem_here() -> None:
+    runtime = _load_userland()
+    runtime.spinlocks = HostedSpinlockBank(core_count=2)
+    assert runtime.spinlocks.acquire(HEAP_LOCK, 1) == SPINLOCK_ACQUIRED
+    cells = ("XMEM-HERE", "XMEM-FLOOR", "_U-AVAILABLE", "U-INIT-DONE", "U-DICT-BASE")
+    before = tuple(_pointer(runtime, name) for name in cells)
+    assert before[0] == CANONICAL_USER_BASE
+
+    # While core 1 holds the allocator's lock, USERLAND-INIT on core 0 waits
+    # in _XMEM-ACQUIRE before it has read XMEM-HERE or written any cell.
+    waiting = runtime.run_until_blocked(
+        "USERLAND-INIT",
+        quantum_steps=5_000,
+        step_budget=250_000,
+    )
+    assert isinstance(waiting, YieldedExecution)
+    assert [
+        runtime.dictionary.resolve(xt).name
+        for xt in runtime.suspended_call_chain()
+    ] == [b"_XMEM-ACQUIRE", b"USERLAND-INIT"]
+    assert tuple(_pointer(runtime, name) for name in cells) == before
+    assert runtime.spinlocks.owner(HEAP_LOCK) == 1
+    runtime.cancel_suspension(waiting.suspension)
+    runtime.main_context.data.clear()
+
+    # Once core 1 has taken a block at XMEM-HERE and let the lock go, the
+    # partition starts above that block, and the lock is free afterwards.
+    base = CANONICAL_USER_BASE + 64
+    runtime.memory.write64(_body(runtime, "XMEM-HERE"), base)
+    runtime.spinlocks.release(HEAP_LOCK, 1)
+    assert _execute(runtime, "USERLAND-INIT") == ()
+    reserve = ((CANONICAL_EXTERNAL_END - base) // 2 + 15) & -16
+    limit = CANONICAL_EXTERNAL_END - reserve
+    assert _pointer(runtime, "U-INIT-DONE") == 1
+    assert _pointer(runtime, "U-DICT-BASE") == base
+    assert _pointer(runtime, "U-DICT-LIMIT") == limit
+    assert _pointer(runtime, "XMEM-HERE") == limit
+    assert _pointer(runtime, "XMEM-FLOOR") == limit
+    assert runtime.spinlocks.owner(HEAP_LOCK) is None
+
+
 def test_explicit_reserve_rounds_once_and_policy_becomes_immutable() -> None:
     runtime = _load_userland()
     runtime.main_context.data.push(u64(-1))
@@ -501,6 +546,8 @@ def test_absent_and_too_small_xmem_leave_partition_publication_off() -> None:
     with pytest.raises(ForthAbort, match='Forth ABORT"'):
         tiny.execute("USERLAND-INIT", step_budget=250_000)
     assert tiny.drain_uart_output() == b"Insufficient ext mem for userland dictionary"
+    # The refusal comes after USERLAND-INIT has let HEAP-LOCK go.
+    assert tiny.spinlocks.owner(HEAP_LOCK) is None
     assert _pointer(tiny, "_U-AVAILABLE") == 16
     assert _pointer(tiny, "U-INIT-DONE") == 0
     assert _pointer(tiny, "U-DICT-BASE") == 0

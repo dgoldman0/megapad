@@ -30,11 +30,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-multicore-dispatch-7424-7587.f"
+    / "kdos-multicore-dispatch-7440-7603.f"
 )
 
-FIRST_LINE = 7424
-LAST_LINE = 7587
+FIRST_LINE = 7440
+LAST_LINE = 7603
 SLICE_BYTES = 5_711
 SLICE_SHA256 = (
     "b4056181eb22d8881956282cbf4c9d06e778e2a4ed42eb29a952e86bc69f75f6"

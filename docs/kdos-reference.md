@@ -890,7 +890,9 @@ Raw XMEM allocation, free, alignment, and reset serialize on `HEAP-LOCK`,
 hardware spinlock 3, which each word holds across its reads and writes of
 `XMEM-HERE`, the free list and the list's search scratch, so any core may
 call them; `chiplet.f` allocates through them on whichever core runs its
-words. No caller holds `HEAP-LOCK` around one of them, because a same-core
+words. `USERLAND-INIT` holds the same lock from its read of `XMEM-HERE` until
+it has pushed `XMEM-HERE` and `XMEM-FLOOR` past the userland dictionary, so
+no allocation lands in the zone meanwhile. No caller holds `HEAP-LOCK` around one of them, because a same-core
 reacquire adds no depth and the inner release would end the outer critical
 section. The XMEM branch of `ALLOCATE` keeps its core-0 guard and XMEM
 `FREE` reaches the locked raw free, while `RESIZE` writes shared scratch
@@ -1022,8 +1024,11 @@ partition from `XMEM-LIMIT`. The default splits the remaining capacity in
 half; a positive `U-XMEM-RESERVE!` request is rounded to the allocator's
 16-byte boundary and leaves the complementary span to the dictionary. Both
 sides must remain nonempty, and the policy cannot change after initialization.
-BIOS validates the candidate physical interval before KDOS publishes any
-partition cell; `USERLAND-INIT` leaves that low-level bound disarmed until the
+`USERLAND-INIT` holds `HEAP-LOCK` from its read of `XMEM-HERE` until it has
+pushed `XMEM-HERE` and `XMEM-FLOOR` to the dictionary limit, and a refusal
+releases the lock before it aborts and leaves every partition cell unchanged.
+BIOS then validates the physical interval before KDOS publishes the userland
+cells; `USERLAND-INIT` leaves that low-level bound disarmed until the
 actual `ENTER-USERLAND` transition.
 
 Before that partition, KDOS's one-shot index initializer reserves at most

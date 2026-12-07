@@ -25,11 +25,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-dictionary-search-7093-7175.f"
+    / "kdos-dictionary-search-7109-7191.f"
 )
 
-FIRST_LINE = 7093
-LAST_LINE = 7175
+FIRST_LINE = 7109
+LAST_LINE = 7191
 SLICE_BYTES = 2_682
 SLICE_SHA256 = (
     "c1c7be64fd2d1c86465edec8f0fd6922c2742c6b77be9267dc7638f7eeb3ce5a"
