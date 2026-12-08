@@ -102,6 +102,41 @@ def test_server_cli_builds_the_shared_semantic_facade(tmp_path, monkeypatch) -> 
         prepared.machine.stop()
 
 
+def test_server_cli_starts_the_wall_clock_where_it_is_told(
+    tmp_path, monkeypatch,
+) -> None:
+    """--epoch-ms starts the wall clock at its instant instead of the host's
+    time, the clock counts as set, and elapsed host time still advances it."""
+
+    now_ns = [7_000_000_000]
+    host_ms = 1_788_890_400_000
+    start_ms = 1_795_521_600_000  # noon UTC on 2026-11-24
+    monkeypatch.setattr("simulator.server.time.time_ns", lambda: host_ms * 1_000_000)
+    monkeypatch.setattr("simulator.server.time.monotonic_ns", lambda: now_ns[0])
+    image = tmp_path / "desktop-simulator.img"
+    image.write_bytes(_boot_image())
+    parser = build_argument_parser()
+    args = parser.parse_args(
+        ["--storage", str(image), "--socket", str(tmp_path / "s.sock"),
+         "--epoch-ms", str(start_ms), "--paused"]
+    )
+    prepared = prepare_server(args)
+    try:
+        rtc = prepared.preparation.runtime.rtc
+        assert rtc.epoch_valid
+        assert (rtc.uptime_ms, rtc.epoch_ms) == (0, start_ms)
+        now_ns[0] += 50_000_000
+        assert (rtc.uptime_ms, rtc.epoch_ms) == (50, start_ms + 50)
+    finally:
+        prepared.machine.stop()
+    for value in ("-1", "1.5", "noon", str(1 << 64)):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--storage", str(image), "--epoch-ms", value])
+    assert parser.parse_args(
+        ["--storage", str(image), "--epoch-ms", str((1 << 64) - 1)]
+    ).epoch_ms == (1 << 64) - 1
+
+
 def test_server_cli_runs_the_cores_it_is_given(tmp_path) -> None:
     image = tmp_path / "desktop-simulator.img"
     image.write_bytes(_boot_image())

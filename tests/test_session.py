@@ -1586,6 +1586,32 @@ def test_session_server_propagates_memory_and_lane_policy(monkeypatch):
     assert shared_machine.call_args.kwargs["host_profile"] is False
 
 
+def test_session_server_starts_the_wall_clock_where_it_is_told(monkeypatch):
+    """--epoch-ms reaches the machine as its RTC's starting epoch; without
+    it the machine starts the clock where it always has."""
+
+    for options, epoch_ms in (
+        ((), None),
+        (("--epoch-ms", "1795521600000"), 1_795_521_600_000),
+        (("--virtual-clock", "--epoch-ms", "1795521600000"), 1_795_521_600_000),
+    ):
+        monkeypatch.setattr("sys.argv", ["megapad.py", *options])
+        with (
+            patch("emulator.session.MachineSession.from_bios") as from_bios,
+            patch("emulator.shared_session.SharedMachine"),
+            patch("emulator.server.SessionServer"),
+            patch("emulator.server.signal.signal"),
+        ):
+            assert session_server_main() == 0
+        assert from_bios.call_args.kwargs["rtc_epoch_ms"] == epoch_ms
+        assert from_bios.call_args.kwargs["realtime_clock"] is (
+            "--virtual-clock" not in options
+        )
+    monkeypatch.setattr("sys.argv", ["megapad.py", "--epoch-ms", "-1"])
+    with pytest.raises(SystemExit):
+        session_server_main()
+
+
 def test_session_server_can_opt_into_host_profile_status(monkeypatch):
     monkeypatch.setattr(
         "sys.argv",

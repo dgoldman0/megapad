@@ -11,6 +11,7 @@ from shared.session_options import (
     add_debug_option,
     add_network_options,
     add_storage_options,
+    add_wall_clock_option,
     link_pace,
     protect_process_memory,
     report_debugging,
@@ -79,6 +80,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="advance the RTC from emulated cycles instead of host wall time",
     )
+    add_wall_clock_option(parser)
     parser.add_argument(
         "--audio",
         action="store_true",
@@ -154,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         batch_steps=args.batch_steps,
         nic_backend=nic_backend,
         realtime_clock=not args.virtual_clock,
+        rtc_epoch_ms=args.epoch_ms,
         rich_terminal=rich_terminal,
     )
     audio_sink = None

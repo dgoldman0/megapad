@@ -201,7 +201,11 @@ shutdown stops the owned voice and releases the mixer.
 
 Shared sessions use the realtime RTC by default because they are interactive
 and may participate in external protocols. Pass `--virtual-clock` for a fully
-deterministic cycle-derived clock in isolated tests.
+deterministic cycle-derived clock in isolated tests. Every mode's server takes
+`--epoch-ms MS`, which starts the wall clock MS milliseconds after the Unix
+epoch, where it would otherwise start at the host's time, or at the Unix epoch
+itself with `--virtual-clock`. The clock then advances as it would, so a check
+can show the same calendar day whichever day it runs.
 
 ### Hosted simulator owner
 

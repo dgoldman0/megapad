@@ -15,6 +15,7 @@ from shared.session_options import (
     configured_production_executor,
     protect_process_memory,
     report_debugging,
+    wall_clock_start_ms,
 )
 from shared_session import SessionServer
 from simulator.image_bootstrap import ImageBootstrapPreparation, prepare_image_bootstrap
@@ -107,7 +108,7 @@ def prepare_server(args: argparse.Namespace) -> PreparedHybridServer:
         external_size=args.ext_mem_mib << 20,
         vram_size=args.vram_mib << 20,
         hbw_size=3 << 20,
-        initial_epoch_ms=time.time_ns() // 1_000_000,
+        initial_epoch_ms=wall_clock_start_ms(args),
         dense_backing=True,
     )
     memory.mmio.rtc.bind_monotonic_clock(time.monotonic_ns)

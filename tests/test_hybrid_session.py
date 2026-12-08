@@ -254,6 +254,37 @@ def test_session_close_cancels_owned_suspension_before_closing_composition():
     hybrid.semantic.evaluate(b"7 DROP")
 
 
+def test_the_hybrid_server_starts_the_wall_clock_where_it_is_told(tmp_path, monkeypatch):
+    """The hybrid server takes the simulator's --epoch-ms, and its machine's
+    wall clock starts there, not at the host's time, before anything runs."""
+
+    now_ns = [7_000_000_000]
+    start_ms = 1_795_521_600_000  # noon UTC on 2026-11-24
+    monkeypatch.setattr("hybrid.server.time.time_ns", lambda: 1_788_890_400_000 * 1_000_000)
+    monkeypatch.setattr("hybrid.server.time.monotonic_ns", lambda: now_ns[0])
+    args = _server_args(tmp_path)
+    args.epoch_ms = build_argument_parser().parse_args(
+        ["--storage", args.storage.as_posix(), "--epoch-ms", str(start_ms)]
+    ).epoch_ms
+    seen = []
+
+    class Seen(Exception):
+        pass
+
+    def create(*, memory, **_options):
+        rtc = memory.mmio.rtc
+        seen.append((rtc.epoch_valid, rtc.epoch_ms))
+        now_ns[0] += 50_000_000
+        seen.append((rtc.epoch_valid, rtc.epoch_ms))
+        raise Seen
+
+    monkeypatch.setattr("hybrid.server.HybridRuntime.create", create)
+    with pytest.raises(Seen):
+        prepare_server(args)
+    assert seen == [(True, start_ms), (True, start_ms + 50)]
+    assert not Path(args.socket).exists()
+
+
 def test_invalid_later_manifest_entry_prevents_all_runtime_publication(tmp_path, monkeypatch):
     args = _server_args(tmp_path, extra_routines=({"name": "INVALID"},))
 

@@ -15,6 +15,7 @@ from shared.session_options import (
     add_debug_option,
     add_network_options,
     add_storage_options,
+    add_wall_clock_option,
     configured_production_executor,
     link_pace,
     protect_process_memory,
@@ -22,6 +23,7 @@ from shared.session_options import (
     report_network,
     retained_policy,
     rich_terminal_policy,
+    wall_clock_start_ms,
 )
 from shared.screen_profile import ScreenChangeProfile
 from shared.storage import STORAGE_UNIT_TABLE
@@ -200,6 +202,7 @@ def build_argument_parser(
     )
     add_network_options(parser)
     add_debug_option(parser)
+    add_wall_clock_option(parser)
     parser.add_argument(
         "--chiplet",
         metavar="MODULE",
@@ -268,7 +271,7 @@ def prepare_server(args: argparse.Namespace) -> PreparedSimulatorServer:
         external_size=args.ext_mem_mib << 20,
         vram_size=args.vram_mib << 20,
         hbw_size=_CANONICAL_HBW_MIB << 20,
-        initial_epoch_ms=time.time_ns() // 1_000_000,
+        initial_epoch_ms=wall_clock_start_ms(args),
         chiplet_ports=0 if args.chiplet is None else 1,
     )
     memory.mmio.rtc.bind_monotonic_clock(time.monotonic_ns)

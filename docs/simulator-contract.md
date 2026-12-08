@@ -714,8 +714,10 @@ The hosted BIOS words `EPOCH!` and `EPOCH-VALID?` use these registers:
 after the commit, so a fault before byte 7 leaves the stack, epoch, and VALID
 unchanged; `EPOCH-VALID?` returns true when `EPOCH_STAT` bit 0 is set.
 
-The ordinary interactive server seeds epoch from host UTC and explicitly
-binds `HostedRTCService.bind_monotonic_clock` before source preparation.
+The ordinary interactive server seeds epoch from host UTC, or from
+`--epoch-ms MS` when it is given, and explicitly binds
+`HostedRTCService.bind_monotonic_clock` before source preparation; the hybrid
+server does the same.
 Elapsed whole milliseconds advance both current clocks, retaining fractional
 nanoseconds and guest epoch writes. This includes host stalls and permits
 ordinary source `MS@` polling and shell ticks to progress. Unbound runtimes

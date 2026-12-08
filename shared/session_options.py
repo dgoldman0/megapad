@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from rich_terminal import LinkPace
 from rich_terminal.retained_model import RetainedPolicy
@@ -129,6 +130,47 @@ def add_debug_option(parser) -> None:
             "off by default, since memory can hold keys and tokens"
         ),
     )
+
+
+def epoch_milliseconds(value: str) -> int:
+    """MS for --epoch-ms: whole milliseconds after the Unix epoch, within
+    the wall clock's unsigned 64 bits."""
+
+    try:
+        number = int(value, 10)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not a whole number of milliseconds: {value!r}"
+        ) from None
+    if not 0 <= number < 1 << 64:
+        raise argparse.ArgumentTypeError(
+            "the wall clock holds 0 to 2**64 - 1 milliseconds"
+        )
+    return number
+
+
+def add_wall_clock_option(parser) -> None:
+    """Add --epoch-ms, which starts the wall clock at a given instant."""
+
+    parser.add_argument(
+        "--epoch-ms",
+        type=epoch_milliseconds,
+        metavar="MS",
+        help=(
+            "start the wall clock MS milliseconds after the Unix epoch "
+            "instead of where it would start, and advance it from there as "
+            "it would advance; the guest sees a clock that is set"
+        ),
+    )
+
+
+def wall_clock_start_ms(args) -> int:
+    """Where a live session's wall clock starts: --epoch-ms, or else the
+    host's time."""
+
+    if args.epoch_ms is not None:
+        return args.epoch_ms
+    return time.time_ns() // 1_000_000
 
 
 def storage_image_arguments(args) -> dict:
