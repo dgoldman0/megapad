@@ -1268,52 +1268,184 @@ _APT_CTRL = 0x02
 _WHEEL_LIMIT = (1 << 15) - 1
 
 
-# Copy and paste.  Ctrl+Shift with a drag of the first button selects a
-# block of cells, which the viewer marks; Ctrl+Shift+C copies the block's
-# text to the host's clipboard, read from the CELL grid that every frame
-# carries, in CELL and rich alike; Ctrl+Shift+V pastes the clipboard's text
-# into whatever has the guest's focus, as typed text marked as a paste.  A
-# press without Ctrl+Shift clears the block.
+# Copy and paste.  Holding Ctrl+Shift, a drag of the first button marks
+# text in reading order, from the cell pressed to the cell the pointer
+# reaches, as a text editor marks it, and a double click marks the word
+# under the pointer.  Marking keeps to the panel the press falls in: the
+# columns between the nearest frame or rule characters left and right of it
+# on its row, or the row's ends, so that text in a framed sheet or tile
+# copies without the frame or what lies beside it.  Ctrl+Shift+C copies the
+# marked text to the host's clipboard, read from the CELL grid that every
+# frame carries, in CELL and rich alike; Ctrl+Shift+V pastes the clipboard's
+# text into whatever has the guest's focus, as typed text marked as a paste.
+# A press without Ctrl+Shift clears the mark.
+
+# The longest gap between the two presses of a double click.
+DOUBLE_CLICK_SECONDS = 0.5
+
+
+def _rule(cell) -> bool:
+    """Whether CELL holds a frame or rule character: box drawing or a block
+    element, as frames, dividers and scroll bars are drawn."""
+
+    char = cell[0]
+    return len(char) == 1 and 0x2500 <= ord(char) <= 0x259F
+
+
+def _blank(cell) -> bool:
+    """Whether CELL shows nothing: a space or an unwritten cell, but never
+    the second cell of a wide character."""
+
+    return cell[0] in ("", " ") and not cell[3] & ATTR_CONTINUATION
+
+
+def panel_columns(grid, cell) -> tuple[int, int]:
+    """The first and last columns of the panel CELL falls in, in GRID: those
+    between the nearest rule characters left and right of it on its row, or
+    the row's ends.  A cell holding a rule is a panel of its own."""
+
+    col, row = cell
+    cells = grid[row]
+    if _rule(cells[col]):
+        return col, col
+    left = col
+    while left > 0 and not _rule(cells[left - 1]):
+        left -= 1
+    right = col
+    while right < len(cells) - 1 and not _rule(cells[right + 1]):
+        right += 1
+    return left, right
+
+
+def word_at(grid, cell, columns):
+    """The first and last cells of the word under CELL within the panel's
+    COLUMNS, or None on a blank or a rule.
+
+    A word is a run of characters between blanks.  It goes on into the next
+    row when it reaches the panel's last column, since the row's text was
+    cut there, and back into the previous row when that row's text reaches
+    the last column, so that a link cut at the panel's width is one word.
+    """
+
+    left, right = columns
+
+    def stops(col, row) -> bool:
+        return _blank(grid[row][col]) or _rule(grid[row][col])
+
+    col, row = cell
+    if stops(col, row):
+        return None
+    first_col, first_row = col, row
+    while True:
+        if first_col > left:
+            if stops(first_col - 1, first_row):
+                break
+            first_col -= 1
+        elif first_row > 0 and not stops(right, first_row - 1):
+            first_col, first_row = right, first_row - 1
+        else:
+            break
+    last_col, last_row = col, row
+    while True:
+        if last_col < right:
+            if stops(last_col + 1, last_row):
+                break
+            last_col += 1
+        elif last_row < len(grid) - 1 and not stops(left, last_row + 1):
+            last_col, last_row = left, last_row + 1
+        else:
+            break
+    return (first_col, first_row), (last_col, last_row)
 
 
 class CellSelection:
-    """A block of cells the viewer marks for copying, by its two corners."""
+    """Text the viewer marks for copying: the cells from one to another in
+    reading order, within the columns of the panel the press fell in."""
 
     def __init__(self) -> None:
         self.anchor: tuple[int, int] | None = None
         self.focus: tuple[int, int] | None = None
+        self.columns: tuple[int, int] | None = None
         self.dragging = False
+        # The first button is held down for marking.
+        self.held = False
+        self._last_press: tuple[tuple[int, int], float] | None = None
 
-    def begin(self, cell: tuple[int, int]) -> None:
+    def press(self, grid, cell: tuple[int, int], now: float) -> None:
+        """A Ctrl+Shift press of the first button on CELL of GRID at NOW,
+        in seconds: a second press on the same cell within
+        DOUBLE_CLICK_SECONDS marks the word there, and any other press
+        starts marking from CELL."""
+
+        last, self._last_press = self._last_press, (cell, now)
+        self.held = True
+        self.columns = panel_columns(grid, cell)
+        if (
+            last is not None
+            and last[0] == cell
+            and 0 <= now - last[1] <= DOUBLE_CLICK_SECONDS
+        ):
+            self._last_press = None
+            word = word_at(grid, cell, self.columns)
+            if word is not None:
+                self.anchor, self.focus = word
+                self.dragging = False
+                return
         self.anchor = self.focus = cell
         self.dragging = True
 
-    def extend(self, cell: tuple[int, int]) -> bool:
-        """Move the free corner to CELL while dragging; True when it moved."""
+    def drag(self, cell: tuple[int, int]) -> bool:
+        """Move the marked text's free end to CELL while dragging, kept to
+        the panel's columns; True when it moved."""
 
-        if not self.dragging or cell == self.focus:
+        if not self.dragging:
+            return False
+        left, right = self.columns
+        cell = (min(max(cell[0], left), right), cell[1])
+        if cell == self.focus:
             return False
         self.focus = cell
         return True
 
-    def end(self) -> None:
-        self.dragging = False
+    def release(self) -> bool:
+        """The first button came up; True when it was held for marking."""
+
+        held = self.held
+        self.held = self.dragging = False
+        return held
 
     def clear(self) -> bool:
-        """Forget the block; True when there was one."""
+        """Forget the marked text; True when there was some."""
 
         had = self.anchor is not None
-        self.anchor = self.focus = None
-        self.dragging = False
+        self.anchor = self.focus = self.columns = None
+        self.held = self.dragging = False
         return had
 
-    def bounds(self) -> tuple[int, int, int, int] | None:
-        """The block as (left, top, right, bottom), each inclusive, or None."""
+    def spans(self) -> tuple[tuple[int, int, int], ...]:
+        """The marked cells, top to bottom, as (row, first column, last
+        column) for each row; empty when nothing is marked."""
 
         if self.anchor is None or self.focus is None:
-            return None
-        (c0, r0), (c1, r1) = self.anchor, self.focus
-        return min(c0, c1), min(r0, r1), max(c0, c1), max(r0, r1)
+            return ()
+        left, right = self.columns
+        (c0, r0), (c1, r1) = sorted(
+            (self.anchor, self.focus), key=lambda cell: (cell[1], cell[0])
+        )
+        if r0 == r1:
+            return ((r0, c0, c1),)
+        return (
+            (r0, c0, right),
+            *((row, left, right) for row in range(r0 + 1, r1)),
+            (r1, left, c1),
+        )
+
+    def text(self, grid) -> str:
+        """The marked text, read from GRID (see selection_text)."""
+
+        if self.columns is None:
+            return ""
+        return selection_text(grid, self.spans(), self.columns[1])
 
 
 def cell_at(pos, cell_w: int, cell_h: int, cols: int, rows: int) -> tuple[int, int]:
@@ -1326,32 +1458,27 @@ def cell_at(pos, cell_w: int, cell_h: int, cols: int, rows: int) -> tuple[int, i
     )
 
 
-def selection_text(grid, bounds) -> str:
-    """The text of the block BOUNDS of GRID, rows of (char, fg, bg, attrs).
+def selection_text(grid, spans, right: int) -> str:
+    """The text of SPANS, (row, first column, last column) top to bottom, in
+    GRID, rows of (char, fg, bg, attrs), within a panel whose last column is
+    RIGHT.
 
     Each row gives its characters, a wide one once, without trailing
-    blanks.  A row whose last cell holds a character reaches the block's
-    right edge and goes on in the next row, as text cut at a panel's width
-    does, so no line break follows it; every other row but the last ends
-    with one.
+    blanks.  A row whose text reaches the panel's last column was cut at
+    the panel's width, as a long link in a sheet is, and goes on in the
+    next row, so no line break follows it; every other row but the last
+    ends with one.  Cells off the grid, after a resize, give nothing.
     """
 
-    left, top, right, bottom = bounds
-    rows = []
-    for row in grid[top:bottom + 1]:
-        cells = row[left:right + 1]
-        text = "".join(
-            cell[0] for cell in cells if not cell[3] & ATTR_CONTINUATION
-        )
-        full = bool(cells) and (
-            bool(cells[-1][3] & ATTR_CONTINUATION)
-            or cells[-1][0] not in ("", " ")
-        )
-        rows.append((text.rstrip(" "), full))
     pieces = []
-    for index, (text, full) in enumerate(rows):
-        pieces.append(text)
-        if index < len(rows) - 1 and not full:
+    for index, (row, first, last) in enumerate(spans):
+        cells = grid[row] if 0 <= row < len(grid) else ()
+        pieces.append("".join(
+            cell[0] for cell in cells[max(first, 0):last + 1]
+            if not cell[3] & ATTR_CONTINUATION
+        ).rstrip(" "))
+        if index < len(spans) - 1 and not (0 <= right < len(cells)
+                                           and not _blank(cells[right])):
             pieces.append("\n")
     return "".join(pieces)
 
@@ -3053,19 +3180,18 @@ def main() -> int:
     # status line, so only what changes need be copied into it.
     window_intact = False
     presented_status = None
-    # The block of cells marked for copying, the host's clipboard, and a
-    # note on the status line saying what a copy or paste did, until when.
+    # The text marked for copying, the host's clipboard, and a note on the
+    # status line saying what a copy or paste did, until when.
     selection = CellSelection()
     clipboard = HostClipboard(pygame)
     note = None
     note_until = 0.0
 
     def copy_selection() -> str:
-        bounds = selection.bounds()
-        if bounds is None:
-            return "Nothing to copy: drag over text with Ctrl+Shift held"
+        if not selection.spans():
+            return "Nothing to copy: drag over text, or double-click it, with Ctrl+Shift held"
         with terminal._lock:
-            text = selection_text(terminal.grid, bounds)
+            text = selection.text(terminal.grid)
         if not clipboard.put_text(text):
             return "The host's clipboard is unavailable"
         return f"Copied {len(text)} characters"
@@ -3139,8 +3265,8 @@ def main() -> int:
                     keys_down.discard(event.key)
                     guest_keyboard.key_up(event)
                 elif event.type == getattr(pygame, "MOUSEMOTION", -1):
-                    if selection.dragging:
-                        if selection.extend(cell_at(
+                    if selection.held:
+                        if selection.drag(cell_at(
                             event.pos, cell_w, cell_h, terminal.cols, terminal.rows,
                         )):
                             window_intact = False
@@ -3157,9 +3283,15 @@ def main() -> int:
                         and mods & pygame.KMOD_CTRL
                         and mods & pygame.KMOD_SHIFT
                     ):
-                        selection.begin(cell_at(
-                            event.pos, cell_w, cell_h, terminal.cols, terminal.rows,
-                        ))
+                        with terminal._lock:
+                            selection.press(
+                                terminal.grid,
+                                cell_at(
+                                    event.pos, cell_w, cell_h,
+                                    terminal.cols, terminal.rows,
+                                ),
+                                time.monotonic(),
+                            )
                         window_intact = False
                     else:
                         if selection.clear():
@@ -3171,9 +3303,7 @@ def main() -> int:
                             modifiers=_pygame_apt_modifiers(pygame, event),
                         )
                 elif event.type == getattr(pygame, "MOUSEBUTTONUP", -1):
-                    if selection.dragging and event.button == 1:
-                        selection.end()
-                    else:
+                    if not (event.button == 1 and selection.release()):
                         pointer.button_up(
                             event.button,
                             event.pos,
@@ -3328,7 +3458,7 @@ def main() -> int:
                     frozenset(resource_surfaces.items()),
                     appearance,
                     screen.get_size(),
-                    selection.bounds(),
+                    selection.spans(),
                 ),
                 (status_text, state_color),
                 pending_offer=frame_offer is not None,
@@ -3358,12 +3488,12 @@ def main() -> int:
                     )
                     rendered_hit_entries = composed_frame.hit_entries
                 changed = None
-                marked = selection.bounds()
-                # A marked block is drawn over a whole window, so that its
+                marked = selection.spans()
+                # Marked text is drawn over a whole window, so that its
                 # shade never falls twice on the same cells.
                 if (
                     window_intact
-                    and marked is None
+                    and not marked
                     and (not compose or composed_frame.damage is not None)
                 ):
                     changed = [] if not compose else [
@@ -3375,14 +3505,12 @@ def main() -> int:
                 else:
                     screen.fill((0, 0, 0))
                     screen.blit(composed_frame.surface, (0, 0))
-                    if marked is not None:
-                        left, top, right, bottom = marked
+                    for row, first, last in marked:
                         shade = pygame.Surface(
-                            ((right - left + 1) * cell_w, (bottom - top + 1) * cell_h),
-                            pygame.SRCALPHA,
+                            ((last - first + 1) * cell_w, cell_h), pygame.SRCALPHA,
                         )
                         shade.fill((90, 140, 255, 90))
-                        screen.blit(shade, (left * cell_w, top * cell_h))
+                        screen.blit(shade, (first * cell_w, row * cell_h))
                 y = terminal.rows * cell_h
                 if changed is None or presented_status != (status_text, state_color):
                     status_rect = pygame.Rect(0, y, screen.get_width(), status_h)

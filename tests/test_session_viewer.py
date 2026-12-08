@@ -30,8 +30,10 @@ from session_viewer import (
     CellSelection,
     HostClipboard,
     cell_at,
+    panel_columns,
     paste_text,
     selection_text,
+    word_at,
     DISPLAY_CLAIM_RETRY_SECONDS,
     KEY_REPEAT_DELAY_MS,
     KEY_REPEAT_INTERVAL_MS,
@@ -373,50 +375,134 @@ def _cells(*rows: str):
     return [[(char, 7, 0, 0) for char in row.ljust(width)] for row in rows]
 
 
-def test_copied_block_joins_text_cut_at_its_edge_and_ends_other_rows():
-    # A link cut at a framed panel's width: the block inside the frame
-    # copies as one line, and the rows of prose keep their line breaks
-    # without their trailing blanks.
-    grid = _cells(
-        "|https://exa|",
-        "|mple.test/p|",
-        "|ath        |",
-        "|Copy its   |",
-        "|address.   |",
-    )
-    assert selection_text(grid, (1, 0, 11, 2)) == "https://example.test/path"
-    assert selection_text(grid, (1, 3, 11, 4)) == "Copy its\naddress."
-    # One row, and blank rows between text.
-    assert selection_text(grid, (1, 2, 3, 2)) == "ath"
-    assert selection_text(_cells("a  ", "   ", "b  "), (0, 0, 2, 2)) == "a\n\nb"
+# A sheet as Desk draws one, framed in box drawing over other text: prose,
+# then a link cut at the frame's inner width, whose last row is shorter,
+# then more prose.  Columns 4 to 15 are inside the frame.
+SHEET = _cells(
+    "ab ┌─Sheet──────┐ cd",
+    "ab │Open this:  │ cd",
+    "ab │            │ cd",
+    "ab │https://exam│ cd",
+    "ab │ple.test/sig│ cd",
+    "ab │n?a=1       │ cd",
+    "ab │            │ cd",
+    "ab │Copy its    │ cd",
+    "ab │address.    │ cd",
+    "ab └────────────┘ cd",
+)
+SHEET_LINK = "https://example.test/sign?a=1"
 
 
-def test_copied_block_takes_a_wide_character_once():
+def _drag(grid, first, last, now: float = 0.0) -> CellSelection:
+    """Mark from FIRST to LAST as a Ctrl+Shift drag does."""
+
+    selection = CellSelection()
+    selection.press(grid, first, now)
+    selection.drag(last)
+    assert selection.release()
+    return selection
+
+
+def _double_click(grid, cell, gap: float = 0.2) -> CellSelection:
+    """Two Ctrl+Shift presses on CELL, GAP seconds apart."""
+
+    selection = CellSelection()
+    selection.press(grid, cell, 10.0)
+    assert selection.release()
+    selection.press(grid, cell, 10.0 + gap)
+    assert selection.release()
+    return selection
+
+
+def test_a_drag_marks_text_in_reading_order_within_its_panel():
+    # From the link's first character to its last, either way, the two
+    # rows cut at the frame's inner width go on without a line break, and
+    # neither the frame nor the text beside it is taken.
+    for first, last in (((4, 3), (8, 5)), ((8, 5), (4, 3))):
+        selection = _drag(SHEET, first, last)
+        assert selection.columns == (4, 15)
+        assert selection.spans() == ((3, 4, 15), (4, 4, 15), (5, 4, 8))
+        assert selection.text(SHEET) == SHEET_LINK
+    # Past the frame the pointer is kept to the panel; into the blank row
+    # below, the link's last row ends with a line break.
+    assert _drag(SHEET, (4, 3), (19, 5)).text(SHEET) == SHEET_LINK
+    assert _drag(SHEET, (4, 3), (6, 6)).text(SHEET) == SHEET_LINK + "\n"
+    # Rows of prose keep their line breaks, without their trailing blanks;
+    # part of a row is the part marked.
+    assert _drag(SHEET, (4, 7), (11, 8)).text(SHEET) == "Copy its\naddress."
+    assert _drag(SHEET, (6, 4), (9, 4)).text(SHEET) == "e.te"
+    assert _drag(SHEET, (9, 4), (5, 5)).text(SHEET) == "est/sign?"
+    # Outside the frame the panel is the text beside it.
+    assert _drag(SHEET, (0, 1), (2, 2)).text(SHEET) == "ab\nab"
+    # Blank rows between text are empty lines.
+    assert _drag(_cells("a  ", "   ", "b  "), (0, 0), (0, 2)).text(
+        _cells("a  ", "   ", "b  ")) == "a\n\nb"
+
+
+def test_a_double_click_marks_the_word_under_it_across_cut_rows():
+    # Anywhere on the link, a double click marks all of it: a word goes on
+    # into the next row from the frame's inner edge, and back.
+    for cell in ((4, 3), (9, 4), (15, 4), (8, 5)):
+        selection = _double_click(SHEET, cell)
+        assert not selection.dragging
+        assert (selection.anchor, selection.focus) == ((4, 3), (8, 5))
+        assert selection.text(SHEET) == SHEET_LINK
+    # A word of prose is the run between blanks.
+    assert _double_click(SHEET, (5, 7)).text(SHEET) == "Copy"
+    assert _double_click(SHEET, (11, 8)).text(SHEET) == "address."
+    # On a blank, or presses too far apart, the second press starts a drag.
+    selection = _double_click(SHEET, (10, 2))
+    assert selection.spans() == ((2, 10, 10),)
+    assert selection.text(SHEET) == ""
+    assert _double_click(SHEET, (9, 4), gap=0.6).text(SHEET) == "e"
+
+
+def test_a_panel_ends_at_rules_or_the_screen():
+    assert panel_columns(SHEET, (9, 4)) == (4, 15)
+    assert panel_columns(SHEET, (1, 4)) == (0, 2)
+    assert panel_columns(SHEET, (18, 4)) == (17, 19)
+    # A rule is a panel of its own, and a scroll bar's block elements end
+    # a panel as a frame does.
+    assert panel_columns(SHEET, (3, 4)) == (3, 3)
+    assert panel_columns(_cells("text ░ more"), (1, 0)) == (0, 4)
+    # A row without rules is one panel.
+    assert panel_columns(_cells("one row"), (4, 0)) == (0, 6)
+    assert word_at(SHEET, (3, 4), (3, 3)) is None
+
+
+def test_copied_text_takes_a_wide_character_once():
     lead = ("日", 7, 0, ATTR_WIDE)
     tail = ("", 7, 0, ATTR_CONTINUATION)
     grid = [[lead, tail, ("x", 7, 0, 0)], [("y", 7, 0, 0), lead, tail]]
-    # The second row ends inside the wide character, which reaches the
-    # block's edge, so the rows join.
-    assert selection_text(grid, (0, 0, 2, 0)) == "日x"
-    assert selection_text(grid, (0, 1, 2, 1)) == "y日"
+    assert selection_text(grid, ((0, 0, 2),), 2) == "日x"
+    assert selection_text(grid, ((1, 0, 2),), 2) == "y日"
+    # A row ending in a wide character's second cell reaches the panel's
+    # edge, so the rows join.
     assert selection_text([[lead, tail], [("z", 7, 0, 0), (" ", 7, 0, 0)]],
-                          (0, 0, 1, 1)) == "日z"
+                          ((0, 0, 1), (1, 0, 1)), 1) == "日z"
+    # After a resize, rows and cells off the grid give nothing.
+    assert selection_text(grid, ((0, 0, 9), (5, 0, 2)), 9) == "日x\n"
 
 
-def test_cell_selection_keeps_its_block_ordered_while_dragging():
+def test_cell_selection_follows_the_press_drag_and_release():
     selection = CellSelection()
-    assert selection.bounds() is None
-    selection.begin((5, 2))
-    assert selection.bounds() == (5, 2, 5, 2)
-    assert selection.extend((1, 4))
-    assert not selection.extend((1, 4))
-    assert selection.bounds() == (1, 2, 5, 4)
-    selection.end()
-    assert not selection.extend((9, 9))
-    assert selection.bounds() == (1, 2, 5, 4)
+    assert selection.spans() == ()
+    assert selection.text(SHEET) == ""
+    assert not selection.drag((5, 5))
+    assert not selection.release()
+    selection.press(SHEET, (5, 3), 0.0)
+    assert selection.held and selection.dragging
+    assert selection.spans() == ((3, 5, 5),)
+    assert selection.drag((1, 4))
+    # Kept to the panel, the same cell twice moves nothing.
+    assert selection.focus == (4, 4)
+    assert not selection.drag((2, 4))
+    assert selection.spans() == ((3, 5, 15), (4, 4, 4))
+    assert selection.release()
+    assert not selection.drag((9, 9))
     assert selection.clear()
     assert not selection.clear()
-    assert selection.bounds() is None
+    assert selection.spans() == ()
     # The cell under a pixel, kept on the grid.
     assert cell_at((25, 41), 10, 20, 80, 24) == (2, 2)
     assert cell_at((-3, 9999), 10, 20, 80, 24) == (0, 23)
