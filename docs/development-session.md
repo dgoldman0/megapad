@@ -274,7 +274,10 @@ the clipboard's text into whatever has the guest's focus, through the
 ordinary text input: on the rich terminal as TEXT events marked as a paste
 (APT-1-WIRE Section 12), on the ANSI terminal as typed bytes.  The status line
 says how many characters were copied or pasted.  The clipboard is pygame's,
-opened the first time it is used; a host without one says so.
+opened the first time it is used; a host without one says so.  Its text goes
+both ways as UTF-8 under `text/plain;charset=utf-8`, the type pygame's scrap
+module gives the system clipboard on X11 and Windows, and the only text type
+that reaches it under SDL2, where `SCRAP_TEXT` stays inside pygame.
 
 The viewer polls the session at `--fps` (30 by default) but redraws only
 when something it draws changes: a new display offer, the screen revision,

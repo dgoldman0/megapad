@@ -1489,9 +1489,17 @@ def paste_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\x00")
 
 
+# The type pygame's scrap module gives UTF-8 text on the system clipboard,
+# on X11 and Windows alike.  With SDL2 it is the only text type that reaches
+# the system clipboard: SCRAP_TEXT ("text/plain") is refused there on put
+# and reads nothing on get, so it is tried only after this one.
+CLIPBOARD_TEXT_TYPE = "text/plain;charset=utf-8"
+
+
 class HostClipboard:
     """The host's clipboard through pygame's scrap module, opened when first
-    used.  A host without one reads as empty and refuses text."""
+    used, its text as UTF-8 (CLIPBOARD_TEXT_TYPE, else SCRAP_TEXT).  A host
+    without one reads as empty and refuses text."""
 
     def __init__(self, pygame) -> None:
         self.pygame = pygame
@@ -1506,23 +1514,32 @@ class HostClipboard:
                 self._ready = False
         return self._ready
 
+    def _types(self) -> tuple[str, ...]:
+        return (CLIPBOARD_TEXT_TYPE, self.pygame.SCRAP_TEXT)
+
     def put_text(self, text: str) -> bool:
         if not self._open():
             return False
-        try:
-            self.pygame.scrap.put(self.pygame.SCRAP_TEXT, text.encode("utf-8"))
-        except Exception:
-            return False
-        return True
+        data = text.encode("utf-8")
+        for kind in self._types():
+            try:
+                self.pygame.scrap.put(kind, data)
+            except Exception:
+                continue
+            return True
+        return False
 
     def get_text(self) -> str | None:
         if not self._open():
             return None
-        try:
-            data = self.pygame.scrap.get(self.pygame.SCRAP_TEXT)
-        except Exception:
-            return None
-        if data is None:
+        for kind in self._types():
+            try:
+                data = self.pygame.scrap.get(kind)
+            except Exception:
+                continue
+            if data is not None:
+                break
+        else:
             return None
         if isinstance(data, bytes):
             data = data.decode("utf-8", "replace")

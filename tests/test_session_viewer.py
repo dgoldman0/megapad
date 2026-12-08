@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import json
+import os
+import shutil
+import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +34,7 @@ from shared.session import (
 from session_viewer import (
     CellSelection,
     HostClipboard,
+    CLIPBOARD_TEXT_TYPE,
     cell_at,
     panel_columns,
     paste_text,
@@ -508,19 +514,36 @@ def test_cell_selection_follows_the_press_drag_and_release():
     assert cell_at((-3, 9999), 10, 20, 80, 24) == (0, 23)
 
 
-def test_host_clipboard_round_trip_and_its_absence():
-    store = {}
-    scrap = SimpleNamespace(
+def _scrap(takes: str, store: dict):
+    """A scrap module whose system clipboard takes text only as TAKES, as
+    SDL2's takes only CLIPBOARD_TEXT_TYPE: other types are refused on put
+    and read nothing on get."""
+
+    def put(kind, data):
+        if kind != takes:
+            raise RuntimeError("content could not be placed in clipboard.")
+        store[kind] = data
+
+    return SimpleNamespace(
         init=lambda: store.setdefault("open", True),
         get_init=lambda: store.get("open", False),
-        put=lambda kind, data: store.__setitem__(kind, data),
-        get=lambda kind: store.get(kind),
+        put=put,
+        get=lambda kind: store.get(kind) if kind == takes else None,
     )
-    clipboard = HostClipboard(SimpleNamespace(scrap=scrap, SCRAP_TEXT="text/plain"))
-    assert clipboard.get_text() is None
-    assert clipboard.put_text("https://example.test/é")
-    assert store["text/plain"] == "https://example.test/é".encode("utf-8")
-    assert clipboard.get_text() == "https://example.test/é"
+
+
+def test_host_clipboard_round_trip_and_its_absence():
+    # Text goes as UTF-8 under the type SDL2's scrap takes, and under
+    # SCRAP_TEXT where a scrap module takes only that.
+    for takes in (CLIPBOARD_TEXT_TYPE, "text/plain"):
+        store = {}
+        clipboard = HostClipboard(
+            SimpleNamespace(scrap=_scrap(takes, store), SCRAP_TEXT="text/plain")
+        )
+        assert clipboard.get_text() is None
+        assert clipboard.put_text("https://example.test/é")
+        assert store[takes] == "https://example.test/é".encode("utf-8")
+        assert clipboard.get_text() == "https://example.test/é"
 
     def refuse():
         raise RuntimeError("no clipboard on this display")
@@ -531,6 +554,82 @@ def test_host_clipboard_round_trip_and_its_absence():
     ))
     assert not absent.put_text("x")
     assert absent.get_text() is None
+
+
+# Programs that hold or read the clipboard on a private X server: the
+# viewer's HostClipboard through the real pygame and SDL, and Tk, standing in
+# for any other program, such as a browser.
+_VIEWER_PUTS = r"""
+import sys, time, pygame, session_viewer
+pygame.display.init(); pygame.display.set_mode((64, 32))
+print(session_viewer.HostClipboard(pygame).put_text(sys.argv[1]), flush=True)
+end = time.monotonic() + 30
+while time.monotonic() < end:
+    # SDL turns the SIGTERM that ends this program into a QUIT event.
+    if any(event.type == pygame.QUIT for event in pygame.event.get()):
+        break
+    time.sleep(0.01)
+"""
+_VIEWER_GETS = r"""
+import json, pygame, session_viewer
+pygame.display.init(); pygame.display.set_mode((64, 32))
+print(json.dumps(session_viewer.HostClipboard(pygame).get_text()), flush=True)
+"""
+_OTHER_GETS = "import tkinter; r = tkinter.Tk(); r.withdraw(); print(r.clipboard_get(), end='')"
+_OTHER_PUTS = (
+    "import sys, tkinter; r = tkinter.Tk(); r.withdraw(); r.clipboard_clear(); "
+    "r.clipboard_append(sys.argv[1]); r.update(); print('ready', flush=True); "
+    "r.after(30000, r.destroy); r.mainloop()"
+)
+
+
+def test_host_clipboard_reaches_other_programs_on_an_x_server():
+    # What the viewer copies another program pastes, and what another
+    # program copies the viewer reads, through a real X server's clipboard.
+    xvfb = shutil.which("Xvfb")
+    if xvfb is None:
+        pytest.skip("no Xvfb to run a private X server")
+    pytest.importorskip("tkinter")
+    root = Path(__file__).resolve().parents[1]
+    ready, announce = os.pipe()
+    server = subprocess.Popen(
+        [xvfb, "-displayfd", str(announce), "-screen", "0", "320x200x24", "-nolisten", "tcp"],
+        pass_fds=(announce,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    os.close(announce)
+    try:
+        display = os.read(ready, 16).decode().strip()
+        assert display.isdigit()
+        env = {**os.environ, "DISPLAY": f":{display}", "PYTHONPATH": str(root),
+               "PYGAME_HIDE_SUPPORT_PROMPT": "1"}
+        env.pop("SDL_VIDEODRIVER", None)
+        copied = "https://bsky.social/oauth/authorize?client_id=http%3A%2F%2Flocalhost&x=é"
+        viewer = subprocess.Popen([sys.executable, "-c", _VIEWER_PUTS, copied], env=env,
+                                  cwd=root, stdout=subprocess.PIPE, text=True)
+        try:
+            assert viewer.stdout.readline().strip() == "True"
+            other = subprocess.run([sys.executable, "-c", _OTHER_GETS], env=env,
+                                   capture_output=True, text=True, timeout=60)
+            assert other.stdout == copied, other.stderr[-500:]
+        finally:
+            viewer.terminate()
+            viewer.wait(timeout=30)
+        pasted = "http://127.0.0.1/?iss=https%3A%2F%2Fbsky.social&state=s1&code=c1"
+        other = subprocess.Popen([sys.executable, "-c", _OTHER_PUTS, pasted], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        try:
+            assert other.stdout.readline().strip() == "ready"
+            viewer = subprocess.run([sys.executable, "-c", _VIEWER_GETS], env=env, cwd=root,
+                                    capture_output=True, text=True, timeout=60)
+            assert json.loads(viewer.stdout.strip().splitlines()[-1]) == pasted, \
+                viewer.stderr[-500:]
+        finally:
+            other.terminate()
+            other.wait(timeout=30)
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+        os.close(ready)
 
 
 def test_paste_goes_as_typed_text_marked_as_a_paste():
