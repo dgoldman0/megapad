@@ -11,7 +11,8 @@
 //   ...
 //   REX: the R16-R31 programs of gen_micro_rex_program.py on micro-core 0,
 //        compared with the emulator microcore's state, and SHA.DIN and
-//        SHA.DOUT with R16-R31 operands
+//        SHA.DOUT with R16-R31 operands hashing one block through the
+//        shared engine
 //
 // The memory model is little-endian, as the architecture is.
 //
@@ -29,6 +30,16 @@ module tb_cluster;
     reg clk, rst;
     initial clk = 0;
     always #5 clk = ~clk;
+
+    // SHA-256("abc"), FIPS 180-4, word by word.
+    reg [63:0] sha_word;
+    reg [31:0] sha_abc [0:7];
+    initial begin
+        sha_abc[0] = 32'hba7816bf; sha_abc[1] = 32'h8f01cfea;
+        sha_abc[2] = 32'h414140de; sha_abc[3] = 32'h5dae2223;
+        sha_abc[4] = 32'hb00361a3; sha_abc[5] = 32'h96177a9c;
+        sha_abc[6] = 32'hb410ff61; sha_abc[7] = 32'hf20015ad;
+    end
 
     // ====================================================================
     // Bus model (4 KiB combinational RAM, 1-cycle latency)
@@ -2718,27 +2729,61 @@ module tb_cluster;
         $readmemh("cluster_rex_expected.hex", rex_expected);
         run_rex_program_on_mc0("REX shared-unit program on mc0");
 
-        // SHA.DIN and SHA.DOUT take REX operands as well.  Their RTL forms
-        // index the legacy accumulator by register number, so this case
-        // checks the registers alone: SHA.DIN's data comes from R19, not
-        // R3, and SHA.DOUT writes R20, not R4.
+        // SHA.DIN and SHA.DOUT follow the ISA model through the cluster's
+        // shared engine (docs/isa-reference.md, SHA-2), with R16-R31
+        // operands.  Sixty-four SHA.DIN R7, R19 feed the padded one-block
+        // message "abc" from 0x400 into the block buffer at TSRC0 = 0x500;
+        // R0 counts the bytes and the last one compresses the block, after
+        // which R0 and R7 are 0.  SHA.DOUT R20, R9 then reads H[0]..H[7] by
+        // R9's value: SHA-256("abc"), FIPS 180-4.
         for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
-        mem[0]  = 8'hF2; mem[1]  = 8'h60; mem[2]  = 8'h30; mem[3]  = 8'h61; // LDI R19,0x61
-        mem[4]  = 8'hFB; mem[5]  = 8'h10; mem[6]  = 8'h00;                  // SHA.INIT 0
-        mem[7]  = 8'hF1; mem[8]  = 8'hFB; mem[9]  = 8'h13; mem[10] = 8'h13; // SHA.DIN R1,R19
-        mem[11] = 8'hF2; mem[12] = 8'hFB; mem[13] = 8'h14; mem[14] = 8'h41; // SHA.DOUT R20,R1
-        mem[15] = 8'hFB; mem[16] = 8'h16;                                     // SHA.RELEASE
-        mem[17] = 8'h02;                                                      // HALT
+        mem[0]  = 8'h60; mem[1]  = 8'h00; mem[2]  = 8'h00;                  // LDI R0, 0
+        mem[3]  = 8'hF0; mem[4]  = 8'h60; mem[5]  = 8'h10;                  // LDI R1, 0x500
+        mem[6]  = 8'h00; mem[7]  = 8'h05;
+        mem[14] = 8'hD9; mem[15] = 8'h16;                                     // CSRW TSRC0, R1
+        mem[16] = 8'hFB; mem[17] = 8'h10; mem[18] = 8'h00;                  // SHA.INIT 0
+        mem[19] = 8'hF0; mem[20] = 8'h60; mem[21] = 8'h50;                  // LDI R5, 0x400
+        mem[22] = 8'h00; mem[23] = 8'h04;
+        mem[30] = 8'hF2; mem[31] = 8'h56; mem[32] = 8'h35;                  // loop: LD.B R19, R5
+        mem[33] = 8'hF1; mem[34] = 8'hFB; mem[35] = 8'h13; mem[36] = 8'h73; // SHA.DIN R7, R19
+        mem[37] = 8'h15;                                                      // INC R5
+        mem[38] = 8'h66; mem[39] = 8'h70; mem[40] = 8'h00;                  // CMPI R7, 0
+        mem[41] = 8'h32; mem[42] = 8'hF3;                                     // BR.NE loop
+        mem[43] = 8'hF0; mem[44] = 8'h60; mem[45] = 8'hC0;                  // LDI R12, 0x600
+        mem[46] = 8'h00; mem[47] = 8'h06;
+        mem[54] = 8'h60; mem[55] = 8'h90; mem[56] = 8'h00;                  // LDI R9, 0
+        mem[57] = 8'hF2; mem[58] = 8'hFB; mem[59] = 8'h14; mem[60] = 8'h49; // dloop: SHA.DOUT R20, R9
+        mem[61] = 8'hF1; mem[62] = 8'h54; mem[63] = 8'hC4;                  // STR R12, R20
+        mem[64] = 8'h62; mem[65] = 8'hC0; mem[66] = 8'h08;                  // ADDI R12, 8
+        mem[67] = 8'h19;                                                      // INC R9
+        mem[68] = 8'h66; mem[69] = 8'h90; mem[70] = 8'h08;                  // CMPI R9, 8
+        mem[71] = 8'h32; mem[72] = 8'hF0;                                     // BR.NE dloop
+        mem[73] = 8'hD2; mem[74] = 8'h83;                                     // CSRR R2, SHA_MSGLEN
+        mem[75] = 8'hFB; mem[76] = 8'h16;                                     // SHA.RELEASE
+        mem[77] = 8'h02;                                                      // HALT
+        mem[12'h400] = 8'h61; mem[12'h401] = 8'h62; mem[12'h402] = 8'h63;
+        mem[12'h403] = 8'h80; mem[12'h43F] = 8'h18;
         micro_reset = 4'b1110;
         rst = 1'b1;
         repeat (4) @(posedge clk);
         rst = 1'b0;
-        wait_mc0_halt(20000);
+        wait_mc0_halt(60000);
         micro_reset = {N{1'b0}};
-        check_mc0_state("REX SHA: mc0 halts", CPU_HALT);
-        check64("REX SHA.DIN R19 to DOUT R20",
-                uut.mc[0].u_micro.R[20], 64'h61);
-        check64("REX SHA.DOUT leaves R4", uut.mc[0].u_micro.R[4], 64'd0);
+        check_mc0_state("SHA: mc0 halts", CPU_HALT);
+        check64("SHA.DIN ends the block at R7 0", uut.mc[0].u_micro.R[7], 64'd0);
+        check64("SHA.DIN leaves R0 at 0", uut.mc[0].u_micro.R[0], 64'd0);
+        check64("SHA.DIN counts 512 bits", uut.mc[0].u_micro.R[2], 64'd512);
+        check64("SHA buffer 4th byte", {56'd0, mem[12'h503]}, 64'h80);
+        check64("SHA buffer length byte", {56'd0, mem[12'h53F]}, 64'h18);
+        check64("SHA.DOUT R20 holds H7", uut.mc[0].u_micro.R[20],
+                64'h0000_0000_f200_15ad);
+        for (i = 0; i < 8; i = i + 1) begin
+            sha_word = {mem[12'h607 + 8*i], mem[12'h606 + 8*i],
+                        mem[12'h605 + 8*i], mem[12'h604 + 8*i],
+                        mem[12'h603 + 8*i], mem[12'h602 + 8*i],
+                        mem[12'h601 + 8*i], mem[12'h600 + 8*i]};
+            check64("SHA.DOUT H[i] by value", sha_word, {32'd0, sha_abc[i]});
+        end
 
         // =================================================================
         $display("===========================================");

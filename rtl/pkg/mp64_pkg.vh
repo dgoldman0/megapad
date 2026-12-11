@@ -189,6 +189,7 @@ localparam [7:0] CSR_SHA_MSGLEN_HI = 8'h84;  // Message length in bits (high 64)
 localparam [2:0] POST_NONE     = 3'd0;
 localparam [2:0] POST_RTI_POP2 = 3'd1;  // after popping PC, pop flags
 localparam [2:0] POST_IRQ_VEC  = 3'd2;  // after pushing, load IVT vector
+localparam [2:0] POST_SHA_DIN  = 3'd3;  // after SHA.DIN's byte store, advance R0
 
 // ============================================================================
 // §4 — Tile Engine (MEX) Encodings

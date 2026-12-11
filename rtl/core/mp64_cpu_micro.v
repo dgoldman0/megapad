@@ -93,9 +93,12 @@ module mp64_cpu_micro (
     output reg  [3:0]  sha_op,
     output reg  [63:0] sha_rs_val,
     output reg  [7:0]  sha_imm8,
+    output reg  [63:0] sha_r0_val,    // R0: SHA.DIN's block offset
     input  wire [63:0] sha_result,
     input  wire        sha_done,
     input  wire        sha_rd_we_in,  // 1 = write sha_result to R[dst_reg]
+    input  wire        sha_flag_z_we, // a compression ran: Z = 1
+    input  wire        sha_fault,     // SHA.DIN's store faulted at sha_result
 
     // === Shared Field ALU ISA interface (to cluster GF arbiter) ===
     output reg         gf_req,
@@ -398,6 +401,7 @@ module mp64_cpu_micro (
             sha_op     <= 4'd0;
             sha_rs_val <= 64'd0;
             sha_imm8   <= 8'd0;
+            sha_r0_val <= 64'd0;
 
             mex_req        <= 1'b0;
             mex_ss         <= 2'd0;
@@ -646,6 +650,7 @@ module mp64_cpu_micro (
                             sha_op     <= ibuf[1][3:0];
                             sha_rs_val <= R[{rex_s, ibuf[2][3:0]}];
                             sha_imm8   <= ibuf[2];
+                            sha_r0_val <= R[0];
                             dst_reg    <= {rex_d, ibuf[2][7:4]};
                             ext_active <= 1'b0;
                             cpu_state  <= CPU_SHA_WAIT;
@@ -1559,9 +1564,31 @@ module mp64_cpu_micro (
             CPU_SHA_WAIT: begin
                 if (sha_done) begin
                     sha_req <= 1'b0;
-                    if (sha_rd_we_in)
-                        R[dst_reg] <= sha_result;
-                    cpu_state <= CPU_FETCH;
+                    if (sha_fault) begin
+                        // SHA.DIN's store faulted: a bus fault after the
+                        // complete instruction, which changed no register.
+                        trap_addr <= sha_result;
+                        R[spsel] <= R[spsel] - 64'd8;
+                        effective_addr <= R[spsel] - 64'd8;
+                        trap_return_pc <= R[psel];
+                        mem_data <= {56'd0, flags};
+                        flags[6] <= 1'b0;
+                        ivec_id <= IRQX_BUS;
+                        post_action <= POST_IRQ_VEC;
+                        bus_size <= BUS_DWORD;
+                        cpu_state <= CPU_MEM_WRITE;
+                    end else begin
+                        // SHA.DIN's result is the new block offset, which
+                        // goes to R0 as well as Rd.
+                        if (sha_rd_we_in) begin
+                            R[dst_reg] <= sha_result;
+                            if (sha_op == ISA_SHA_DIN)
+                                R[0] <= sha_result;
+                        end
+                        if (sha_flag_z_we)
+                            flags[0] <= 1'b1;
+                        cpu_state <= CPU_FETCH;
+                    end
                 end
             end
 

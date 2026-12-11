@@ -108,6 +108,22 @@ module tb_opcodes;
 
     reg [3:0] ef_in;
 
+    // The legacy accumulator that the tile engine holds outside a full
+    // core; SHA-256 keeps its state there.  Masked qword writes.
+    reg  [255:0] legacy_acc;
+    wire [3:0]   legacy_acc_wen_w;
+    wire [255:0] legacy_acc_wdata_w;
+    always @(posedge clk) begin
+        if (!rst_n)
+            legacy_acc <= 256'd0;
+        else begin
+            if (legacy_acc_wen_w[0]) legacy_acc[ 63:  0] <= legacy_acc_wdata_w[ 63:  0];
+            if (legacy_acc_wen_w[1]) legacy_acc[127: 64] <= legacy_acc_wdata_w[127: 64];
+            if (legacy_acc_wen_w[2]) legacy_acc[191:128] <= legacy_acc_wdata_w[191:128];
+            if (legacy_acc_wen_w[3]) legacy_acc[255:192] <= legacy_acc_wdata_w[255:192];
+        end
+    end
+
     // I-cache wires
     wire [63:0] ic_fetch_addr, ic_fetch_data, ic_inv_addr;
     wire        ic_fetch_req, ic_fetch_hit, ic_fetch_stall;
@@ -189,9 +205,9 @@ module tb_opcodes;
         .csr_addr  (csr_addr_w),
         .csr_wdata (csr_wdata_w),
         .csr_rdata (64'd0),
-        .legacy_acc_state(256'd0),
-        .legacy_acc_wen(),
-        .legacy_acc_wdata(),
+        .legacy_acc_state(legacy_acc),
+        .legacy_acc_wen(legacy_acc_wen_w),
+        .legacy_acc_wdata(legacy_acc_wdata_w),
         .mex_valid (mex_valid_w),
         .mex_ss    (mex_ss_w),
         .mex_op    (mex_op_w),
@@ -1561,9 +1577,10 @@ module tb_opcodes;
         mem[0] = 8'h60; mem[1] = 8'h10; mem[2] = 8'h05;   // LDI R1, 5
         mem[3] = 8'h60; mem[4] = 8'h20; mem[5] = 8'h09;   // LDI R2, 9
         mem[6] = 8'h77; mem[7] = 8'h21;                   // CMP R2, R1: G=1, C=1
-        mem[8] = 8'h78; mem[9] = 8'h30;                   // MOV R3, R0 (R0 = 0)
+        mem[8] = 8'h78; mem[9] = 8'h60;                   // MOV R6, R0 (R0 = 0)
         mem[10] = 8'h02;                                  // HALT
         load_and_run(600);
+        check64("MOV program halts", {59'd0, uut.cpu_state}, 64'd7);
         check1("MOV of zero leaves Z clear", uut.flags[0], 1'b0);
         check1("MOV leaves G", uut.flags[5], 1'b1);
         check1("MOV leaves C", uut.flags[1], 1'b1);
@@ -1575,6 +1592,7 @@ module tb_opcodes;
         mem[8] = 8'h72; mem[9] = 8'h12;                   // SUB R1, R2: 5 - 9
         mem[10] = 8'h02;                                  // HALT
         load_and_run(600);
+        check64("SUB program halts", {59'd0, uut.cpu_state}, 64'd7);
         check1("SUB keeps CMP's G", uut.flags[5], 1'b1);
         check1("SUB 5 - 9 borrows", uut.flags[1], 1'b0);
 
@@ -1583,6 +1601,7 @@ module tb_opcodes;
         mem[3] = 8'h7A; mem[4] = 8'h12;                   // NEG R1, R2
         mem[5] = 8'h02;                                   // HALT
         load_and_run(600);
+        check64("NEG program halts", {59'd0, uut.cpu_state}, 64'd7);
         check1("NEG of 0 does not borrow", uut.flags[1], 1'b1);
         check1("NEG of 0 is zero", uut.flags[0], 1'b1);
 
@@ -1598,6 +1617,7 @@ module tb_opcodes;
         mem[28] = 8'h73; mem[29] = 8'h12;                  // SBB R1, R2
         mem[30] = 8'h02;                                   // HALT
         load_and_run(800);
+        check64("SBB program halts", {59'd0, uut.cpu_state}, 64'd7);
         check64("SBB -1 - 0x7FFF..FF - 1", uut.R[1], 64'h7FFF_FFFF_FFFF_FFFF);
         check1("SBB overflows", uut.flags[3], 1'b1);
         check1("SBB does not borrow", uut.flags[1], 1'b1);
@@ -1644,8 +1664,108 @@ module tb_opcodes;
         mem[10] = 8'h34; mem[11] = 8'h12;
         mem[12] = 8'h02;                                    // HALT
         load_and_run(1000);
+        check64("IMM64 program halts", {59'd0, uut.cpu_state}, 64'd7);
         check64("IMM64 leaves ADDI and LHI alone", uut.R[4],
                 64'h1234_0000_0000_0006);
+
+        // ================================================================
+        // TEST 80: SHA.DIN and SHA.DOUT follow the ISA model
+        // (docs/isa-reference.md, SHA-2).  Sixty-four SHA.DIN feed the
+        // padded one-block message "abc" from 0x400 into the block buffer
+        // at TSRC0 = 0x500; R0 counts the bytes and the last one compresses
+        // the block, after which R0 and Rd are 0.  SHA.DOUT then reads
+        // H[0]..H[7] by register value: SHA-256("abc"), FIPS 180-4.
+        // ================================================================
+        $display("\n=== TEST 80: SHA.DIN and SHA.DOUT ===");
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h00; mem[2] = 8'h00;   // LDI R0, 0
+        mem[3] = 8'hF0; mem[4] = 8'h60; mem[5] = 8'h10;   // LDI R1, 0x500
+        mem[6] = 8'h00; mem[7] = 8'h05;
+        mem[14] = 8'hD9; mem[15] = 8'h16;                 // CSRW TSRC0, R1
+        mem[16] = 8'hFB; mem[17] = 8'h10; mem[18] = 8'h00; // SHA.INIT 0
+        mem[19] = 8'hF0; mem[20] = 8'h60; mem[21] = 8'h50; // LDI R5, 0x400
+        mem[22] = 8'h00; mem[23] = 8'h04;
+        mem[30] = 8'h56; mem[31] = 8'h65;                 // loop: LD.B R6, R5
+        mem[32] = 8'hFB; mem[33] = 8'h13; mem[34] = 8'h76; // SHA.DIN R7, R6
+        mem[35] = 8'h15;                                  // INC R5
+        mem[36] = 8'h66; mem[37] = 8'h70; mem[38] = 8'h00; // CMPI R7, 0
+        mem[39] = 8'h32; mem[40] = 8'hF5;                 // BR.NE loop
+        mem[41] = 8'hF0; mem[42] = 8'h60; mem[43] = 8'hC0; // LDI R12, 0x600
+        mem[44] = 8'h00; mem[45] = 8'h06;
+        mem[52] = 8'h60; mem[53] = 8'h90; mem[54] = 8'h00; // LDI R9, 0
+        mem[55] = 8'hFB; mem[56] = 8'h14; mem[57] = 8'h89; // dloop: SHA.DOUT R8, R9
+        mem[58] = 8'h54; mem[59] = 8'hC8;                 // STR R12, R8
+        mem[60] = 8'h62; mem[61] = 8'hC0; mem[62] = 8'h08; // ADDI R12, 8
+        mem[63] = 8'h19;                                  // INC R9
+        mem[64] = 8'h66; mem[65] = 8'h90; mem[66] = 8'h08; // CMPI R9, 8
+        mem[67] = 8'h32; mem[68] = 8'hF2;                 // BR.NE dloop
+        mem[69] = 8'hD2; mem[70] = 8'h83;                 // CSRR R2, SHA_MSGLEN
+        mem[71] = 8'h02;                                  // HALT
+        // The padded block: "abc", 0x80, zeros, the 64-bit length 24.
+        mem[13'h400] = 8'h61; mem[13'h401] = 8'h62; mem[13'h402] = 8'h63;
+        mem[13'h403] = 8'h80; mem[13'h43F] = 8'h18;
+        load_and_run(40000);
+        check64("SHA.DIN program halts", {59'd0, uut.cpu_state}, 64'd7);
+        check64("SHA.DIN ends the block at R7 0", uut.R[7], 64'd0);
+        check64("SHA.DIN leaves R0 at 0", uut.R[0], 64'd0);
+        check64("SHA.DIN counts 512 bits", uut.R[2], 64'd512);
+        check64("buffer holds the 4th byte",
+                {56'd0, mem[13'h503]}, 64'h80);
+        check64("buffer holds the length byte",
+                {56'd0, mem[13'h53F]}, 64'h18);
+        check64("SHA.DOUT H0", {mem[13'h607], mem[13'h606], mem[13'h605],
+                mem[13'h604], mem[13'h603], mem[13'h602], mem[13'h601],
+                mem[13'h600]}, 64'h0000_0000_ba78_16bf);
+        check64("SHA.DOUT H1", {mem[13'h60F], mem[13'h60E], mem[13'h60D],
+                mem[13'h60C], mem[13'h60B], mem[13'h60A], mem[13'h609],
+                mem[13'h608]}, 64'h0000_0000_8f01_cfea);
+        check64("SHA.DOUT H2", {mem[13'h617], mem[13'h616], mem[13'h615],
+                mem[13'h614], mem[13'h613], mem[13'h612], mem[13'h611],
+                mem[13'h610]}, 64'h0000_0000_4141_40de);
+        check64("SHA.DOUT H3", {mem[13'h61F], mem[13'h61E], mem[13'h61D],
+                mem[13'h61C], mem[13'h61B], mem[13'h61A], mem[13'h619],
+                mem[13'h618]}, 64'h0000_0000_5dae_2223);
+        check64("SHA.DOUT H4", {mem[13'h627], mem[13'h626], mem[13'h625],
+                mem[13'h624], mem[13'h623], mem[13'h622], mem[13'h621],
+                mem[13'h620]}, 64'h0000_0000_b003_61a3);
+        check64("SHA.DOUT H5", {mem[13'h62F], mem[13'h62E], mem[13'h62D],
+                mem[13'h62C], mem[13'h62B], mem[13'h62A], mem[13'h629],
+                mem[13'h628]}, 64'h0000_0000_9617_7a9c);
+        check64("SHA.DOUT H6", {mem[13'h637], mem[13'h636], mem[13'h635],
+                mem[13'h634], mem[13'h633], mem[13'h632], mem[13'h631],
+                mem[13'h630]}, 64'h0000_0000_b410_ff61);
+        check64("SHA.DOUT H7", {mem[13'h63F], mem[13'h63E], mem[13'h63D],
+                mem[13'h63C], mem[13'h63B], mem[13'h63A], mem[13'h639],
+                mem[13'h638]}, 64'h0000_0000_f200_15ad);
+
+        // ================================================================
+        // TEST 81: SHA.ROUND compresses the block at TSRC0 and hands the
+        // next instruction to the ALU; it leaves SHA_MSGLEN.
+        // ================================================================
+        $display("\n=== TEST 81: SHA.ROUND ===");
+        clear_mem;
+        mem[0] = 8'hF0; mem[1] = 8'h60; mem[2] = 8'h10;   // LDI R1, 0x400
+        mem[3] = 8'h00; mem[4] = 8'h04;
+        mem[11] = 8'hD9; mem[12] = 8'h16;                 // CSRW TSRC0, R1
+        mem[13] = 8'hFB; mem[14] = 8'h10; mem[15] = 8'h00; // SHA.INIT 0
+        mem[16] = 8'hFB; mem[17] = 8'h11;                 // SHA.ROUND
+        mem[18] = 8'h60; mem[19] = 8'h20; mem[20] = 8'h05; // LDI R2, 5
+        mem[21] = 8'h60; mem[22] = 8'h40; mem[23] = 8'h07; // LDI R4, 7
+        mem[24] = 8'h70; mem[25] = 8'h24;                 // ADD R2, R4
+        mem[26] = 8'h60; mem[27] = 8'h90; mem[28] = 8'h00; // LDI R9, 0
+        mem[29] = 8'hFB; mem[30] = 8'h14; mem[31] = 8'h89; // SHA.DOUT R8, R9
+        mem[32] = 8'h60; mem[33] = 8'h90; mem[34] = 8'h07; // LDI R9, 7
+        mem[35] = 8'hFB; mem[36] = 8'h14; mem[37] = 8'hA9; // SHA.DOUT R10, R9
+        mem[38] = 8'hD4; mem[39] = 8'h83;                 // CSRR R4, SHA_MSGLEN
+        mem[40] = 8'h02;                                  // HALT
+        mem[13'h400] = 8'h61; mem[13'h401] = 8'h62; mem[13'h402] = 8'h63;
+        mem[13'h403] = 8'h80; mem[13'h43F] = 8'h18;
+        load_and_run(4000);
+        check64("SHA.ROUND program halts", {59'd0, uut.cpu_state}, 64'd7);
+        check64("ALU runs after SHA.ROUND", uut.R[2], 64'd12);
+        check64("SHA.ROUND H0", uut.R[8], 64'h0000_0000_ba78_16bf);
+        check64("SHA.ROUND H7", uut.R[10], 64'h0000_0000_f200_15ad);
+        check64("SHA.ROUND leaves SHA_MSGLEN", uut.R[4], 64'd0);
 
         // ================================================================
         // DONE

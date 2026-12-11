@@ -222,9 +222,12 @@ module mp64_cluster #(
     wire [N*4-1:0]      mc_sha_op;
     wire [N*64-1:0]     mc_sha_rs_val;
     wire [N*8-1:0]      mc_sha_imm8;
+    wire [N*64-1:0]     mc_sha_r0_val;
     reg  [63:0]         sha_result_reg;
     reg                 sha_done_reg;
     reg                 sha_rd_we_reg;
+    reg                 sha_flag_z_reg;   // a compression ran: caller's Z = 1
+    reg                 sha_fault_reg;    // SHA.DIN's store faulted
 
     // Forward-declare MUL, MEX, CRC, and SHA grants (used in generate block)
     reg  [ARB_BITS-1:0] mul_grant;
@@ -354,6 +357,7 @@ module mp64_cluster #(
                 .sha_op     (mc_sha_op [gi*4  +: 4]),
                 .sha_rs_val (mc_sha_rs_val[gi*64 +: 64]),
                 .sha_imm8   (mc_sha_imm8 [gi*8  +: 8]),
+                .sha_r0_val (mc_sha_r0_val[gi*64 +: 64]),
                 .sha_result (sha_result_reg),
                 .sha_done   (
                     sha_done_reg &&
@@ -361,6 +365,14 @@ module mp64_cluster #(
                     (sha_grant == gi[ARB_BITS-1:0])),
                 .sha_rd_we_in(
                     sha_rd_we_reg &&
+                    !micro_reset[sha_grant] &&
+                    (sha_grant == gi[ARB_BITS-1:0])),
+                .sha_flag_z_we(
+                    sha_flag_z_reg &&
+                    !micro_reset[sha_grant] &&
+                    (sha_grant == gi[ARB_BITS-1:0])),
+                .sha_fault(
+                    sha_fault_reg &&
                     !micro_reset[sha_grant] &&
                     (sha_grant == gi[ARB_BITS-1:0])),
 
@@ -628,9 +640,9 @@ module mp64_cluster #(
     reg                sha_bus_valid;
     reg [63:0]         sha_bus_addr;
     reg                sha_bus_active;
-    wire [63:0]        sha_bus_wdata = 64'd0;
-    wire               sha_bus_wen = 1'b0;
-    wire [1:0]         sha_bus_size = BUS_DWORD;
+    reg [63:0]         sha_bus_wdata;     // SHA.DIN's byte
+    reg                sha_bus_wen;       // SHA.DIN's store; block reads clear it
+    reg [1:0]          sha_bus_size;
 
     assign bus_valid = arb_busy ? arb_bus_valid :
                        (sha_bus_active ? sha_bus_valid : 1'b0);
@@ -1295,7 +1307,8 @@ module mp64_cluster #(
     localparam SHA_LOAD    = 3'd2;   // loading W from tile memory (8 bus reads)
     localparam SHA_COMPRESS= 3'd3;   // waiting for 64-round compression engine
     localparam SHA_DONE    = 3'd4;   // signal result to micro-core
-    localparam SHA_DRAIN   = 3'd5;   // discard an issued read after cancellation
+    localparam SHA_DRAIN   = 3'd5;   // discard an issued access after cancellation
+    localparam SHA_DIN_WRITE = 3'd6; // SHA.DIN's byte store
 
     reg [2:0]           sha_state;
     reg [ARB_BITS-1:0]  sha_last;
@@ -1432,7 +1445,10 @@ module mp64_cluster #(
     reg  [3:0]  sha_op_r;
     reg  [7:0]  sha_imm8_r;
     reg  [63:0] sha_rs_val_r;
+    reg  [63:0] sha_r0_val_r;
     reg  [63:0] sha_tsrc0_reg;
+    reg         sha_din_round;      // this compression completes a SHA.DIN
+    reg         sha_din_stored;     // SHA.DIN's byte reached memory
 
     // SHA arbiter FSM
     always @(posedge clk) begin
@@ -1449,13 +1465,21 @@ module mp64_cluster #(
             sha_bus_pending<= 1'b0;
             sha_bus_valid  <= 1'b0;
             sha_bus_addr   <= 64'd0;
+            sha_bus_wdata  <= 64'd0;
+            sha_bus_wen    <= 1'b0;
+            sha_bus_size   <= BUS_DWORD;
             sha_load_cnt   <= 4'd0;
             sha_eng_start  <= 1'b0;
             sha_eng_reset  <= 1'b0;
             sha_op_r       <= 4'd0;
             sha_imm8_r     <= 8'd0;
             sha_rs_val_r   <= 64'd0;
+            sha_r0_val_r   <= 64'd0;
             sha_tsrc0_reg  <= 64'd0;
+            sha_din_round  <= 1'b0;
+            sha_din_stored <= 1'b0;
+            sha_flag_z_reg <= 1'b0;
+            sha_fault_reg  <= 1'b0;
             cl_sha_mode      <= 2'd0;
             cl_sha_msglen_lo <= 64'd0;
             cl_sha_msglen_hi <= 64'd0;
@@ -1464,6 +1488,8 @@ module mp64_cluster #(
         end else begin
             sha_done_reg  <= 1'b0;
             sha_rd_we_reg <= 1'b0;
+            sha_flag_z_reg <= 1'b0;
+            sha_fault_reg <= 1'b0;
             sha_eng_start <= 1'b0;
             sha_eng_reset <= 1'b0;
             sha_legacy_acc_wen <= 4'b0000;
@@ -1491,13 +1517,16 @@ module mp64_cluster #(
                 if (sha_state == SHA_COMPRESS)
                     sha_eng_reset <= 1'b1;
 
-                // Once a SHA read has been presented, the outer SoC bus may
-                // already have captured this cluster as its response owner.
-                // Retain the port until that response arrives, then discard
-                // it. Releasing early could deliver stale ready/data to a
+                // Once a SHA read or SHA.DIN's store has been presented,
+                // the outer SoC bus may already have captured this cluster
+                // as its response owner.  Retain the port, with the access
+                // unchanged, until that response arrives, then discard it.
+                // Releasing early could deliver stale ready/data to a
                 // freshly admitted microcore request.
-                if (sha_state == SHA_LOAD && sha_bus_pending &&
-                    !bus_ready) begin
+                sha_din_round <= 1'b0;
+                sha_din_stored <= 1'b0;
+                if ((sha_state == SHA_LOAD || sha_state == SHA_DIN_WRITE) &&
+                    sha_bus_pending && !bus_ready) begin
                     sha_state       <= SHA_DRAIN;
                     sha_bus_active  <= 1'b1;
                     sha_bus_pending <= 1'b1;
@@ -1507,6 +1536,8 @@ module mp64_cluster #(
                     sha_bus_active  <= 1'b0;
                     sha_bus_pending <= 1'b0;
                     sha_bus_valid   <= 1'b0;
+                    sha_bus_wen     <= 1'b0;
+                    sha_bus_size    <= BUS_DWORD;
                 end
             end else begin
                 case (sha_state)
@@ -1517,6 +1548,8 @@ module mp64_cluster #(
                         sha_op_r     <= mc_sha_op    [legacy_next*4  +: 4];
                         sha_imm8_r   <= mc_sha_imm8  [legacy_next*8  +: 8];
                         sha_rs_val_r <= mc_sha_rs_val[
+                            legacy_next*64 +: 64];
+                        sha_r0_val_r <= mc_sha_r0_val[
                             legacy_next*64 +: 64];
                         sha_tsrc0_reg<= cfg_tsrc0[legacy_next];
                         sha_state    <= SHA_SIMPLE;
@@ -1542,43 +1575,21 @@ module mp64_cluster #(
                         end
 
                         ISA_SHA_DIN: begin
-                            // ACC[imm8_hi[1:0]] ← rs_val
-                            case (sha_imm8_r[5:4])
-                                2'd0: begin
-                                    sha_legacy_acc_wen <= 4'b0001;
-                                    sha_legacy_acc_wdata <=
-                                        {192'd0, sha_rs_val_r};
-                                end
-                                2'd1: begin
-                                    sha_legacy_acc_wen <= 4'b0010;
-                                    sha_legacy_acc_wdata <=
-                                        {128'd0, sha_rs_val_r, 64'd0};
-                                end
-                                2'd2: begin
-                                    sha_legacy_acc_wen <= 4'b0100;
-                                    sha_legacy_acc_wdata <=
-                                        {64'd0, sha_rs_val_r, 128'd0};
-                                end
-                                default: begin
-                                    sha_legacy_acc_wen <= 4'b1000;
-                                    sha_legacy_acc_wdata <=
-                                        {sha_rs_val_r, 192'd0};
-                                end
-                            endcase
+                            // Feed the caller's Rs[7:0] into the block
+                            // buffer: store it at TSRC0 + R0 through the
+                            // cluster's port (docs/isa-reference.md, SHA-2).
+                            sha_done_reg    <= 1'b0;  // NOT done yet
+                            sha_bus_active  <= 1'b1;
+                            sha_bus_pending <= 1'b0;
+                            sha_state       <= SHA_DIN_WRITE;
                         end
 
                         ISA_SHA_DOUT: begin
-                            // Rd ← ACC[imm8_lo[1:0]]
-                            case (sha_imm8_r[1:0])
-                                2'd0: sha_result_reg <=
-                                    te_legacy_acc_state[0*64 +: 64];
-                                2'd1: sha_result_reg <=
-                                    te_legacy_acc_state[1*64 +: 64];
-                                2'd2: sha_result_reg <=
-                                    te_legacy_acc_state[2*64 +: 64];
-                                default: sha_result_reg <=
-                                    te_legacy_acc_state[3*64 +: 64];
-                            endcase
+                            // Rd <- H[R[Rs] & 7].  SHA-256 packs H[2k] in
+                            // ACCk's high half and H[2k+1] in its low half.
+                            sha_result_reg <= {32'd0, te_legacy_acc_state[
+                                {sha_rs_val_r[2:1], 6'd0} +
+                                (sha_rs_val_r[0] ? 8'd0 : 8'd32) +: 32]};
                             sha_rd_we_reg  <= 1'b1;
                         end
 
@@ -1608,9 +1619,52 @@ module mp64_cluster #(
                         default: ;
                     endcase
 
-                    // For non-ROUND ops, return to IDLE
-                    if (sha_op_r != ISA_SHA_ROUND) begin
+                    // Other operations complete now.
+                    if (sha_op_r != ISA_SHA_ROUND &&
+                        sha_op_r != ISA_SHA_DIN) begin
                         sha_state <= SHA_DONE;
+                    end
+                end
+
+                // SHA.DIN's byte store.  A fault returns its address to the
+                // caller; otherwise the new offset R0 + 1 does, or, when
+                // that completes the 64-byte block, the block is compressed
+                // and the offset restarts at 0.
+                SHA_DIN_WRITE: begin
+                    if (!sha_bus_pending && !arb_busy) begin
+                        sha_bus_valid   <= 1'b1;
+                        sha_bus_addr    <= sha_tsrc0_reg + sha_r0_val_r;
+                        sha_bus_wdata   <= {56'd0, sha_rs_val_r[7:0]};
+                        sha_bus_wen     <= 1'b1;
+                        sha_bus_size    <= BUS_BYTE;
+                        sha_bus_pending <= 1'b1;
+                    end else if (sha_bus_pending) begin
+                        sha_bus_valid <= 1'b1;
+                        if (bus_ready) begin
+                            sha_bus_valid   <= 1'b0;
+                            sha_bus_pending <= 1'b0;
+                            sha_bus_wen     <= 1'b0;
+                            sha_bus_size    <= BUS_DWORD;
+                            if (bus_error) begin
+                                sha_bus_active <= 1'b0;
+                                sha_result_reg <= sha_bus_addr;
+                                sha_fault_reg  <= 1'b1;
+                                sha_done_reg   <= 1'b1;
+                                sha_state      <= SHA_DONE;
+                            end else if (sha_r0_val_r >= 64'd63) begin
+                                sha_din_stored <= 1'b1;
+                                sha_din_round  <= 1'b1;
+                                sha_load_cnt   <= 4'd0;
+                                sha_state      <= SHA_LOAD;
+                            end else begin
+                                sha_din_stored <= 1'b1;
+                                sha_bus_active <= 1'b0;
+                                sha_result_reg <= sha_r0_val_r + 64'd1;
+                                sha_rd_we_reg  <= 1'b1;
+                                sha_done_reg   <= 1'b1;
+                                sha_state      <= SHA_DONE;
+                            end
+                        end
                     end
                 end
 
@@ -1621,15 +1675,35 @@ module mp64_cluster #(
                         sha_bus_valid  <= 1'b1;
                         sha_bus_addr   <= sha_tsrc0_reg +
                                           {sha_load_cnt[2:0], 3'b000};
+                        sha_bus_wen    <= 1'b0;
+                        sha_bus_size   <= BUS_DWORD;
                         sha_bus_pending <= 1'b1;
                     end else if (sha_bus_pending) begin
                         sha_bus_valid <= 1'b1; // keep valid asserted
-                        if (bus_ready) begin
+                        if (bus_ready && bus_error) begin
+                            // A block read that faults ends the operation
+                            // with a bus fault for the caller, its sentinel
+                            // data unused.
+                            sha_bus_valid   <= 1'b0;
+                            sha_bus_pending <= 1'b0;
+                            sha_bus_active  <= 1'b0;
+                            sha_din_round   <= 1'b0;
+                            sha_result_reg  <= sha_bus_addr;
+                            sha_fault_reg   <= 1'b1;
+                            sha_done_reg    <= 1'b1;
+                            sha_state       <= SHA_DONE;
+                        end else if (bus_ready) begin
                             sha_bus_valid <= 1'b0;
                             sha_bus_pending <= 1'b0;
-                            // Big-endian: high 32 = W[2i], low 32 = W[2i+1]
-                            sha_w_buf[{sha_load_cnt[2:0], 1'b0}]        <= bus_rdata[63:32];
-                            sha_w_buf[{sha_load_cnt[2:0], 1'b0} | 4'd1] <= bus_rdata[31:0];
+                            // SHA-2 reads its words big-endian from
+                            // little-endian memory: the qword's bytes 0-3
+                            // are W[2i] and bytes 4-7 W[2i+1].
+                            sha_w_buf[{sha_load_cnt[2:0], 1'b0}] <=
+                                {bus_rdata[7:0], bus_rdata[15:8],
+                                 bus_rdata[23:16], bus_rdata[31:24]};
+                            sha_w_buf[{sha_load_cnt[2:0], 1'b0} | 4'd1] <=
+                                {bus_rdata[39:32], bus_rdata[47:40],
+                                 bus_rdata[55:48], bus_rdata[63:56]};
                             if (sha_load_cnt[2:0] == 3'd7) begin
                                 // All 16 words loaded → start compression
                                 sha_eng_start  <= 1'b1;
@@ -1660,9 +1734,14 @@ module mp64_cluster #(
                         // Present writeback and completion together during
                         // SHA_DONE.  The following edge is the one
                         // cancellation-aware architectural commit boundary.
-                        sha_done_reg  <= 1'b1;
-                        sha_rd_we_reg <= 1'b0;
-                        sha_state     <= SHA_DONE;
+                        // A compression sets the caller's Z; one that
+                        // completes a SHA.DIN returns offset 0.
+                        sha_done_reg   <= 1'b1;
+                        sha_flag_z_reg <= 1'b1;
+                        sha_rd_we_reg  <= sha_din_round;
+                        sha_result_reg <= 64'd0;
+                        sha_din_round  <= 1'b0;
+                        sha_state      <= SHA_DONE;
                     end
                 end
 
@@ -1677,16 +1756,22 @@ module mp64_cluster #(
                         end
                         ISA_SHA_RELEASE:
                             sha_locked <= 1'b0;
-                        ISA_SHA_ROUND: begin
-                            cl_sha_msglen_lo <=
-                                cl_sha_msglen_lo + 64'd512;
-                            if (cl_sha_msglen_lo >
-                                (64'hFFFF_FFFF_FFFF_FFFF - 64'd512))
-                                cl_sha_msglen_hi <=
-                                    cl_sha_msglen_hi + 64'd1;
+                        // SHA_MSGLEN counts SHA.DIN's stored bytes, even
+                        // when the compression after the byte faults; a
+                        // compression leaves it.
+                        ISA_SHA_DIN: begin
+                            if (sha_din_stored) begin
+                                cl_sha_msglen_lo <=
+                                    cl_sha_msglen_lo + 64'd8;
+                                if (cl_sha_msglen_lo >
+                                    64'hFFFF_FFFF_FFFF_FFF7)
+                                    cl_sha_msglen_hi <=
+                                        cl_sha_msglen_hi + 64'd1;
+                            end
                         end
                         default: ;
                     endcase
+                    sha_din_stored <= 1'b0;
                     sha_last  <= sha_grant;
                     sha_state <= SHA_IDLE;
                 end
@@ -1703,6 +1788,8 @@ module mp64_cluster #(
                         sha_bus_active  <= 1'b0;
                         sha_bus_pending <= 1'b0;
                         sha_bus_valid   <= 1'b0;
+                        sha_bus_wen     <= 1'b0;
+                        sha_bus_size    <= BUS_DWORD;
                         sha_state       <= SHA_IDLE;
                     end
                 end

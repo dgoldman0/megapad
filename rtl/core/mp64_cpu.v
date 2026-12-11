@@ -352,6 +352,8 @@ module mp64_cpu #(
     // SHA-2 ISA instance (per-core, 64-cycle sequential)
     // ====================================================================
     reg  [1:0]  sha_mode;        // 0=SHA-256 (only mode in RTL)
+    reg         sha_din_round;   // this compression completes a SHA.DIN
+    reg         sha_rd_pending;  // a SHA block read is on the bus
     reg  [63:0] sha_msglen_lo;   // total message length, bits (low 64)
     reg  [63:0] sha_msglen_hi;   // high 64
 
@@ -667,6 +669,8 @@ module mp64_cpu #(
             sha_tsrc0      <= 64'd0;
             sha_load_cnt   <= 4'd0;
             sha_start_r    <= 1'b0;
+            sha_din_round  <= 1'b0;
+            sha_rd_pending <= 1'b0;
 
             mul_result <= 128'd0;
             mul_start_r     <= 1'b0;
@@ -799,8 +803,12 @@ module mp64_cpu #(
                 // These multi-cycle engines also originate transactions on
                 // the CPU data port.  Skip their normal completion block on
                 // an errored response so neither sentinel data nor a false
-                // successful beat can retire architecturally.
+                // successful beat can retire architecturally.  A SHA block
+                // load ends its crypto operation here.
                 bus_valid <= 1'b0;
+                crypto_active <= 1'b0;
+                sha_din_round <= 1'b0;
+                sha_rd_pending <= 1'b0;
                 trap_addr <= bus_addr;
                 R[spsel] <= R[spsel] - 64'd8;
                 effective_addr <= R[spsel] - 64'd8;
@@ -1839,51 +1847,27 @@ module mp64_cpu #(
                                 cpu_state <= CPU_SHA_LOAD;
                             end
                             ISA_SHA_DIN: begin
-                                // ACC[Rd[1:0]] ← Rs
-                                case (crypto_rd_r[1:0])
-                                    2'd0: begin
-                                        legacy_acc_wen <= 4'b0001;
-                                        legacy_acc_wdata <= {
-                                            legacy_acc_state[255:64],
-                                            R[crypto_rs_r]
-                                        };
-                                    end
-                                    2'd1: begin
-                                        legacy_acc_wen <= 4'b0010;
-                                        legacy_acc_wdata <= {
-                                            legacy_acc_state[255:128],
-                                            R[crypto_rs_r],
-                                            legacy_acc_state[63:0]
-                                        };
-                                    end
-                                    2'd2: begin
-                                        legacy_acc_wen <= 4'b0100;
-                                        legacy_acc_wdata <= {
-                                            legacy_acc_state[255:192],
-                                            R[crypto_rs_r],
-                                            legacy_acc_state[127:0]
-                                        };
-                                    end
-                                    default: begin
-                                        legacy_acc_wen <= 4'b1000;
-                                        legacy_acc_wdata <= {
-                                            R[crypto_rs_r],
-                                            legacy_acc_state[191:0]
-                                        };
-                                    end
-                                endcase
+                                // Feed Rs[7:0] into the block buffer: store
+                                // it at TSRC0 + R0 through the data port,
+                                // with a store's protection and bus faults;
+                                // POST_SHA_DIN then counts the byte, advances
+                                // R0 and compresses a complete block
+                                // (docs/isa-reference.md, SHA-2).
+                                effective_addr <= sha_tsrc0 + R[0];
+                                mem_data <= {56'd0, R[crypto_rs_r][7:0]};
+                                bus_size <= BUS_BYTE;
+                                mem_sub <= 4'd0;
+                                post_action <= POST_SHA_DIN;
                                 crypto_active <= 1'b0;
-                                cpu_state <= CPU_FETCH;
+                                cpu_state <= CPU_MEM_WRITE;
                             end
                             ISA_SHA_DOUT: begin
-                                // Rd ← ACC[Rs[1:0]]
-                                case (crypto_rs_r[1:0])
-                                    2'd0: R[crypto_rd_r] <= legacy_acc_state[0*64 +: 64];
-                                    2'd1: R[crypto_rd_r] <= legacy_acc_state[1*64 +: 64];
-                                    2'd2: R[crypto_rd_r] <= legacy_acc_state[2*64 +: 64];
-                                    default:
-                                        R[crypto_rd_r] <= legacy_acc_state[3*64 +: 64];
-                                endcase
+                                // Rd <- H[R[Rs] & 7].  SHA-256 packs H[2k]
+                                // in ACCk's high half and H[2k+1] in its low
+                                // half.
+                                R[crypto_rd_r] <= {32'd0, legacy_acc_state[
+                                    {R[crypto_rs_r][2:1], 6'd0} +
+                                    (R[crypto_rs_r][0] ? 8'd0 : 8'd32) +: 32]};
                                 crypto_active <= 1'b0;
                                 cpu_state <= CPU_FETCH;
                             end
@@ -1913,12 +1897,15 @@ module mp64_cpu #(
                     flags[0]   <= bf_flag_z;   // Z
                     flags[2]   <= bf_flag_n;   // N
                     bf_active  <= 1'b0;
+                    cpu_state  <= CPU_FETCH;
                 end else begin
                     if (alu_op != ALU_CMP)
                         R[dst_reg] <= alu_result;
                     flags <= alu_flags_out;
+                    cpu_state <= CPU_FETCH;
                 end
-                cpu_state <= CPU_FETCH;
+                // Each crypto operation chooses its own next state: SHA.ROUND
+                // goes on to load its block and SHA.DIN to store its byte.
             end
 
             // ============================================================
@@ -2039,7 +2026,8 @@ module mp64_cpu #(
             // MEM_WRITE
             // ============================================================
             CPU_MEM_WRITE: begin
-                if (mpu_fault && post_action == POST_NONE) begin
+                if (mpu_fault && (post_action == POST_NONE ||
+                                  post_action == POST_SHA_DIN)) begin
                     trap_addr <= effective_addr;
                     R[spsel]<=R[spsel]-64'd8; effective_addr<=R[spsel]-64'd8;
                     trap_return_pc<=R[psel];
@@ -2055,7 +2043,8 @@ module mp64_cpu #(
                     if (bus_ready) begin
                         bus_valid <= 1'b0;
                         if (bus_error) begin
-                            if (post_action == POST_NONE) begin
+                            if (post_action == POST_NONE ||
+                                post_action == POST_SHA_DIN) begin
                                 // The failed store has no architectural
                                 // completion side effects.  Build the precise
                                 // fault frame from its already-advanced PC.
@@ -2089,6 +2078,26 @@ module mp64_cpu #(
                                 mem_data <= trap_return_pc;
                                 post_action <= POST_NONE;
                                 cpu_state <= CPU_IRQ_PUSH;
+                            end else if (post_action == POST_SHA_DIN) begin
+                                // SHA.DIN's byte is stored: count it in
+                                // SHA_MSGLEN and advance R0, copying it to
+                                // Rd.  When R0 + 1 reaches the 64-byte
+                                // block, compress it; SHA_WAIT then writes
+                                // offset 0 to R0 and Rd.
+                                post_action <= POST_NONE;
+                                sha_msglen_lo <= sha_msglen_lo + 64'd8;
+                                if (sha_msglen_lo > 64'hFFFF_FFFF_FFFF_FFF7)
+                                    sha_msglen_hi <= sha_msglen_hi + 64'd1;
+                                if (R[0] >= 64'd63) begin
+                                    sha_din_round <= 1'b1;
+                                    sha_load_cnt  <= 4'd0;
+                                    crypto_active <= 1'b1;
+                                    cpu_state     <= CPU_SHA_LOAD;
+                                end else begin
+                                    R[0] <= R[0] + 64'd1;
+                                    R[crypto_rd_r] <= R[0] + 64'd1;
+                                    cpu_state <= CPU_FETCH;
+                                end
                             end else
                                 cpu_state <= CPU_FETCH;
                         end
@@ -2634,15 +2643,25 @@ module mp64_cpu #(
             // SHA_LOAD: Read 8 × 64-bit words from tile mem into sha_w_buf
             // ============================================================
             CPU_SHA_LOAD: begin
-                bus_valid <= 1'b1;
-                bus_addr  <= sha_tsrc0 + {sha_load_cnt[2:0], 3'b000};
-                bus_wen   <= 1'b0;
-                bus_size  <= BUS_DWORD;
-                if (bus_ready) begin
+                // One read in flight at a time: a ready seen before this
+                // state issued its read belongs to an earlier access.
+                if (!sha_rd_pending) begin
+                    bus_valid <= 1'b1;
+                    bus_addr  <= sha_tsrc0 + {sha_load_cnt[2:0], 3'b000};
+                    bus_wen   <= 1'b0;
+                    bus_size  <= BUS_DWORD;
+                    sha_rd_pending <= 1'b1;
+                end else if (bus_ready) begin
                     bus_valid <= 1'b0;
-                    // Big-endian: high 32 bits = W[2i], low 32 bits = W[2i+1]
-                    sha_w_buf[{sha_load_cnt[2:0], 1'b0}]      <= bus_rdata[63:32];
-                    sha_w_buf[{sha_load_cnt[2:0], 1'b0} | 4'd1] <= bus_rdata[31:0];
+                    sha_rd_pending <= 1'b0;
+                    // SHA-2 reads its words big-endian from little-endian
+                    // memory: the qword's bytes 0-3 are W[2i], 4-7 W[2i+1].
+                    sha_w_buf[{sha_load_cnt[2:0], 1'b0}] <=
+                        {bus_rdata[7:0], bus_rdata[15:8],
+                         bus_rdata[23:16], bus_rdata[31:24]};
+                    sha_w_buf[{sha_load_cnt[2:0], 1'b0} | 4'd1] <=
+                        {bus_rdata[39:32], bus_rdata[47:40],
+                         bus_rdata[55:48], bus_rdata[63:56]};
                     if (sha_load_cnt[2:0] == 3'd7) begin
                         // All 16 W words loaded — start compression
                         sha_start_r <= 1'b1;
@@ -2670,11 +2689,16 @@ module mp64_cpu #(
                         sha_h_out_flat[0*32 +: 32],
                         sha_h_out_flat[1*32 +: 32]
                     };
-                    // Update message length: +512 bits per block
-                    sha_msglen_lo <= sha_msglen_lo + 64'd512;
-                    if (sha_msglen_lo > (64'hFFFF_FFFF_FFFF_FFFF - 64'd512))
-                        sha_msglen_hi <= sha_msglen_hi + 64'd1;
-                    flags[0] <= 1'b0;  // Z=0 (success)
+                    // A compression sets Z and leaves SHA_MSGLEN, which
+                    // counts SHA.DIN's bytes and CSR writes alone.  One
+                    // that completes a SHA.DIN restarts the block: R0 and
+                    // Rd become 0.
+                    flags[0] <= 1'b1;
+                    if (sha_din_round) begin
+                        R[0] <= 64'd0;
+                        R[crypto_rd_r] <= 64'd0;
+                        sha_din_round <= 1'b0;
+                    end
                     crypto_active <= 1'b0;
                     cpu_state <= CPU_FETCH;
                 end

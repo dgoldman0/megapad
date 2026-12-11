@@ -1135,6 +1135,25 @@ emulator or the tests.
     legacy accumulator by register number and the engine starts only
     SHA-256; the emulator feeds the data byte and reads the digest word by
     register value. `tb_cluster.v` checks only their REX operands.
+    Settled on 2026-12-11 for both instructions in SHA-256 mode. The crypto
+    engines plan (2026-11-24) keeps the `00`–`2F` selectors and adds a saved
+    chaining state, so it changes neither instruction and the RTL came to
+    the model the ISA reference describes, whose SHA-2 rows now give DIN's
+    address, length count and block rule. On both cores `SHA.DIN` stores the
+    byte at TSRC0 + R0 and compresses the completed block, and `SHA.DOUT`
+    reads `H[R[Rs] & 7]`. That reached three defects under the instructions:
+    the block load read little-endian words, a full core's `SHA.ROUND` never
+    left the execute state for its load and stayed active into the next ALU
+    instruction, and the load did not track its own read, so a ready that
+    answered an earlier access could pass for its first word.
+    ROUND now also sets Z and leaves `SHA_MSGLEN`, as the emulator does. The
+    native engine's SHA.DIN and SHA.PAD now use the whole 64-bit R0, as the
+    Python model does. `tb_opcodes.v` and `tb_cluster.v` hash the padded
+    block "abc" through both instructions, the R16-R31 cluster program
+    compares the cluster's SHA-2 state with the emulator's, and
+    `tests/test_sha2_instructions.py` holds the emulator's four backends to
+    FIPS 180-4. `SHA.PAD`, `SHA.FINAL` and SHA-384/512 remain the RTL's
+    documented gaps (`docs/simulator-contract.md`).
 23. **A microcore's IVT base is shared in the RTL and private in the
     emulator (run on the emulator, read from the RTL).** CSRW IVTBASE from
     any microcore writes the cluster's one `cl_ivt_base` in

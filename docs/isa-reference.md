@@ -1051,9 +1051,9 @@ ignored; use the CRC instructions to mutate shared state.
 | Sub-op | Mnemonic | Operation |
 |--------|----------|-----------|
 | `0x10` | **SHA.INIT** imm8 | Initialise SHA-2 engine. imm8 selects mode: 0=SHA-256, 1=SHA-384, 2=SHA-512. Resets hash state, block buffer, and message length. |
-| `0x11` | **SHA.ROUND** | Compress the complete block at TSRC0: 64 bytes for SHA-256, 128 bytes for SHA-384/512. |
-| `0x12` | **SHA.PAD** | Write FIPS-180 padding for the partial block whose byte offset is R0. C reports whether two blocks are required. |
-| `0x13` | **SHA.DIN Rd, Rs** | Feed byte Rs[7:0], advance R0, copy the resulting offset to Rd, and auto-compress at the active mode's block size. |
+| `0x11` | **SHA.ROUND** | Compress the complete block at TSRC0: 64 bytes for SHA-256, 128 bytes for SHA-384/512, read as big-endian words. Sets Z; SHA_MSGLEN is unchanged. |
+| `0x12` | **SHA.PAD** | Write FIPS-180 padding for the partial block whose byte offset is R0 modulo the block size. C reports whether two blocks are required. |
+| `0x13` | **SHA.DIN Rd, Rs** | Store byte Rs[7:0] at M[TSRC0 + R0] and add 8 to SHA_MSGLEN. When R0 + 1 reaches the active mode's block size, counted without a wrap, compress the block as SHA.ROUND does and set R0 to 0; otherwise advance R0. Copy R0 to Rd. |
 | `0x14` | **SHA.DOUT Rd, Rs** | Read digest word H[Rs & 7] into Rd (32 significant bits for SHA-256, 64 for SHA-384/512). |
 | `0x15` | **SHA.FINAL** | Apply FIPS-180 padding and run final compression. The digest remains available to SHA.DOUT and micro-cluster ownership remains held. |
 | `0x16` | **SHA.RELEASE** | End the current micro-cluster SHA transaction without changing SHA or register state. On a full core this ownership-only instruction is a one-cycle no-op. |

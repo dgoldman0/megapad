@@ -12143,7 +12143,9 @@ static bool sha_write_pad(
         const StepCallbacks& cb) {
     int bsz = sha_block_size(s);
     int lsz = s.sha_mode >= 1 ? 16 : 8;
-    int pos = (int)(s.regs[0] & 0xFFFFFFFFull) % bsz;
+    // The whole 64-bit offset modulo the block size, as the Python model.
+    int pos = static_cast<int>(
+        s.regs[0] % static_cast<uint64_t>(bsz));
     uint64_t base = s.tsrc0;
 
     sys_write8(s, cb, base + pos, 0x80);
@@ -12351,15 +12353,19 @@ static int exec_crypto(CPUState& s, const StepCallbacks& cb) {
             uint64_t base = s.tsrc0;
             uint64_t r0 = s.regs[0];
             sys_write8(s, cb, base + r0, byte_val);
+            // R0 + 1 reaching the block size completes the block, counted
+            // without a wrap, as the Python model does.
+            const int bsz = sha_block_size(s);
+            const bool block_complete =
+                r0 >= static_cast<uint64_t>(bsz - 1);
             r0++;
             // track message length in bits
             uint64_t old = s.sha_msglen_lo;
             s.sha_msglen_lo += 8;
             if (s.sha_msglen_lo < old) s.sha_msglen_hi++;
             // auto-round when block is full
-            int bsz = sha_block_size(s);
             int cycles = 1;
-            if ((int)r0 >= bsz) {
+            if (block_complete) {
                 cycles += sha_compress(s, cb);
                 r0 = 0;
             }

@@ -19,10 +19,9 @@ every register field a microcore decodes with registers R16-R31:
   G (docs/isa-reference.md, Flags Register).
 - ``cluster_rex``: the units a cluster shares, with R16-R31 operands and
   destinations: the MUL/DIV family, EXT.FP including FMA's T-byte register,
-  and CRC.  tb_cluster.v runs it on microcore 0.  SHA.DIN and SHA.DOUT stay
-  out: the RTL's register forms index the legacy accumulator by register
-  number, where the emulator's read and write the SHA-2 state by register
-  value, so tb_cluster.v checks their REX operands on its own.
+  CRC, and SHA-2, whose SHA.DIN fills and compresses one block and whose
+  SHA.DOUT reads the digest words by register value.  tb_cluster.v runs it
+  on microcore 0.
 
 The expected state comes from executing the same bytes on the emulator's
 Python microcore: standalone for ``micro_rex`` and inside a ``MicroCluster``
@@ -66,6 +65,7 @@ RESULTS = 0xA80            # one qword per recorded value
 XSEL_AREA = 0xE40          # LDXR, LDXAR and STXD through R18
 R21_STACK = 0xEC0          # the stack while SPSEL selects R21
 R15_STACK = 0xF00
+SHA_BUFFER = 0xC00         # cluster_rex's SHA-2 block buffer (64 bytes)
 MASK64 = (1 << 64) - 1
 STEP_LIMIT = 100_000
 EXPECTED_HEADER = ("// R0-R31, FLAGS, PSEL, XSEL, SPSEL, FPCSR, "
@@ -455,7 +455,30 @@ def cluster_source() -> str:
     ]
     for reg in (24, 26, 28):
         lines += _record(reg)
-    lines += ["    halt"]
+
+    # The shared SHA-2 engine: sixty-four SHA.DIN feed the bytes 0-63 from
+    # R16 into the block buffer at SHA_BUFFER, each copying the offset to
+    # R17, and the last compresses the block; SHA.DOUT then reads the eight
+    # digest words by R18's value into R20 (docs/isa-reference.md, SHA-2).
+    lines += [
+        "    ldi r0, 0",
+        f"    ldi r1, {SHA_BUFFER >> 8:#04x}",
+        "    lsli r1, 8",
+        "    csrw 0x16, r1",           # TSRC0 = SHA_BUFFER
+        "    sha.init 0",
+        "    ldi r16, 0",
+        "sha_feed:",
+        "    sha.din r17, r16",        # REX.DS
+        "    inc r16",                 # REX.N
+        "    cmpi r17, 0",             # REX.D
+        "    brne sha_feed",
+    ]
+    lines += _record(17) + _record(0) + _record_csr(0x83)   # SHA_MSGLEN
+    lines += ["    ldi r18, 0"]
+    for _ in range(8):
+        lines += ["    sha.dout r20, r18", "    inc r18"]
+        lines += _record(20)
+    lines += ["    sha.release", "    halt"]
     return "\n".join(lines) + "\n"
 
 

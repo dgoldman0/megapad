@@ -1380,23 +1380,22 @@ stalls, interrupt masking, raw padding-buffer effects, or constant-time host
 execution.
 
 The hosted service follows the working BIOS/native executable SHA-2 behavior.
-Current RTL instruction glue is not equivalent:
+The RTL instruction glue matches it for `SHA.DIN`, `SHA.DOUT` and the block
+load in SHA-256 mode (since 2026-12-11) and is not yet equivalent elsewhere:
 
 | Surface | Working BIOS/native behavior | Current RTL behavior |
 |---|---|---|
 | `SHA.PAD` / `SHA.FINAL` | Performs FIPS padding/final compression used directly by BIOS | Both are data-path no-ops, despite BIOS not constructing padding manually |
-| `SHA.DOUT Rd,Rs` | Selects 32-bit `H[R[Rs] & 7]`, allowing the BIOS value-indexed loop | Selects a 64-bit accumulator qword from the encoded register field |
-| `SHA.DIN` | Feeds one byte through the documented block-buffer path | Writes a whole qword into an accumulator slot |
-| ROUND memory load | Reconstructs addressed bytes and parses big-endian SHA words | Splits little-endian memory qwords into W words without the required byte swap |
 | SHA-512, SHA-384 | Native mode 2 backs the checked BIOS stream; SHA-384 takes its initial value from mode 1 | The RTL SHA leaf identifies SHA-384/512 as future work |
 
-Native checked tests cover standard digests and padding/split boundaries; the
-present RTL tests exercise an already padded/endian-correct compression leaf
-or ownership only. Simulator success therefore supplies no RTL or physical
-SHA-2 evidence. The checked BIOS/KDOS behavior above is the locked public ABI;
-future RTL or instruction-glue work must implement that behavior without
-changing Akashic-facing words. That RTL work and its qualification are deferred
-from the present emulator/simulator change.
+`tb_opcodes.v` (full core) and `tb_cluster.v` (cluster) hash the padded
+one-block message "abc" through `SHA.DIN` and read the digest back through
+`SHA.DOUT` by register value, and the R16-R31 cluster program compares the
+cluster's SHA-2 state with the emulator's. Simulator success still supplies no
+RTL or physical SHA-2 evidence. The checked BIOS/KDOS behavior above is the
+locked public ABI; future RTL work on the padding instructions and SHA-384/512
+must implement that behavior without changing Akashic-facing words, and is
+deferred from the present emulator/simulator change.
 
 The admitted SHA service is one per-runtime shared transaction engine behind
 the virtual-MMIO router at `+0x780..+0x7DF`. Checked BIOS words and direct

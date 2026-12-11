@@ -1509,18 +1509,19 @@ and must be updated, finalized, or cleared on their originating core.
 
 > **Deferred RTL SHA-2 implementation discrepancy.** The checked BIOS above
 > produces standard SHA-256/SHA-512 through the Python and native executable
-> models, but the current RTL instruction glue is not equivalent. Full-core
-> and cluster RTL make `SHA.PAD`/`SHA.FINAL` data-path no-ops even though BIOS
-> relies on `SHA.FINAL` to pad; their `SHA.DOUT` selects from the encoded
-> register field rather than `R[Rs] & 7`; `SHA.DIN` writes an accumulator
-> qword rather than feeding one buffer byte; and their ROUND memory loaders do
-> not perform the required little-endian-memory to big-endian-word conversion.
-> The RTL SHA leaf also leaves SHA-384/512 as future work. Existing RTL tests
-> bypass these seams with pre-padded/endian-correct words or test ownership
-> only. The checked BIOS/KDOS word ABI, status behavior, span rules, digest
-> bytes, finalization, and cleanup are authoritative. Hosted semantic execution
-> follows that working behavior and is not RTL evidence; bringing the RTL or
-> its instruction adapter into conformance is deferred.
+> models, but the RTL instruction glue is not yet equivalent. Full-core and
+> cluster RTL make `SHA.PAD`/`SHA.FINAL` data-path no-ops even though BIOS
+> relies on `SHA.FINAL` to pad, and the RTL SHA leaf leaves SHA-384/512 as
+> future work. `SHA.DIN`, `SHA.DOUT` and `SHA.ROUND` follow the ISA model in
+> SHA-256 mode on both RTL cores since 2026-12-11: `SHA.DIN` stores one byte
+> at `TSRC0 + R0` and compresses the completed block, `SHA.DOUT` selects
+> `H[R[Rs] & 7]`, and the block load reads big-endian words from
+> little-endian memory; `tb_opcodes.v` and `tb_cluster.v` hash the padded
+> block "abc" through them. The checked BIOS/KDOS word ABI, status behavior,
+> span rules, digest bytes, finalization, and cleanup are authoritative.
+> Hosted semantic execution follows that working behavior and is not RTL
+> evidence; bringing the RTL's padding instructions and SHA-384/512 into
+> conformance is deferred.
 
 ---
 

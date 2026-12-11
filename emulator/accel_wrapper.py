@@ -59,6 +59,7 @@ from .megapad64 import (
     CSR_BARRIER_ARRIVE, CSR_BARRIER_STATUS,
     CSR_ICACHE_CTRL, CSR_ICACHE_HITS, CSR_ICACHE_MISSES,
     CSR_CRC_ACC, CSR_CRC_MODE,
+    CSR_SHA_MODE, CSR_SHA_MSGLEN, CSR_SHA_MSGLEN_HI,
     # Cluster MPU CSRs
     CSR_CL_PRIV, CSR_CL_MPU_BASE, CSR_CL_MPU_LIMIT,
     # IVEC IDs
@@ -1773,6 +1774,9 @@ def _csr_read_py(cpu, addr: int) -> int:
         CSR_ICACHE_MISSES: lambda: cs.icache_misses,
         CSR_CRC_ACC: lambda: cs.crc_acc,
         CSR_CRC_MODE: lambda: cs.crc_mode,
+        CSR_SHA_MODE: lambda: cs.sha_mode,
+        CSR_SHA_MSGLEN: lambda: cs.sha_msglen_lo,
+        CSR_SHA_MSGLEN_HI: lambda: cs.sha_msglen_hi,
     }
     fn = m.get(addr)
     return fn() if fn else 0
@@ -1841,6 +1845,12 @@ def _csr_write_py(cpu, addr: int, val: int):
         cs.crc_acc = u64(val)
     elif addr == CSR_CRC_MODE:
         cs.crc_mode = val if val in _PyMegapad64._CRC_MODES else 0
+    elif addr == CSR_SHA_MODE:
+        cs.sha_mode = val & 0x03
+    elif addr == CSR_SHA_MSGLEN:
+        cs.sha_msglen_lo = u64(val)
+    elif addr == CSR_SHA_MSGLEN_HI:
+        cs.sha_msglen_hi = u64(val)
 
 # Pure-Python backend kept as _PyMegapad64 for ISA reference tests
 # and MEX fallback only — not used as main Megapad64.
