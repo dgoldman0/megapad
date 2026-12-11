@@ -296,7 +296,7 @@ parameter [3:0] EXT_REX_S  = 4'd1;   // REX: Rs[4] = 1
 parameter [3:0] EXT_REX_D  = 4'd2;   // REX: Rd[4] = 1
 parameter [3:0] EXT_REX_DS = 4'd3;   // REX: Rs[4]=1, Rd[4]=1
 parameter [3:0] EXT_REX_N  = 4'd4;   // REX: nib[4] = 1
-parameter [3:0] EXT_REX_ND = 4'd5;   // REX: nib[4]=1, Rd[4]=1
+parameter [3:0] EXT_REX_NS = 4'd5;   // REX: nib[4]=1, Rs[4]=1
 parameter [3:0] EXT_SKIP   = 4'd6;   // Conditional skip
 parameter [3:0] EXT_ETALU  = 4'd8;   // Extended tile ALU
 

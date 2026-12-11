@@ -8,6 +8,12 @@
 //   4. MUL via shared multiplier
 //   5. Verify all 4 micro-cores reach HALT
 //   6. MEX T.ADD via shared tile engine
+//   ...
+//   REX: the R16-R31 programs of gen_micro_rex_program.py on micro-core 0,
+//        compared with the emulator microcore's state, and SHA.DIN and
+//        SHA.DOUT with R16-R31 operands
+//
+// The memory model is little-endian, as the architecture is.
 //
 `timescale 1ns / 1ps
 
@@ -69,46 +75,47 @@ module tb_cluster;
                 bus_rdata <= 64'hDEAD_DEAD_DEAD_DEAD;
                 bus_error <= 1'b1;
             end else if (bus_wen) begin
+                // Little-endian, as the architecture and the emulator are.
                 case (bus_size)
                     BUS_BYTE:  mem[bus_addr[11:0]] <= bus_wdata[7:0];
                     BUS_HALF: begin
-                        mem[bus_addr[11:0]]   <= bus_wdata[15:8];
-                        mem[bus_addr[11:0]+1] <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]]   <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]+1] <= bus_wdata[15:8];
                     end
                     BUS_WORD: begin
-                        mem[bus_addr[11:0]]   <= bus_wdata[31:24];
-                        mem[bus_addr[11:0]+1] <= bus_wdata[23:16];
-                        mem[bus_addr[11:0]+2] <= bus_wdata[15:8];
-                        mem[bus_addr[11:0]+3] <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]]   <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]+1] <= bus_wdata[15:8];
+                        mem[bus_addr[11:0]+2] <= bus_wdata[23:16];
+                        mem[bus_addr[11:0]+3] <= bus_wdata[31:24];
                     end
                     BUS_DWORD: begin
-                        mem[bus_addr[11:0]]   <= bus_wdata[63:56];
-                        mem[bus_addr[11:0]+1] <= bus_wdata[55:48];
-                        mem[bus_addr[11:0]+2] <= bus_wdata[47:40];
-                        mem[bus_addr[11:0]+3] <= bus_wdata[39:32];
-                        mem[bus_addr[11:0]+4] <= bus_wdata[31:24];
-                        mem[bus_addr[11:0]+5] <= bus_wdata[23:16];
-                        mem[bus_addr[11:0]+6] <= bus_wdata[15:8];
-                        mem[bus_addr[11:0]+7] <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]]   <= bus_wdata[7:0];
+                        mem[bus_addr[11:0]+1] <= bus_wdata[15:8];
+                        mem[bus_addr[11:0]+2] <= bus_wdata[23:16];
+                        mem[bus_addr[11:0]+3] <= bus_wdata[31:24];
+                        mem[bus_addr[11:0]+4] <= bus_wdata[39:32];
+                        mem[bus_addr[11:0]+5] <= bus_wdata[47:40];
+                        mem[bus_addr[11:0]+6] <= bus_wdata[55:48];
+                        mem[bus_addr[11:0]+7] <= bus_wdata[63:56];
                     end
                 endcase
             end else begin
                 case (bus_size)
                     BUS_BYTE: bus_rdata <= {56'd0, mem[bus_addr[11:0]]};
-                    BUS_HALF: bus_rdata <= {48'd0, mem[bus_addr[11:0]],
-                                                   mem[bus_addr[11:0]+1]};
-                    BUS_WORD: bus_rdata <= {32'd0, mem[bus_addr[11:0]],
-                                                   mem[bus_addr[11:0]+1],
+                    BUS_HALF: bus_rdata <= {48'd0, mem[bus_addr[11:0]+1],
+                                                   mem[bus_addr[11:0]]};
+                    BUS_WORD: bus_rdata <= {32'd0, mem[bus_addr[11:0]+3],
                                                    mem[bus_addr[11:0]+2],
-                                                   mem[bus_addr[11:0]+3]};
-                    BUS_DWORD: bus_rdata <= {mem[bus_addr[11:0]],
-                                             mem[bus_addr[11:0]+1],
-                                             mem[bus_addr[11:0]+2],
-                                             mem[bus_addr[11:0]+3],
-                                             mem[bus_addr[11:0]+4],
-                                             mem[bus_addr[11:0]+5],
+                                                   mem[bus_addr[11:0]+1],
+                                                   mem[bus_addr[11:0]]};
+                    BUS_DWORD: bus_rdata <= {mem[bus_addr[11:0]+7],
                                              mem[bus_addr[11:0]+6],
-                                             mem[bus_addr[11:0]+7]};
+                                             mem[bus_addr[11:0]+5],
+                                             mem[bus_addr[11:0]+4],
+                                             mem[bus_addr[11:0]+3],
+                                             mem[bus_addr[11:0]+2],
+                                             mem[bus_addr[11:0]+1],
+                                             mem[bus_addr[11:0]]};
                 endcase
             end
         end
@@ -292,6 +299,90 @@ module tb_cluster;
                 @(posedge clk);
                 if (uut.mc[0].u_micro.cpu_state == CPU_HALT) cyc = max_cycles;
             end
+        end
+    endtask
+
+    // R16-R31 programs (gen_micro_rex_program.py): R0-R31, FLAGS, PSEL,
+    // XSEL, SPSEL, FPCSR, then the 512 qwords of memory the program leaves,
+    // all from the emulator's Python microcore.
+    localparam integer REX_STATE_WORDS = 37 + 512;
+    reg [63:0] rex_expected [0:REX_STATE_WORDS-1];
+
+    task check_rex_state;
+        input [255:0] label;
+        integer k;
+        reg [63:0] got;
+        integer mismatches;
+        begin
+            mismatches = 0;
+            for (k = 0; k < 32; k = k + 1) begin
+                got = uut.mc[0].u_micro.R[k];
+                if (got !== rex_expected[k]) begin
+                    $display("FAIL [%0s]: R%0d=%h expected=%h",
+                             label, k, got, rex_expected[k]);
+                    mismatches = mismatches + 1;
+                end
+            end
+            got = uut.mc[0].u_micro.flags;
+            if (got !== rex_expected[32]) begin
+                $display("FAIL [%0s]: FLAGS=%h expected=%h",
+                         label, got, rex_expected[32]);
+                mismatches = mismatches + 1;
+            end
+            got = uut.mc[0].u_micro.psel;
+            if (got !== rex_expected[33]) begin
+                $display("FAIL [%0s]: PSEL=%0d expected=%0d",
+                         label, got, rex_expected[33]);
+                mismatches = mismatches + 1;
+            end
+            got = uut.mc[0].u_micro.xsel;
+            if (got !== rex_expected[34]) begin
+                $display("FAIL [%0s]: XSEL=%0d expected=%0d",
+                         label, got, rex_expected[34]);
+                mismatches = mismatches + 1;
+            end
+            got = uut.mc[0].u_micro.spsel;
+            if (got !== rex_expected[35]) begin
+                $display("FAIL [%0s]: SPSEL=%0d expected=%0d",
+                         label, got, rex_expected[35]);
+                mismatches = mismatches + 1;
+            end
+            got = uut.mc[0].u_micro.fpcsr;
+            if (got !== rex_expected[36]) begin
+                $display("FAIL [%0s]: FPCSR=%h expected=%h",
+                         label, got, rex_expected[36]);
+                mismatches = mismatches + 1;
+            end
+            for (k = 0; k < 512; k = k + 1) begin
+                got = {mem[8*k+7], mem[8*k+6], mem[8*k+5], mem[8*k+4],
+                       mem[8*k+3], mem[8*k+2], mem[8*k+1], mem[8*k]};
+                if (got !== rex_expected[37 + k]) begin
+                    if (mismatches < 40)
+                        $display("FAIL [%0s]: mem[%h]=%h expected=%h",
+                                 label, 8*k, got, rex_expected[37 + k]);
+                    mismatches = mismatches + 1;
+                end
+            end
+            if (mismatches == 0)
+                pass_count = pass_count + 1;
+            else
+                fail_count = fail_count + 1;
+        end
+    endtask
+
+    // Run the loaded R16-R31 program on microcore 0 alone and compare its
+    // state with rex_expected.
+    task run_rex_program_on_mc0;
+        input [255:0] label;
+        begin
+            micro_reset = 4'b1110;
+            rst = 1'b1;
+            repeat (4) @(posedge clk);
+            rst = 1'b0;
+            wait_mc0_halt(200000);
+            check_mc0_state(label, CPU_HALT);
+            check_rex_state(label);
+            micro_reset = {N{1'b0}};
         end
     endtask
 
@@ -1890,7 +1981,7 @@ module tb_cluster;
         end
         check64("normal bus gets its own post-drain response",
                 uut.mc_bus_rdata[2*64 +: 64],
-                64'h1122_3344_5566_7788);
+                64'h8877_6655_4433_2211);   // bytes 11..88, little-endian
         check64("microcore request publishes requester-valid",
                 {63'd0, tb_bus_requester_seen}, 64'd1);
         check64("microcore request publishes global core ID",
@@ -2609,6 +2700,45 @@ module tb_cluster;
         check64("FP mc3 R8 fsqrt.s", uut.mc[3].u_micro.R[8], 64'h000000007FC00000);
         check64("FP mc3 R9 FLAGS", uut.mc[3].u_micro.R[9], 64'h0000000000000004);
         check64("FP mc3 R10 FPCSR", uut.mc[3].u_micro.R[10], 64'h0000000000000113);
+
+        // -----------------------------------------------------------------
+        // Test REX: R16-R31 on microcore 0, the other three held in reset.
+        // micro_rex is the core-local program tb_cpu_micro.v also runs;
+        // cluster_rex runs the shared MUL/DIV, FP and CRC units with
+        // R16-R31 operands and destinations.  The emulator's microcore ran
+        // the same bytes for the expected state.
+        // -----------------------------------------------------------------
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+        $readmemh("micro_rex_program.hex", mem);
+        $readmemh("micro_rex_expected.hex", rex_expected);
+        run_rex_program_on_mc0("REX local program on mc0");
+
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+        $readmemh("cluster_rex_program.hex", mem);
+        $readmemh("cluster_rex_expected.hex", rex_expected);
+        run_rex_program_on_mc0("REX shared-unit program on mc0");
+
+        // SHA.DIN and SHA.DOUT take REX operands as well.  Their RTL forms
+        // index the legacy accumulator by register number, so this case
+        // checks the registers alone: SHA.DIN's data comes from R19, not
+        // R3, and SHA.DOUT writes R20, not R4.
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+        mem[0]  = 8'hF2; mem[1]  = 8'h60; mem[2]  = 8'h30; mem[3]  = 8'h61; // LDI R19,0x61
+        mem[4]  = 8'hFB; mem[5]  = 8'h10; mem[6]  = 8'h00;                  // SHA.INIT 0
+        mem[7]  = 8'hF1; mem[8]  = 8'hFB; mem[9]  = 8'h13; mem[10] = 8'h13; // SHA.DIN R1,R19
+        mem[11] = 8'hF2; mem[12] = 8'hFB; mem[13] = 8'h14; mem[14] = 8'h41; // SHA.DOUT R20,R1
+        mem[15] = 8'hFB; mem[16] = 8'h16;                                     // SHA.RELEASE
+        mem[17] = 8'h02;                                                      // HALT
+        micro_reset = 4'b1110;
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+        wait_mc0_halt(20000);
+        micro_reset = {N{1'b0}};
+        check_mc0_state("REX SHA: mc0 halts", CPU_HALT);
+        check64("REX SHA.DIN R19 to DOUT R20",
+                uut.mc[0].u_micro.R[20], 64'h61);
+        check64("REX SHA.DOUT leaves R4", uut.mc[0].u_micro.R[4], 64'd0);
 
         // =================================================================
         $display("===========================================");

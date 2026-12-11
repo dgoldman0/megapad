@@ -69,7 +69,8 @@ SOC_ELAB_SRC = $(wildcard $(SOC)/*.v $(BUS)/*.v $(MEM)/*.v $(CORE)/*.v \
         crypto sha3_keccak wots aes ntt kem nic \
         nic_lint nic_bus mailbox chiplet_port trng tile tile_ext fp_exact fma_unit fpu cpu_fp tacc tacc_cycles \
         tamac_integer_vectors_check tamac_fp_vectors_check tacc_vectors \
-        opcodes qos cpu_micro multicore_smoke core_bus_mux tile_port_arbiter \
+        opcodes qos cpu_micro micro_rex_program_check multicore_smoke \
+        core_bus_mux tile_port_arbiter \
         tacc_transfer tacc_soc soc_smoke soc_wots soc_tile_icache soc_chiplet \
         soc_elaborate
 
@@ -270,8 +271,8 @@ tb_cpu_fp.vvp: tb_cpu_fp.v $(CORE)/mp64_cpu.v $(FPU_SRC) $(CORE)/mp64_string.v \
 		$(filter-out $(CPU_FUNCS_DEP),$^)
 
 # --- Cluster (4 micro-cores + shared MUL/DIV + shared tile engine) ---
-cluster: tb_cluster.vvp
-	$(VVP) $<
+cluster: micro_rex_program_check tb_cluster.vvp
+	$(VVP) tb_cluster.vvp
 
 tb_cluster.vvp: tb_cluster.v $(CORE)/mp64_cluster.v $(CORE)/mp64_cpu_micro.v \
                 $(CORE)/mp64_fpu.v \
@@ -284,8 +285,17 @@ tb_cluster.vvp: tb_cluster.v $(CORE)/mp64_cluster.v $(CORE)/mp64_cpu_micro.v \
 		$(filter-out $(CPU_FUNCS_DEP),$^)
 
 # --- Micro-core standalone ---
-cpu_micro: tb_cpu_micro.vvp
-	$(VVP) $<
+cpu_micro: micro_rex_program_check tb_cpu_micro.vvp
+	$(VVP) tb_cpu_micro.vvp
+
+# The R16-R31 programs that tb_cpu_micro and tb_cluster run, with the
+# emulator's expected state.  The check regenerates them in memory and
+# compares them with these files; it runs the emulator's cluster model, so it
+# needs the native extension (`make accel` at the repository root).
+micro_rex_program_check: gen_micro_rex_program.py micro_rex_program.hex \
+                         micro_rex_expected.hex cluster_rex_program.hex \
+                         cluster_rex_expected.hex
+	python3 gen_micro_rex_program.py --check
 
 tb_cpu_micro.vvp: tb_cpu_micro.v $(CORE)/mp64_cpu_micro.v $(CORE)/mp64_alu.v \
                   $(CORE)/mp64_bitfield.v ../pkg/mp64_pkg.vh \

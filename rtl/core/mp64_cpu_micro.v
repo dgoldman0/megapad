@@ -8,6 +8,8 @@
 // Always lives inside a cluster (mp64_cluster).  No standalone mode.
 //
 // Compared to the major core (mp64_cpu.v):
+//   KEPT    — the 32 general registers; REX prefixes (F1-F5) reach R16-R31
+//             in every register field, decoded as the major core does
 //   REMOVED — I-cache (fetches byte-by-byte from bus)
 //   REMOVED — 1802-heritage D, Q, T registers
 //   REMOVED — Family 0x8 MEMALU (D-register ops) → ILLEGAL_OP
@@ -24,8 +26,7 @@
 //   KEPT    — SEP (0xA) and SEX (0xB) — zero-cost, avoids ISA fragmentation
 //   REDUCED — Performance counters: cycles, stalls, and tile operations
 //
-// Area budget (Kintex-7 estimates):
-//   ~1,200 FFs / ~800 LUTs / 0 DSP48
+// Area: the 32 x 64-bit register file is 2,048 flip-flops; 0 DSP48.
 //
 
 `include "mp64_pkg.vh"
@@ -171,8 +172,8 @@ module mp64_cpu_micro (
     // ====================================================================
     // Register file
     // ====================================================================
-    reg [63:0] R [0:15];
-    reg [3:0]  psel, xsel, spsel;
+    reg [63:0] R [0:31];
+    reg [4:0]  psel, xsel, spsel;
     reg [7:0]  flags;                 // [S I G P V N C Z]
 
     wire [63:0] PC = R[psel];
@@ -218,6 +219,18 @@ module mp64_cpu_micro (
 
     wire [3:0] fam = ibuf[0][7:4];
     wire [3:0] nib = ibuf[0][3:0];
+
+    // REX extension bits: a REX prefix (F1-F5) gives register fields their
+    // fifth bit, decoded as the major core does (rex_bits,
+    // mp64_cpu_funcs.vh); other modifiers give none.
+    wire [2:0] rex = rex_bits(ext_active, ext_mod);
+    wire rex_s = rex[0];   // source high bit
+    wire rex_d = rex[1];   // dest high bit
+    wire rex_n = rex[2];   // nibble high bit
+
+    wire [4:0] nib5 = {rex_n, nib};
+    wire [4:0] dst5 = {rex_d, ibuf[1][7:4]};
+    wire [4:0] src5 = {rex_s, ibuf[1][3:0]};
 
     // ====================================================================
     // CPU FSM
@@ -283,7 +296,7 @@ module mp64_cpu_micro (
     // entire acknowledged request.
     reg        tile_csr_write;
     reg [7:0]  tile_csr_addr_hold;
-    reg [3:0]  tile_csr_dst_reg;
+    reg [4:0]  tile_csr_dst_reg;
     always @(*) begin
         if (tile_csr_req)
             tile_csr_addr = tile_csr_addr_hold;
@@ -310,7 +323,7 @@ module mp64_cpu_micro (
     // Multi-cycle temporaries
     // ====================================================================
     reg [63:0] mem_data;
-    reg [3:0]  dst_reg, src_reg;
+    reg [4:0]  dst_reg, src_reg;
     reg [63:0] effective_addr;
     reg [3:0]  mem_sub;
     reg [2:0]  post_action;
@@ -343,9 +356,9 @@ module mp64_cpu_micro (
             ibuf_len      <= 4'd0;
             ibuf_need     <= 4'd1;
 
-            psel  <= 4'd3;
-            xsel  <= 4'd2;
-            spsel <= 4'd15;
+            psel  <= 5'd3;
+            xsel  <= 5'd2;
+            spsel <= 5'd15;
             flags <= 8'h40;           // I=1
 
             ivec_id   <= 8'd0;
@@ -401,7 +414,7 @@ module mp64_cpu_micro (
             tile_csr_req   <= 1'b0;
             tile_csr_write <= 1'b0;
             tile_csr_addr_hold <= 8'd0;
-            tile_csr_dst_reg   <= 4'd0;
+            tile_csr_dst_reg   <= 5'd0;
 
             cl_csr_wen   <= 1'b0;
             cl_csr_wdata <= 64'd0;
@@ -415,6 +428,10 @@ module mp64_cpu_micro (
             R[4]  <= 64'd0; R[5]  <= 64'd0; R[6]  <= 64'd0; R[7]  <= 64'd0;
             R[8]  <= 64'd0; R[9]  <= 64'd0; R[10] <= 64'd0; R[11] <= 64'd0;
             R[12] <= 64'd0; R[13] <= 64'd0; R[14] <= 64'd0; R[15] <= 64'd0;
+            R[16] <= 64'd0; R[17] <= 64'd0; R[18] <= 64'd0; R[19] <= 64'd0;
+            R[20] <= 64'd0; R[21] <= 64'd0; R[22] <= 64'd0; R[23] <= 64'd0;
+            R[24] <= 64'd0; R[25] <= 64'd0; R[26] <= 64'd0; R[27] <= 64'd0;
+            R[28] <= 64'd0; R[29] <= 64'd0; R[30] <= 64'd0; R[31] <= 64'd0;
 
         end else begin
             bus_valid    <= 1'b0;
@@ -503,10 +520,12 @@ module mp64_cpu_micro (
                     ibuf_len           <= ibuf_len + 4'd1;
 
                     if (ibuf_len == 4'd0)
-                        ibuf_need <= instr_len(bus_rdata[7:0], ext_active);
+                        ibuf_need <= instr_len(bus_rdata[7:0], ext_active,
+                                               ext_mod);
 
                     if (ibuf_len == 4'd0) begin
-                        if (instr_len(bus_rdata[7:0], ext_active) == 4'd1)
+                        if (instr_len(bus_rdata[7:0], ext_active,
+                                      ext_mod) == 4'd1)
                             cpu_state <= CPU_DECODE;
                     end else if (ibuf_len == 4'd1 && ibuf[0] == 8'hFB &&
                                  crypto_is_bare(bus_rdata[7:0])) begin
@@ -583,9 +602,9 @@ module mp64_cpu_micro (
                             // CRC unit (0) → cluster CRC arbiter
                             crc_req    <= 1'b1;
                             crc_op     <= ibuf[1][3:0];
-                            crc_rs_val <= R[ibuf[2][3:0]];
+                            crc_rs_val <= R[{rex_s, ibuf[2][3:0]}];
                             crc_imm8   <= ibuf[2];
-                            dst_reg    <= ibuf[2][7:4];
+                            dst_reg    <= {rex_d, ibuf[2][7:4]};
                             ext_active <= 1'b0;
                             cpu_state  <= CPU_CRYPTO;
                         end else if (ibuf[1][7:4] == 4'd1 &&
@@ -606,9 +625,9 @@ module mp64_cpu_micro (
                             // SHA-2 unit (1) → cluster SHA arbiter
                             sha_req    <= 1'b1;
                             sha_op     <= ibuf[1][3:0];
-                            sha_rs_val <= R[ibuf[2][3:0]];
+                            sha_rs_val <= R[{rex_s, ibuf[2][3:0]}];
                             sha_imm8   <= ibuf[2];
-                            dst_reg    <= ibuf[2][7:4];
+                            dst_reg    <= {rex_d, ibuf[2][7:4]};
                             ext_active <= 1'b0;
                             cpu_state  <= CPU_SHA_WAIT;
                         end else begin
@@ -640,11 +659,11 @@ module mp64_cpu_micro (
                         end else begin
                             fp_req     <= 1'b1;
                             fp_op      <= ibuf[1];
-                            fp_a       <= R[ibuf[2][7:4]];
-                            fp_b       <= R[ibuf[2][3:0]];
-                            fp_c       <= R[ibuf[3][3:0]];
+                            fp_a       <= R[{rex_d, ibuf[2][7:4]}];
+                            fp_b       <= R[{rex_s, ibuf[2][3:0]}];
+                            fp_c       <= R[ibuf[3][4:0]];      // T = Rt
                             fp_rm      <= fpcsr[2:0];
-                            dst_reg    <= ibuf[2][7:4];
+                            dst_reg    <= {rex_d, ibuf[2][7:4]};
                             ext_active <= 1'b0;
                             cpu_state  <= CPU_FPU;
                         end
@@ -681,13 +700,17 @@ module mp64_cpu_micro (
                         4'h2: cpu_state <= CPU_HALT;           // HALT
 
                         4'h3: begin // RESET
-                            psel <= 4'd3; xsel <= 4'd2; spsel <= 4'd15;
+                            psel <= 5'd3; xsel <= 5'd2; spsel <= 5'd15;
                             flags <= 8'h40;
                             ivec_id <= 8'd0;
                             R[0] <= 64'd0;  R[1] <= 64'd0;  R[2] <= 64'd0;  R[3] <= 64'd0;
                             R[4] <= 64'd0;  R[5] <= 64'd0;  R[6] <= 64'd0;  R[7] <= 64'd0;
                             R[8] <= 64'd0;  R[9] <= 64'd0;  R[10]<= 64'd0;  R[11]<= 64'd0;
                             R[12]<= 64'd0;  R[13]<= 64'd0;  R[14]<= 64'd0;  R[15]<= 64'd0;
+                            R[16]<= 64'd0;  R[17]<= 64'd0;  R[18]<= 64'd0;  R[19]<= 64'd0;
+                            R[20]<= 64'd0;  R[21]<= 64'd0;  R[22]<= 64'd0;  R[23]<= 64'd0;
+                            R[24]<= 64'd0;  R[25]<= 64'd0;  R[26]<= 64'd0;  R[27]<= 64'd0;
+                            R[28]<= 64'd0;  R[29]<= 64'd0;  R[30]<= 64'd0;  R[31]<= 64'd0;
                             cpu_state <= CPU_FETCH;
                         end
 
@@ -723,7 +746,7 @@ module mp64_cpu_micro (
                             R[spsel] <= R[spsel] - 64'd8;
                             effective_addr <= R[spsel] - 64'd8;
                             mem_data <= R[psel] + {60'd0, ibuf_len};
-                            R[psel]  <= R[ibuf[1][3:0]];
+                            R[psel]  <= R[src5];
                             bus_size <= BUS_DWORD;
                             cpu_state <= CPU_MEM_WRITE;
                         end
@@ -756,7 +779,7 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_INC) begin
                     ext_active <= 1'b0;
-                    R[nib] <= R[nib] + 64'd1;
+                    R[nib5] <= R[nib5] + 64'd1;
                     cpu_state <= CPU_FETCH;
                 end
 
@@ -765,7 +788,7 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_DEC) begin
                     ext_active <= 1'b0;
-                    R[nib] <= R[nib] - 64'd1;
+                    R[nib5] <= R[nib5] - 64'd1;
                     cpu_state <= CPU_FETCH;
                 end
 
@@ -810,27 +833,27 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_MEM) begin
                     ext_active <= 1'b0;
-                    dst_reg <= ibuf[1][7:4];
-                    src_reg <= ibuf[1][3:0];
+                    dst_reg <= dst5;
+                    src_reg <= src5;
                     mem_sub <= nib;
                     case (nib)
-                        4'h0: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
-                        4'h1: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
+                        4'h0: begin effective_addr<=R[src5]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
+                        4'h1: begin effective_addr<=R[src5]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
                         4'h2: begin effective_addr<=R[xsel];         bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
                         4'h3: begin effective_addr<=R[xsel];         bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_READ; end
-                        4'h4: begin effective_addr<=R[ibuf[1][7:4]]; mem_data<=R[ibuf[1][3:0]]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_WRITE; end
-                        4'h5: begin effective_addr<=R[xsel]; mem_data<=R[ibuf[1][7:4]]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_WRITE; end
-                        4'h6: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_BYTE;  cpu_state<=CPU_MEM_READ; end
-                        4'h7: begin effective_addr<=R[ibuf[1][7:4]]; mem_data<={56'd0,R[ibuf[1][3:0]][7:0]}; bus_size<=BUS_BYTE; cpu_state<=CPU_MEM_WRITE; end
-                        4'h8: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_HALF;  cpu_state<=CPU_MEM_READ; end
-                        4'h9: begin effective_addr<=R[ibuf[1][7:4]]; mem_data<={48'd0,R[ibuf[1][3:0]][15:0]}; bus_size<=BUS_HALF; cpu_state<=CPU_MEM_WRITE; end
-                        4'hA: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_WORD;  cpu_state<=CPU_MEM_READ; end
-                        4'hB: begin effective_addr<=R[ibuf[1][7:4]]; mem_data<={32'd0,R[ibuf[1][3:0]][31:0]}; bus_size<=BUS_WORD; cpu_state<=CPU_MEM_WRITE; end
-                        4'hC: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_BYTE;  cpu_state<=CPU_MEM_READ; end
-                        4'hD: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_HALF;  cpu_state<=CPU_MEM_READ; end
-                        4'hE: begin effective_addr<=R[ibuf[1][3:0]]; bus_size<=BUS_WORD;  cpu_state<=CPU_MEM_READ; end
+                        4'h4: begin effective_addr<=R[dst5]; mem_data<=R[src5]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_WRITE; end
+                        4'h5: begin effective_addr<=R[xsel]; mem_data<=R[dst5]; bus_size<=BUS_DWORD; cpu_state<=CPU_MEM_WRITE; end
+                        4'h6: begin effective_addr<=R[src5]; bus_size<=BUS_BYTE;  cpu_state<=CPU_MEM_READ; end
+                        4'h7: begin effective_addr<=R[dst5]; mem_data<={56'd0,R[src5][7:0]}; bus_size<=BUS_BYTE; cpu_state<=CPU_MEM_WRITE; end
+                        4'h8: begin effective_addr<=R[src5]; bus_size<=BUS_HALF;  cpu_state<=CPU_MEM_READ; end
+                        4'h9: begin effective_addr<=R[dst5]; mem_data<={48'd0,R[src5][15:0]}; bus_size<=BUS_HALF; cpu_state<=CPU_MEM_WRITE; end
+                        4'hA: begin effective_addr<=R[src5]; bus_size<=BUS_WORD;  cpu_state<=CPU_MEM_READ; end
+                        4'hB: begin effective_addr<=R[dst5]; mem_data<={32'd0,R[src5][31:0]}; bus_size<=BUS_WORD; cpu_state<=CPU_MEM_WRITE; end
+                        4'hC: begin effective_addr<=R[src5]; bus_size<=BUS_BYTE;  cpu_state<=CPU_MEM_READ; end
+                        4'hD: begin effective_addr<=R[src5]; bus_size<=BUS_HALF;  cpu_state<=CPU_MEM_READ; end
+                        4'hE: begin effective_addr<=R[src5]; bus_size<=BUS_WORD;  cpu_state<=CPU_MEM_READ; end
                         4'hF: begin
-                            effective_addr <= R[ibuf[1][3:0]] + ({{56{ibuf[2][7]}}, ibuf[2]} << 3);
+                            effective_addr <= R[src5] + ({{56{ibuf[2][7]}}, ibuf[2]} << 3);
                             bus_size <= BUS_DWORD; cpu_state <= CPU_MEM_READ;
                         end
                     endcase
@@ -840,30 +863,30 @@ module mp64_cpu_micro (
                 // IMM (0x6) — 16 sub-ops (GLO/GHI/PLO/PHI trap)
                 // --------------------------------------------------------
                 else if (fam == FAM_IMM) begin
-                    dst_reg <= ibuf[1][7:4];
+                    dst_reg <= dst5;
                     if (ext_active && ext_mod == EXT_IMM64) begin
-                        R[ibuf[1][7:4]] <= {ibuf[9], ibuf[8], ibuf[7], ibuf[6],
+                        R[dst5] <= {ibuf[9], ibuf[8], ibuf[7], ibuf[6],
                                              ibuf[5], ibuf[4], ibuf[3], ibuf[2]};
                         ext_active <= 1'b0;
                         cpu_state  <= CPU_FETCH;
                     end else begin
                         ext_active <= 1'b0;
                         case (nib)
-                            4'h0: begin R[ibuf[1][7:4]] <= {56'd0, ibuf[2]}; cpu_state <= CPU_FETCH; end
-                            4'h1: begin R[ibuf[1][7:4]][63:48] <= {ibuf[3], ibuf[2]}; cpu_state <= CPU_FETCH; end
-                            4'h2: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_ADD; cpu_state<=CPU_EXECUTE; end
-                            4'h3: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_AND; cpu_state<=CPU_EXECUTE; end
-                            4'h4: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_OR;  cpu_state<=CPU_EXECUTE; end
-                            4'h5: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_XOR; cpu_state<=CPU_EXECUTE; end
-                            4'h6: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_CMP; cpu_state<=CPU_EXECUTE; end
-                            4'h7: begin alu_a<=R[ibuf[1][7:4]]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_SUB; cpu_state<=CPU_EXECUTE; end
-                            4'h8: begin R[ibuf[1][7:4]] <= R[ibuf[1][7:4]] << ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
-                            4'h9: begin R[ibuf[1][7:4]] <= R[ibuf[1][7:4]] >> ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
-                            4'hA: begin R[ibuf[1][7:4]] <= $signed(R[ibuf[1][7:4]]) >>> ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
+                            4'h0: begin R[dst5] <= {56'd0, ibuf[2]}; cpu_state <= CPU_FETCH; end
+                            4'h1: begin R[dst5][63:48] <= {ibuf[3], ibuf[2]}; cpu_state <= CPU_FETCH; end
+                            4'h2: begin alu_a<=R[dst5]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_ADD; cpu_state<=CPU_EXECUTE; end
+                            4'h3: begin alu_a<=R[dst5]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_AND; cpu_state<=CPU_EXECUTE; end
+                            4'h4: begin alu_a<=R[dst5]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_OR;  cpu_state<=CPU_EXECUTE; end
+                            4'h5: begin alu_a<=R[dst5]; alu_b<={56'd0,ibuf[2]}; alu_op<=ALU_XOR; cpu_state<=CPU_EXECUTE; end
+                            4'h6: begin alu_a<=R[dst5]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_CMP; cpu_state<=CPU_EXECUTE; end
+                            4'h7: begin alu_a<=R[dst5]; alu_b<={{56{ibuf[2][7]}},ibuf[2]}; alu_op<=ALU_SUB; cpu_state<=CPU_EXECUTE; end
+                            4'h8: begin R[dst5] <= R[dst5] << ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
+                            4'h9: begin R[dst5] <= R[dst5] >> ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
+                            4'hA: begin R[dst5] <= $signed(R[dst5]) >>> ibuf[1][3:0]; cpu_state <= CPU_FETCH; end
                             4'hB: begin
                                 if (ibuf[1][3:0] != 0)
-                                    R[ibuf[1][7:4]] <= (R[ibuf[1][7:4]] << ibuf[1][3:0])
-                                                     | (R[ibuf[1][7:4]] >> (4'd0 - ibuf[1][3:0]));
+                                    R[dst5] <= (R[dst5] << ibuf[1][3:0])
+                                                     | (R[dst5] >> (4'd0 - ibuf[1][3:0]));
                                 cpu_state <= CPU_FETCH;
                             end
                             // GLO/GHI/PLO/PHI → D-register ops, not on micro-core
@@ -887,10 +910,10 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_ALU) begin
                     ext_active <= 1'b0;
-                    dst_reg <= ibuf[1][7:4];
-                    src_reg <= ibuf[1][3:0];
-                    alu_a   <= R[ibuf[1][7:4]];
-                    alu_b   <= R[ibuf[1][3:0]];
+                    dst_reg <= dst5;
+                    src_reg <= src5;
+                    alu_a   <= R[dst5];
+                    alu_b   <= R[src5];
                     case (nib)
                         4'h0: alu_op <= ALU_ADD;  4'h1: alu_op <= ALU_ADC;
                         4'h2: alu_op <= ALU_SUB;  4'h3: alu_op <= ALU_SBB;
@@ -937,7 +960,7 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_SEP) begin
                     ext_active <= 1'b0;
-                    psel <= nib;
+                    psel <= nib5;
                     cpu_state <= CPU_FETCH;
                 end
 
@@ -946,7 +969,7 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_SEX) begin
                     ext_active <= 1'b0;
-                    xsel <= nib;
+                    xsel <= nib5;
                     cpu_state <= CPU_FETCH;
                 end
 
@@ -955,25 +978,25 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_MULDIV) begin
                     ext_active <= 1'b0;
-                    dst_reg <= ibuf[1][7:4];
-                    src_reg <= ibuf[1][3:0];
+                    dst_reg <= dst5;
+                    src_reg <= src5;
                     if (nib <= 4'h7) begin
                         // MUL/DIV sub-ops 0–7 → cluster shared unit
-                        if (nib >= 4'h4 && R[ibuf[1][3:0]] == 64'd0) begin
+                        if (nib >= 4'h4 && R[src5] == 64'd0) begin
                             ivec_id   <= IRQX_DIV_ZERO;
                             cpu_state <= CPU_IRQ;
                         end else begin
                             mul_req <= 1'b1;
                             mul_op  <= nib;
-                            mul_a   <= R[ibuf[1][7:4]];
-                            mul_b   <= R[ibuf[1][3:0]];
+                            mul_a   <= R[dst5];
+                            mul_b   <= R[src5];
                             cpu_state <= CPU_MULDIV;
                         end
                     end else if (nib <= 4'hB) begin
                         // Tier 1 bitfield (0x8–0xB): POPCNT/CLZ/CTZ/BITREV — local
                         bf_op <= nib[2:0];   // 0x8→0, 0x9→1, 0xA→2, 0xB→3
-                        bf_a  <= R[ibuf[1][7:4]];
-                        bf_b  <= R[ibuf[1][3:0]];
+                        bf_a  <= R[dst5];
+                        bf_b  <= R[src5];
                         bf_active <= 1'b1;
                         cpu_state <= CPU_EXECUTE;
                     end else begin
@@ -1021,9 +1044,9 @@ module mp64_cpu_micro (
                             CSR_FLAGS:    flags    <= R[nib[2:0]][7:0];
                             CSR_FPCSR:    fpcsr    <= {R[nib[2:0]][8:4], 1'b0,
                                                        R[nib[2:0]][2:0]};
-                            CSR_PSEL:     psel     <= R[nib[2:0]][3:0];
-                            CSR_XSEL:     xsel     <= R[nib[2:0]][3:0];
-                            CSR_SPSEL:    spsel    <= R[nib[2:0]][3:0];
+                            CSR_PSEL:     psel     <= R[nib[2:0]][4:0];
+                            CSR_XSEL:     xsel     <= R[nib[2:0]][4:0];
+                            CSR_SPSEL:    spsel    <= R[nib[2:0]][4:0];
                             CSR_IE:       flags[6] <= R[nib[2:0]][0];
                             CSR_IVEC_ID:  ivec_id  <= R[nib[2:0]][7:0];
                             CSR_PERF_CTRL: begin
@@ -1084,9 +1107,9 @@ module mp64_cpu_micro (
                             CSR_TACC_CTL:    R[nib[2:0]] <= 64'd0;
                             CSR_FLAGS:       R[nib[2:0]] <= {56'd0, flags};
                             CSR_FPCSR:       R[nib[2:0]] <= {55'd0, fpcsr};
-                            CSR_PSEL:        R[nib[2:0]] <= {60'd0, psel};
-                            CSR_XSEL:        R[nib[2:0]] <= {60'd0, xsel};
-                            CSR_SPSEL:       R[nib[2:0]] <= {60'd0, spsel};
+                            CSR_PSEL:        R[nib[2:0]] <= {59'd0, psel};
+                            CSR_XSEL:        R[nib[2:0]] <= {59'd0, xsel};
+                            CSR_SPSEL:       R[nib[2:0]] <= {59'd0, spsel};
                             CSR_IVTBASE:     R[nib[2:0]] <= cl_ivt_base;
                             CSR_D:           R[nib[2:0]] <= 64'd0;
                             CSR_DF:          R[nib[2:0]] <= 64'd0;
@@ -1632,12 +1655,12 @@ module mp64_cpu_micro (
                     end else if (mex_may_have_control_byte(bus_rdata[7:0])) begin
                         skip_has_rex <= 1'b0;
                         skip_is_mex <= 1'b1;
-                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b0);
+                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b0, 4'd0);
                         cpu_state <= CPU_SKIP_CRYPTO;
                     end else begin
                         R[psel] <= R[psel]
                                    + {60'd0,
-                                      instr_len(bus_rdata[7:0], 1'b0)};
+                                      instr_len(bus_rdata[7:0], 1'b0, 4'd0)};
                         cpu_state <= CPU_FETCH;
                     end
                 end
@@ -1662,12 +1685,12 @@ module mp64_cpu_micro (
                         cpu_state <= CPU_SKIP_CRYPTO;
                     end else if (mex_may_have_control_byte(bus_rdata[7:0])) begin
                         skip_is_mex <= 1'b1;
-                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b1);
+                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b0, 4'd0);
                         cpu_state <= CPU_SKIP_CRYPTO;
                     end else begin
                         R[psel] <= R[psel] + 64'd1
                                    + {60'd0,
-                                      instr_len(bus_rdata[7:0], 1'b1)};
+                                      instr_len(bus_rdata[7:0], 1'b0, 4'd0)};
                         cpu_state <= CPU_FETCH;
                     end
                 end

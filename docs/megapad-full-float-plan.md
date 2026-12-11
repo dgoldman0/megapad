@@ -832,11 +832,11 @@ Progress:
 These are recorded here and left alone unless a phase cannot be correct
 without fixing them.
 
-- **RTL instruction length.** `instr_len` uses a generic `has_ext` flag, so a
-  REX prefix in front of IMM is given the 10-byte EXT.IMM64 length
-  (`rtl/pkg/mp64_cpu_funcs.vh`). Confirmed in Phase 7: `ldi r16, 0` makes
-  the full core skip the following bytes. `tb_cpu_fp` clears R16-R31 with
-  MOV instead.
+- **RTL instruction length.** Fixed on 2026-12-11 with release plan Part 3e.
+  `instr_len` used a generic `has_ext` flag, so a REX prefix in front of IMM
+  was given the 10-byte EXT.IMM64 length (`rtl/pkg/mp64_cpu_funcs.vh`), and
+  `ldi r16, 0` made the full core skip the following bytes. It now takes the
+  modifier itself, and `tb_cpu_fp` clears R16-R31 with REX LDI.
 - **Unknown crypto units.** Full-core RTL runs EXT.CRYPTO units 3-F as a NOP,
   while Python and the microcores trap (`mp64_cpu.v:1745-1748`).
 - **Divide timing.** Emulator DIV costs 4 cycles, while RTL takes about 65.

@@ -990,6 +990,56 @@ module tb_cpu_smoke;
         check_reg("SKIP REX+CRC reaches following opcode", 5, 64'd1);
 
         // -----------------------------------------------------------------
+        // Test 11d: a REX prefix adds one byte and leaves the body's length
+        // alone.  Only EXT.IMM64 makes IMM ten bytes and only EXT.SKIP makes
+        // BR one, so REX + LDI, LHI, ADDI and LSLI reach R16-R18, REX + BR
+        // branches by its offset byte, SKIP steps over REX bodies whole,
+        // and EXT.SKIP before a non-branch gives no register its fifth bit.
+        // -----------------------------------------------------------------
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+
+        mem[8'h00] = 8'hF2; mem[8'h01] = 8'h60; mem[8'h02] = 8'h00;
+        mem[8'h03] = 8'h05;                                 // LDI R16,5
+        mem[8'h04] = 8'hF2; mem[8'h05] = 8'h61; mem[8'h06] = 8'h00;
+        mem[8'h07] = 8'h34; mem[8'h08] = 8'h12;             // LHI R16,0x1234
+        mem[8'h09] = 8'hF2; mem[8'h0A] = 8'h62; mem[8'h0B] = 8'h10;
+        mem[8'h0C] = 8'h03;                                 // ADDI R17,3
+        mem[8'h0D] = 8'hF2; mem[8'h0E] = 8'h68; mem[8'h0F] = 8'h11; // LSLI R17,1
+        mem[8'h10] = 8'hF1; mem[8'h11] = 8'h30; mem[8'h12] = 8'h01; // REX BR.AL +1
+        mem[8'h13] = 8'h15;                                 // INC R5 (branched over)
+        mem[8'h14] = 8'hF1; mem[8'h15] = 8'h3F; mem[8'h16] = 8'h7F; // REX BR.NV
+        mem[8'h17] = 8'h16;                                 // INC R6
+        mem[8'h18] = 8'h77; mem[8'h19] = 8'h66;             // CMP R6,R6
+        mem[8'h1A] = 8'hF6; mem[8'h1B] = 8'h31;             // SKIP.EQ
+        mem[8'h1C] = 8'hF2; mem[8'h1D] = 8'h60; mem[8'h1E] = 8'h20;
+        mem[8'h1F] = 8'h77;                                 //   LDI R18,0x77
+        mem[8'h20] = 8'h17;                                 // INC R7
+        mem[8'h21] = 8'hF6; mem[8'h22] = 8'h31;             // SKIP.EQ
+        mem[8'h23] = 8'hF2; mem[8'h24] = 8'h61; mem[8'h25] = 8'h20;
+        mem[8'h26] = 8'h77; mem[8'h27] = 8'h77;             //   LHI R18,0x7777
+        mem[8'h28] = 8'h17;                                 // INC R7
+        mem[8'h29] = 8'hF6; mem[8'h2A] = 8'h31;             // SKIP.EQ
+        mem[8'h2B] = 8'hF1; mem[8'h2C] = 8'h30; mem[8'h2D] = 8'h7F; //   REX BR.AL
+        mem[8'h2E] = 8'h17;                                 // INC R7
+        mem[8'h2F] = 8'hF6; mem[8'h30] = 8'h18;             // EXT.SKIP, INC R8
+        mem[8'h31] = 8'h02;                                 // HALT
+
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+
+        run_to_halt;
+        check_reg("REX LDI and LHI reach R16", 16, 64'h1234_0000_0000_0005);
+        check_reg("REX ADDI and LSLI reach R17", 17, 64'd6);
+        check_reg("REX BR branches by its offset", 5, 64'd0);
+        check_reg("REX BR.NV falls through", 6, 64'd1);
+        check_reg("SKIP steps over REX bodies", 7, 64'd3);
+        check_reg("skipped REX bodies write nothing", 18, 64'd0);
+        check_reg("EXT.SKIP INC R8 writes R8", 8, 64'd1);
+        check_reg("EXT.SKIP INC leaves R24", 24, 64'd0);
+        check_reg("REX lengths end at HALT", 3, 64'h32);
+
+        // -----------------------------------------------------------------
         // Test 11c: reserved CRC sub-op 7 remains a two-byte illegal
         // instruction. The following INC is not executed.
         // -----------------------------------------------------------------

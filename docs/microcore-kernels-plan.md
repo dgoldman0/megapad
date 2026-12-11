@@ -1,9 +1,10 @@
 # Microcores: kernels, fetch traffic and QoS
 
-Status: direction accepted on 2026-10-27; nothing is implemented. This note
-records why the microcores sit idle, the agreed way to give them work, two
-places where the RTL and boot fall short of the design, and ideas for keeping
-microcore memory traffic away from the full cores. It schedules no work.
+Status: direction accepted on 2026-10-27; no kernel is implemented. This
+note records why the microcores sit idle, the agreed way to give them work,
+two places where the RTL and boot fell short of the design (the RTL's closed
+on 2026-12-11), and ideas for keeping microcore memory traffic away from the
+full cores. It schedules no work.
 Akashic's side, the kernels it would run and where extra cores help Desk, is
 Akashic's `docs/concurrency/microcore-kernels.md`.
 
@@ -27,17 +28,15 @@ They cannot run today's BIOS Forth:
 - **The BIOS uses those instructions on ordinary paths.** `compile_call`
   stores call bytes with `SEX`, `GLO` and `STXI`; `emit_char` uses `SEQ` and
   `REQ` as its UART-busy semaphore; FIND issues `DFIND` (`bios.asm`).
-- **The RTL microcore has 16 general registers** (`R [0:15]` in
-  `rtl/core/mp64_cpu_micro.v`); a full core has 32. The BIOS loads R19 with
-  the TX ring and R16 and R17 with the JIT's NEXT and EXIT targets on every
-  core it starts.
 - **Boot gives microcores nothing to run on.** The emulator holds reduced
   cores at reset (`emulator/system.py`), and no code sets up their stacks.
 
 The first two points are design. Microcores keep loads, stores, arithmetic,
 branches, `CALL.L`/`RET.L` and the cluster units, so code that avoids the
-dropped instructions can run on them. The last two points are not design;
-section 3 covers them.
+dropped instructions can run on them. The last point is not design; section
+3 covers it. Until 2026-12-11 the RTL microcore also had only 16 general
+registers, where the BIOS loads R16, R17 and R19 on every core it starts;
+section 3 records the change.
 
 ## 2. Direction: kernel words compiled for microcores
 
@@ -69,17 +68,24 @@ those is a bus access through its cluster's port.
 
 ## 3. Two gaps to close
 
-- **Register count: 32** (decided 2026-10-27). Microcores run the same ISA
-  as full cores minus the 1802-heritage features, so they get all 32
-  registers, which the emulator already models. Thirty-two keeps one
-  register model for kernel compilation and leaves room for register-held
-  kernel stacks, so fewer spills compete for the cluster's bus port. The
-  cost is 16 more 64-bit registers in each microcore. The RTL implements 16
-  today. Read from its source, though not yet tested, it accepts the REX
-  prefix but ignores the extension bit, so an instruction naming R17 uses
-  R1. The RTL work widens the register file to 32 and decodes REX's
-  extension bits as the full core does. A test then runs R16 to R31 on a
-  microcore in both the RTL and the emulator.
+- **Register count: 32** (decided 2026-10-27, built 2026-12-11).
+  Microcores run the same ISA as full cores minus the 1802-heritage
+  features, so they get all 32 registers, which the emulator already
+  modelled. Thirty-two keeps one register model for kernel compilation and
+  leaves room for register-held kernel stacks, so fewer spills compete for
+  the cluster's bus port. The cost is 16 more 64-bit registers in each
+  microcore, 1,024 flip-flops. The RTL microcore had 16 and ignored REX's
+  extension bits, so an instruction naming R17 used R1. It now has 32 and
+  takes the bits from `rex_bits`, the function the full core uses too, in
+  every register field: INC, DEC, MEM, IMM, ALU, SEP, SEX, MULDIV, CALL.L,
+  CRC, SHA-2 and EXT.FP, whose T byte names Rt in five bits. The shared
+  length decoder now gives a REX body its unprefixed length; before, REX +
+  LDI took the ten-byte EXT.IMM64 length on both cores.
+  `rtl/sim/gen_micro_rex_program.py` assembles two R16-R31 programs and
+  records the emulator microcore's final state; `tb_cpu_micro.v` and
+  `tb_cluster.v` run them on the RTL and compare every register, FLAGS, the
+  selectors, FPCSR and memory, and `tests/test_microcore_rex_program.py`
+  holds the native and Python emulator to the same files.
 - **Stacks and entry.** Boot leaves microcores halted with no stack. The
   kernel runtime must give each microcore a spill area and an entry
   convention before any kernel runs. The original microcore notes leaned the

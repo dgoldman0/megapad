@@ -9,6 +9,7 @@
 // Provides:
 //   cond_eval()  — condition code evaluator for BR/LBR/SKIP
 //   instr_len()  — instruction byte length decoder
+//   rex_bits()   — the register-field fifth bits a REX prefix supplies
 //   crypto_is_bare() — identify two-byte EXT.CRYPTO instructions
 //   fp_has_t(), fp_uses_dynamic_rm(), fp_op_legal(), fp_extra_cycles()
 //     — EXT.FP (FC) length, rounding-mode use, legality, and latency
@@ -112,22 +113,29 @@ endfunction
 // ========================================================================
 // Instruction length decoder
 // ========================================================================
-//   Returns byte count for the instruction starting with byte0.
-//   has_ext = 1 when an active EXT prefix modifier is in effect.
+//   Returns the byte count of the instruction body starting with byte0.
+//   ext_active and ext_mod are the modifier a preceding prefix latched.
+//   Only two modifiers change a body's length: EXT.IMM64 (F0) gives IMM its
+//   eight-byte immediate, and EXT.SKIP (F6) turns BR into its one-byte SKIP
+//   form.  A REX prefix (F1-F5) adds its own byte and leaves the body's
+//   length alone.
 
 function [3:0] instr_len;
     input [7:0] byte0;
-    input       has_ext;
+    input       ext_active;
+    input [3:0] ext_mod;
     begin
         case (byte0[7:4])
             FAM_SYS:    instr_len = (byte0[3:0] == 4'hD) ? 4'd2 : 4'd1;
             FAM_INC:    instr_len = 4'd1;
             FAM_DEC:    instr_len = 4'd1;
-            FAM_BR:     instr_len = has_ext ? 4'd1 : 4'd2;
+            FAM_BR:     instr_len = (ext_active && ext_mod == EXT_SKIP)
+                                  ? 4'd1 : 4'd2;
             FAM_LBR:    instr_len = 4'd3;
             FAM_MEM:    instr_len = (byte0[3:0] == 4'hF) ? 4'd3 : 4'd2;
             FAM_IMM:    instr_len = (byte0[3:0] == 4'h1) ? 4'd4
-                                  : has_ext               ? 4'd10
+                                  : (ext_active && ext_mod == EXT_IMM64)
+                                                          ? 4'd10
                                   : (byte0[3:0] >= 4'h8)  ? 4'd2
                                   :                          4'd3;
             FAM_ALU:    instr_len = 4'd2;
@@ -145,6 +153,25 @@ function [3:0] instr_len;
                                   : 4'd1;
             default:    instr_len = 4'd1;
         endcase
+    end
+endfunction
+
+// ========================================================================
+// REX register extension
+// ========================================================================
+//   The REX prefixes F1-F5 give the next instruction's register fields a
+//   fifth bit, so they reach R16-R31 (docs/isa-reference.md, Family 0xF).
+//   ext_mod[0] extends Rs (byte 1 [3:0]), ext_mod[1] extends Rd (byte 1
+//   [7:4]) and ext_mod[2] extends the nibble register of INC, DEC, SEP and
+//   SEX.  Returns {nib, rd, rs}; any other modifier, EXT.SKIP included,
+//   supplies none.  Both cores decode REX through this one function.
+
+function [2:0] rex_bits;
+    input       ext_active;
+    input [3:0] ext_mod;
+    begin
+        rex_bits = (ext_active && ext_mod >= EXT_REX_S &&
+                    ext_mod <= EXT_REX_NS) ? ext_mod[2:0] : 3'd0;
     end
 endfunction
 

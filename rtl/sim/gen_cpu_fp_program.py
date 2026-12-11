@@ -61,11 +61,9 @@ def _source() -> str:
         "    ldi r0, 0",
         "    csrw 0x00, r0",
     ]
-    # R16-R31 are cleared with MOV: the RTL gives REX+LDI the ten-byte
-    # EXT.IMM64 length (docs/megapad-full-float-plan.md §7).
     for reg in range(32):
         if reg not in (0, 3):
-            lines.append(f"    ldi r{reg}, 0" if reg < 16 else f"    mov r{reg}, r0")
+            lines.append(f"    ldi r{reg}, 0")
     lines += [
         f"    ldi64 r15, {STACK}",
         "    ldi64 r1, ivt",

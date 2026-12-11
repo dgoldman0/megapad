@@ -650,7 +650,8 @@ the simulator.
 
 ### Stage 6. The RTL microcore (3e)
 
-Section 7.
+Section 7. The registers and REX were done on 2026-12-11; the stacks wait
+for the kernel contract, as section 7 says.
 
 ### Stage 7. Clusters and microcore kernels (3a)
 
@@ -784,16 +785,26 @@ own.
 
 ## 7. The RTL prerequisite for microcores (3e)
 
-The RTL microcore, `rtl/core/mp64_cpu_micro.v`, holds 16 registers
-(`reg [63:0] R [0:15]`). Its decoder handles the REX prefix only to skip it,
-so by its source an instruction naming R17 reaches R1; no bench tests this
-yet. The full core forms 5-bit register numbers from REX's bits (`dst5`,
-`src5` and `nib5` in `mp64_cpu.v`). The work widens the microcore's register
-file to 32, threads those bits through every register field and the skip
-logic, and adds a bench program that runs R16 to R31 on a microcore in
-`tb_cpu_micro.v` and through a cluster in `tb_cluster.v`, with the same
-program run on the emulator's microcore and the results compared. Estimate:
-3 to 6 agent hours; the benches run in minutes.
+The RTL microcore, `rtl/core/mp64_cpu_micro.v`, held 16 registers
+(`reg [63:0] R [0:15]`), and its decoder handled the REX prefix only to skip
+it, so an instruction naming R17 reached R1. The full core forms 5-bit
+register numbers from REX's bits (`dst5`, `src5` and `nib5` in
+`mp64_cpu.v`). Done on 2026-12-11: the microcore's register file and
+selectors are 32 registers and five bits wide, both cores take REX's bits
+from one function, `rex_bits` in `mp64_cpu_funcs.vh`, and the microcore
+threads them through every register field and the skip logic.
+`rtl/sim/gen_micro_rex_program.py` assembles a core-local R16-R31 program
+and one for the cluster's shared units and records the emulator
+microcore's final state; `tb_cpu_micro.v` runs the first, `tb_cluster.v`
+runs both on microcore 0, and both compare every register, FLAGS, the
+selectors, FPCSR and memory with that record, while
+`tests/test_microcore_rex_program.py` holds the native and Python emulator
+to it. Both cores changed in three places on the way. The shared length
+decoder gave REX + LDI the ten-byte EXT.IMM64 length and REX + BR the
+one-byte SKIP length (recorded earlier in `megapad-full-float-plan.md` §7).
+The programs found the other two (MegaPad 82b897d6): RTI popped its return
+address with the last access's width, one byte on a microcore, and RTI and
+RET.L applied the last load's sign extension or address advance.
 
 The stacks reach past the microcores. The BIOS read each core's stack top
 from R2, which the emulator's host-side boot set for full cores, while the

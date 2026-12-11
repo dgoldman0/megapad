@@ -808,7 +808,7 @@ value is stored and consumed by the following instruction.
 | `F2` | **REX.D** | Set Rd[4]=1 for next instruction (dest register → R16–R31). |
 | `F3` | **REX.DS** | Set both Rs[4]=1 and Rd[4]=1 (both operands in R16–R31). |
 | `F4` | **REX.N** | Set nib[4]=1 for next instruction (INC/DEC/SEP/SEX → R16–R31). |
-| `F5` | **REX.ND** | Set nib[4]=1 and Rd[4]=1 (nibble + dest in R16–R31). |
+| `F5` | **REX.NS** | Set nib[4]=1 and Rs[4]=1 (`ext_mod` bits 2 and 0). No instruction has both fields, so F5 acts as REX.N on INC/DEC/SEP/SEX and as REX.S elsewhere. |
 | `F6` | **EXT.SKIP** | Next BR becomes a SKIP: if condition is true, skip the following instruction entirely (advance PC past it). |
 | `F8` | **EXT.ETALU** | Extended tile ALU sub-functions for the next MEX instruction. |
 | `F9 ss DR` | **EXT.STRING** | Forth-aware string engine (3-byte self-contained). See below. |
@@ -828,15 +828,27 @@ the low 3 bits encode which register fields get the high bit:
 
 | ext_mod bit | Field extended | Families affected |
 |-------------|----------------|-------------------|
-| bit 0 (Rs) | `ibuf[1][3:0]` → 5-bit source | MEM, ALU, MULDIV, CALL.L |
-| bit 1 (Rd) | `ibuf[1][7:4]` → 5-bit dest | MEM, ALU, MULDIV, IMM |
+| bit 0 (Rs) | `ibuf[1][3:0]` → 5-bit source | MEM, ALU, MULDIV, CALL.L; the `DR` byte's Rs of EXT.STRING, EXT.DICT, EXT.CRYPTO and EXT.FP |
+| bit 1 (Rd) | `ibuf[1][7:4]` → 5-bit dest | MEM, ALU, MULDIV, IMM; the `DR` byte's Rd of EXT.STRING, EXT.DICT, EXT.CRYPTO and EXT.FP |
 | bit 2 (nib) | `ibuf[0][3:0]` → 5-bit nibble | INC, DEC, SEP, SEX |
+
+EXT.FP's T byte names Rt in its five low bits and needs no prefix. The CSR
+family (R0–R7) and MEX's broadcast register take no REX bits.
 
 **Constraints:**
 - REX + LDI64 is **illegal** for R16–R31 targets (the EXT.IMM64 prefix
   already occupies the modifier slot; assembler raises an error).
 - REX bits that don't apply to a given instruction are silently ignored.
+- Only F1–F5 supply register bits. EXT.SKIP (F6) or EXT.ETALU (F8) in front
+  of an instruction leaves its register fields at four bits.
+- A REX prefix adds its own byte and leaves the length of the instruction
+  after it alone: REX + LDI is four bytes and REX + BR three. Only EXT.IMM64
+  makes IMM ten bytes, and only EXT.SKIP makes BR one.
 - Instructions using only R0–R15 never need a REX prefix.
+
+Full cores and microcores decode REX alike: both RTL cores take the bits
+from one function, `rex_bits` in `rtl/pkg/mp64_cpu_funcs.vh`, and a
+microcore has all 32 registers.
 
 ### SKIP Pseudo-Instruction
 

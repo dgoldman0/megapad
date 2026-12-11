@@ -206,10 +206,12 @@ module mp64_cpu #(
     wire [3:0] fam = ibuf[0][7:4];
     wire [3:0] nib = ibuf[0][3:0];
 
-    // REX extension bits — active only when ext_active and ext_mod in REX range
-    wire rex_s = ext_active & ext_mod[0];   // source high bit
-    wire rex_d = ext_active & ext_mod[1];   // dest high bit
-    wire rex_n = ext_active & ext_mod[2];   // nibble high bit
+    // REX extension bits: a REX prefix (F1-F5) gives register fields their
+    // fifth bit; other modifiers give none (rex_bits, mp64_cpu_funcs.vh).
+    wire [2:0] rex = rex_bits(ext_active, ext_mod);
+    wire rex_s = rex[0];   // source high bit
+    wire rex_d = rex[1];   // dest high bit
+    wire rex_n = rex[2];   // nibble high bit
 
     wire [4:0] nib5 = {rex_n, nib};
     wire [4:0] dst5 = {rex_d, ibuf[1][7:4]};
@@ -825,10 +827,10 @@ module mp64_cpu #(
                              mex_has_control_byte(
                                  ibuf[0], ibuf[1],
                                  ext_active && ext_mod == EXT_ETALU) &&
-                             ibuf_need == instr_len(ibuf[0], ext_active)) begin
+                             ibuf_need == instr_len(ibuf[0], ext_active, ext_mod)) begin
                     // RROT's control byte follows its function byte and any
                     // broadcast register byte.
-                    ibuf_need <= instr_len(ibuf[0], ext_active) + 4'd1;
+                    ibuf_need <= instr_len(ibuf[0], ext_active, ext_mod) + 4'd1;
                 end else if (ibuf_len >= {1'b0, ibuf_need}) begin
                     cpu_state <= CPU_DECODE;
                 end else begin
@@ -912,14 +914,14 @@ module mp64_cpu #(
                         // Compute instruction length from byte0
                         if (ibuf_len == 5'd0) begin
                             case (fetch_pc[2:0])
-                                3'd0: ibuf_need <= instr_len(icache_data[ 7:0], ext_active);
-                                3'd1: ibuf_need <= instr_len(icache_data[15:8], ext_active);
-                                3'd2: ibuf_need <= instr_len(icache_data[23:16], ext_active);
-                                3'd3: ibuf_need <= instr_len(icache_data[31:24], ext_active);
-                                3'd4: ibuf_need <= instr_len(icache_data[39:32], ext_active);
-                                3'd5: ibuf_need <= instr_len(icache_data[47:40], ext_active);
-                                3'd6: ibuf_need <= instr_len(icache_data[55:48], ext_active);
-                                3'd7: ibuf_need <= instr_len(icache_data[63:56], ext_active);
+                                3'd0: ibuf_need <= instr_len(icache_data[ 7:0], ext_active, ext_mod);
+                                3'd1: ibuf_need <= instr_len(icache_data[15:8], ext_active, ext_mod);
+                                3'd2: ibuf_need <= instr_len(icache_data[23:16], ext_active, ext_mod);
+                                3'd3: ibuf_need <= instr_len(icache_data[31:24], ext_active, ext_mod);
+                                3'd4: ibuf_need <= instr_len(icache_data[39:32], ext_active, ext_mod);
+                                3'd5: ibuf_need <= instr_len(icache_data[47:40], ext_active, ext_mod);
+                                3'd6: ibuf_need <= instr_len(icache_data[55:48], ext_active, ext_mod);
+                                3'd7: ibuf_need <= instr_len(icache_data[63:56], ext_active, ext_mod);
                             endcase
                         end
                     end
@@ -2404,13 +2406,13 @@ module mp64_cpu #(
                         end else if (mex_may_have_control_byte(skip_byte)) begin
                             skip_has_rex <= 1'b0;
                             skip_is_mex <= 1'b1;
-                            skip_mex_len <= instr_len(skip_byte, 1'b0);
+                            skip_mex_len <= instr_len(skip_byte, 1'b0, 4'd0);
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd1;
                             cpu_state   <= CPU_SKIP_CRYPTO;
                         end else begin
                             icache_req <= 1'b0;
-                            skip_len = instr_len(skip_byte, 1'b0);
+                            skip_len = instr_len(skip_byte, 1'b0, 4'd0);
                             R[psel]  <= R[psel]
                                       + {60'd0, skip_len};
                             fetch_pc <= R[psel]
@@ -2421,10 +2423,9 @@ module mp64_cpu #(
                 end
             end
 
-            // A skipped REX prefix contributes one byte and changes the
-            // following instruction's register-width decode. EXT.CRYPTO then
-            // needs its sub-op byte before its two- versus three-byte body is
-            // known.
+            // A skipped REX prefix contributes one byte; the body that
+            // follows keeps its unprefixed length. EXT.CRYPTO then needs its
+            // sub-op byte before its two- versus three-byte body is known.
             CPU_SKIP_REX: begin
                 if (!icache_stall) begin
                     icache_req  <= 1'b1;
@@ -2444,13 +2445,13 @@ module mp64_cpu #(
                             cpu_state   <= CPU_SKIP_CRYPTO;
                         end else if (mex_may_have_control_byte(skip_byte)) begin
                             skip_is_mex <= 1'b1;
-                            skip_mex_len <= instr_len(skip_byte, 1'b1);
+                            skip_mex_len <= instr_len(skip_byte, 1'b0, 4'd0);
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd2;
                             cpu_state   <= CPU_SKIP_CRYPTO;
                         end else begin
                             icache_req <= 1'b0;
-                            skip_len = instr_len(skip_byte, 1'b1) + 4'd1;
+                            skip_len = instr_len(skip_byte, 1'b0, 4'd0) + 4'd1;
                             R[psel]  <= R[psel]
                                       + {60'd0, skip_len};
                             fetch_pc <= R[psel]

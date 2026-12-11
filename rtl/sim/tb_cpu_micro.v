@@ -12,6 +12,10 @@
 //   6. MEX trap: tile instruction triggers illegal opcode exception
 //   7. CSR: read CPUID returns micro-core identifier
 //   8. Shared ACC CSRs: held request and acknowledged read/write completion
+//   ...
+//   RTI and RET.L: whole return addresses after other loads
+//   REX: the R16-R31 program of gen_micro_rex_program.py, compared with
+//        the emulator microcore's registers, selectors, FLAGS and memory
 //
 
 `timescale 1ns / 1ps
@@ -385,7 +389,7 @@ module tb_cpu_micro;
     endtask
 
     task check_reg;
-        input [3:0]  rn;
+        input [4:0]  rn;
         input [63:0] expected;
         input [255:0] name;
         begin
@@ -500,6 +504,82 @@ module tb_cpu_micro;
             end else begin
                 pass = pass + 1;
             end
+        end
+    endtask
+
+    // R16-R31 program (gen_micro_rex_program.py): R0-R31, FLAGS, PSEL, XSEL,
+    // SPSEL, FPCSR, then the 512 qwords of memory the program leaves, all
+    // from the emulator's Python microcore.
+    localparam integer REX_STATE_WORDS = 37 + 512;
+    reg [63:0] rex_expected [0:REX_STATE_WORDS-1];
+
+    task check_rex_state;
+        input [255:0] name;
+        integer k;
+        reg [63:0] got;
+        integer mismatches;
+        begin
+            mismatches = 0;
+            for (k = 0; k < 32; k = k + 1) begin
+                got = u_cpu.R[k];
+                if (got !== rex_expected[k]) begin
+                    $display("FAIL %0s: R%0d=%h expected=%h",
+                             name, k, got, rex_expected[k]);
+                    mismatches = mismatches + 1;
+                end
+            end
+            got = u_cpu.flags;
+            if (got !== rex_expected[32]) begin
+                $display("FAIL %0s: FLAGS=%h expected=%h",
+                         name, got, rex_expected[32]);
+                mismatches = mismatches + 1;
+            end
+            got = u_cpu.psel;
+            if (got !== rex_expected[33]) begin
+                $display("FAIL %0s: PSEL=%0d expected=%0d",
+                         name, got, rex_expected[33]);
+                mismatches = mismatches + 1;
+            end
+            got = u_cpu.xsel;
+            if (got !== rex_expected[34]) begin
+                $display("FAIL %0s: XSEL=%0d expected=%0d",
+                         name, got, rex_expected[34]);
+                mismatches = mismatches + 1;
+            end
+            got = u_cpu.spsel;
+            if (got !== rex_expected[35]) begin
+                $display("FAIL %0s: SPSEL=%0d expected=%0d",
+                         name, got, rex_expected[35]);
+                mismatches = mismatches + 1;
+            end
+            got = u_cpu.fpcsr;
+            if (got !== rex_expected[36]) begin
+                $display("FAIL %0s: FPCSR=%h expected=%h",
+                         name, got, rex_expected[36]);
+                mismatches = mismatches + 1;
+            end
+            for (k = 0; k < 512; k = k + 1) begin
+                got = {mem[8*k+7], mem[8*k+6], mem[8*k+5], mem[8*k+4],
+                       mem[8*k+3], mem[8*k+2], mem[8*k+1], mem[8*k]};
+                if (got !== rex_expected[37 + k]) begin
+                    if (mismatches < 40)
+                        $display("FAIL %0s: mem[%h]=%h expected=%h",
+                                 name, 8*k, got, rex_expected[37 + k]);
+                    mismatches = mismatches + 1;
+                end
+            end
+            // Every address the program uses lies below 4 KiB.
+            for (k = 4096; k < 8192; k = k + 1) begin
+                if (mem[k] !== 8'h00) begin
+                    if (mismatches < 40)
+                        $display("FAIL %0s: stray write at %h", name, k);
+                    mismatches = mismatches + 1;
+                end
+            end
+            if (mismatches == 0)
+                pass = pass + 1;
+            else
+                fail = fail + 1;
         end
     endtask
 
@@ -1407,6 +1487,19 @@ module tb_cpu_micro;
         check_reg(7, 64'd1, "RTI returns after the TRAP");
         check_reg(3, 64'h382, "RTI returns to 0x380");
         check_reg(15, 64'h1000, "RTI restores the stack pointer");
+
+        // ============================================================
+        // R16-R31: every core-local family with REX operands, SEP, SEX
+        // and SPSEL above R15, traps, and SKIP over REX bodies.  The
+        // emulator's microcore ran the same bytes for the expected state.
+        // ============================================================
+        $display("Test REX: R16-R31 program against the emulator");
+        clear_mem;
+        $readmemh("micro_rex_program.hex", mem);
+        $readmemh("micro_rex_expected.hex", rex_expected);
+        reset_cpu;
+        wait_halt(200000);
+        check_rex_state("REX program");
 
         // ============================================================
         // Summary
