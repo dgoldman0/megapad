@@ -1066,6 +1066,42 @@ module tb_cpu_smoke;
         check_mem_qword_be("TRAP frame saved FLAGS+PRIV", 12'h078, 64'h140);
 
         // -----------------------------------------------------------------
+        // Test 12b: RTI and RET.L pop whole return addresses, whatever
+        // access the last load made.  RET.L follows an LDA, whose advance
+        // must apply once; RTI follows a byte store and a sign-extending
+        // byte load, and returns to 0x380, above the reach of one byte.
+        // -----------------------------------------------------------------
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+
+        mem[12'h000] = 8'h60; mem[12'h001] = 8'hF0; mem[12'h002] = 8'h80; // LDI R15,0x80
+        mem[12'h003] = 8'h68; mem[12'h004] = 8'hF4;                       // LSLI R15,4
+        mem[12'h005] = 8'h60; mem[12'h006] = 8'h40; mem[12'h007] = 8'h60; // LDI R4,0x60
+        mem[12'h008] = 8'h68; mem[12'h009] = 8'h44;                       // LSLI R4,4
+        mem[12'h00A] = 8'h60; mem[12'h00B] = 8'h90; mem[12'h00C] = 8'h50; // LDI R9,0x50
+        mem[12'h00D] = 8'h68; mem[12'h00E] = 8'h94;                       // LSLI R9,4
+        mem[12'h00F] = 8'h40; mem[12'h010] = 8'h03; mem[12'h011] = 8'h6B; // LBR 0x37D
+        mem[12'h036] = 8'h00; mem[12'h037] = 8'h40;                       // IVT[6] = 0x40
+        mem[12'h040] = 8'h57; mem[12'h041] = 8'h45;                       // ST.B R4,R5
+        mem[12'h042] = 8'h5C; mem[12'h043] = 8'h64;                       // LD.SB R6,R4
+        mem[12'h044] = 8'h04;                                              // RTI
+        mem[12'h37D] = 8'h0D; mem[12'h37E] = 8'h09;                       // CALL.L R9
+        mem[12'h37F] = 8'h0F;                                              // TRAP
+        mem[12'h380] = 8'h17;                                              // INC R7
+        mem[12'h381] = 8'h02;                                              // HALT
+        mem[12'h500] = 8'h51; mem[12'h501] = 8'h54;                       // LDA R5,R4
+        mem[12'h502] = 8'h0E;                                              // RET.L
+
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+
+        run_to_halt;
+        check_reg("RET.L after LDA: one advance", 4, 64'h608);
+        check_reg("RTI returns after the TRAP", 7, 64'd1);
+        check_reg("RTI returns to 0x380", 3, 64'h382);
+        check_reg("RTI restores the stack pointer", 15, 64'h800);
+
+        // -----------------------------------------------------------------
         // Test 13: division by zero uses vector 4, not ILLEGAL_OP vector 2.
         // -----------------------------------------------------------------
         for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;

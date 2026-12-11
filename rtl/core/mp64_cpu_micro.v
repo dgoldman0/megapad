@@ -692,9 +692,13 @@ module mp64_cpu_micro (
                         end
 
                         4'h4: begin // RTI
+                            // A whole qword, with none of the last load's
+                            // width, sign or address advance (mem_sub).
                             effective_addr <= R[spsel];
                             R[spsel]    <= R[spsel] + 64'd8;
                             dst_reg     <= psel;
+                            mem_sub     <= 4'h0;
+                            bus_size    <= BUS_DWORD;
                             post_action <= POST_RTI_POP2;
                             cpu_state   <= CPU_MEM_READ;
                         end
@@ -728,6 +732,7 @@ module mp64_cpu_micro (
                             effective_addr <= R[spsel];
                             R[spsel] <= R[spsel] + 64'd8;
                             dst_reg  <= psel;
+                            mem_sub  <= 4'h0;   // a plain qword load
                             bus_size <= BUS_DWORD;
                             cpu_state <= CPU_MEM_READ;
                         end

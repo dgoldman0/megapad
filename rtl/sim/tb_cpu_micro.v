@@ -1377,6 +1377,38 @@ module tb_cpu_micro;
                       "masked IPI does not vector");
 
         // ============================================================
+        // RTI and RET.L pop whole return addresses, whatever access the
+        // last load made.  RET.L follows an LDA, whose advance must apply
+        // once; RTI follows a byte store and a sign-extending byte load,
+        // and returns to 0x380, whose low byte has its top bit set.
+        // ============================================================
+        $display("Test RTI/RET.L: return addresses after other loads");
+        clear_mem;
+        mem[16'h000] = 8'h60; mem[16'h001] = 8'hF0; mem[16'h002] = 8'h10; // LDI R15,0x10
+        mem[16'h003] = 8'h68; mem[16'h004] = 8'hF8;                       // LSLI R15,8
+        mem[16'h005] = 8'h60; mem[16'h006] = 8'h40; mem[16'h007] = 8'h60; // LDI R4,0x60
+        mem[16'h008] = 8'h68; mem[16'h009] = 8'h44;                       // LSLI R4,4
+        mem[16'h00A] = 8'h60; mem[16'h00B] = 8'h90; mem[16'h00C] = 8'h50; // LDI R9,0x50
+        mem[16'h00D] = 8'h68; mem[16'h00E] = 8'h94;                       // LSLI R9,4
+        mem[16'h00F] = 8'h40; mem[16'h010] = 8'h03; mem[16'h011] = 8'h6B; // LBR 0x37D
+        mem[16'h37D] = 8'h0D; mem[16'h37E] = 8'h09;                       // CALL.L R9
+        mem[16'h37F] = 8'h0F;                                              // TRAP
+        mem[16'h380] = 8'h17;                                              // INC R7
+        mem[16'h381] = 8'h02;                                              // HALT
+        mem[16'h500] = 8'h51; mem[16'h501] = 8'h54;                       // LDA R5,R4
+        mem[16'h502] = 8'h0E;                                              // RET.L
+        install_vector(IRQX_SW_TRAP, 8'h80);
+        mem[16'h080] = 8'h57; mem[16'h081] = 8'h45;                       // ST.B R4,R5
+        mem[16'h082] = 8'h5C; mem[16'h083] = 8'h64;                       // LD.SB R6,R4
+        mem[16'h084] = 8'h04;                                              // RTI
+        reset_cpu;
+        wait_halt(5000);
+        check_reg(4, 64'h608, "RET.L after LDA: one advance");
+        check_reg(7, 64'd1, "RTI returns after the TRAP");
+        check_reg(3, 64'h382, "RTI returns to 0x380");
+        check_reg(15, 64'h1000, "RTI restores the stack pointer");
+
+        // ============================================================
         // Summary
         // ============================================================
         $display("--------------------------------------------");
