@@ -1119,12 +1119,14 @@ emulator or the tests.
     `mp64_cluster.v`; in the emulator's `MicroCluster` it sets only the
     writing core's base, which its siblings and the cluster do not see.
     Kernel traps depend on it, so the kernel contract should settle it.
-24. **A fault while a microcore fetches a prefixed body loses the prefix
-    (read from the source).** The microcore's instruction-fetch bus error
-    saves the body's address, so the retry after RTI runs the body
-    unprefixed, and it leaves the modifier latched for the handler's first
-    instruction. Interrupts no longer split a prefix from its body (MegaPad
-    63a8bd3c); this synchronous fault path still can.
+24. **A fault while fetching a prefixed body loses the prefix (run on the
+    emulator, read from the RTL microcore).** The RTL microcore's
+    instruction-fetch bus error and the emulator's both save the body's
+    address, so the retry after RTI runs the body unprefixed, and both leave
+    the modifier latched for the handler's first instruction: with REX.N at
+    the last byte of memory, the emulator's handler ran its INC R6 as INC
+    R22. Interrupts no longer split a prefix from its body (MegaPad
+    63a8bd3c); this synchronous fault path still can, on both.
 
 ## 10. Decisions
 
