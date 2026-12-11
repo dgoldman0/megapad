@@ -1126,30 +1126,29 @@ class Megapad64:
         b ^= b >> 1
         return (b & 1) ^ 1  # 1 = even parity
 
-    def _update_flags_arith(self, a: int, b: int, result: int, is_sub: bool = False):
-        """Update Z, C, N, V, P for add/sub."""
+    def _update_flags_arith(self, a: int, b: int, result: int,
+                            is_sub: bool = False, carry: int = 0):
+        """Update Z, C, N, V, P for a + b + carry, or for a - b - carry
+        when *is_sub* (carry is then the borrow in).
+
+        C and V come from the exact result, not from a sum wrapped to 64
+        bits: C is the carry out of the unsigned sum, or no borrow for a
+        subtraction, and V is a signed result outside the 64-bit range
+        (docs/isa-reference.md, Flags Register).
+        """
         r = u64(result)
         self.flag_z = 1 if r == 0 else 0
         self.flag_n = (r >> 63) & 1
         self.flag_p = self._parity8(r)
-
+        a = u64(a)
+        b = u64(b)
         if is_sub:
-            # C=1 means no borrow (a >= b for unsigned)
-            self.flag_c = 1 if u64(a) >= u64(b) else 0
+            self.flag_c = 1 if a - b - carry >= 0 else 0
+            exact = s64(a) - s64(b) - carry
         else:
-            # C=1 means carry out
-            self.flag_c = 1 if (a + b) > MASK64 else 0
-
-        # Signed overflow
-        sa = s64(a)
-        sb = s64(b)
-        sr = s64(result)
-        if is_sub:
-            self.flag_v = 1 if ((sa >= 0 and sb < 0 and sr < 0) or
-                                (sa < 0 and sb >= 0 and sr >= 0)) else 0
-        else:
-            self.flag_v = 1 if ((sa >= 0 and sb >= 0 and sr < 0) or
-                                (sa < 0 and sb < 0 and sr >= 0)) else 0
+            self.flag_c = 1 if a + b + carry > MASK64 else 0
+            exact = s64(a) + s64(b) + carry
+        self.flag_v = 0 if -SIGN64 <= exact < SIGN64 else 1
 
     def _update_flags_logic(self, result: int):
         """Update Z, N, P; clear C, V for logic ops."""
@@ -3540,8 +3539,9 @@ class Megapad64:
             self._update_flags_arith(a, b, r)
             self.regs[rd] = r
         elif sub == 0x1:  # ADC
-            r = u64(a + b + self.flag_c)
-            self._update_flags_arith(a, b + self.flag_c, r)
+            carry = self.flag_c
+            r = u64(a + b + carry)
+            self._update_flags_arith(a, b, r, carry=carry)
             self.regs[rd] = r
         elif sub == 0x2:  # SUB
             r = u64(a - b)
@@ -3550,7 +3550,7 @@ class Megapad64:
         elif sub == 0x3:  # SBB
             borrow = 1 - self.flag_c
             r = u64(a - b - borrow)
-            self._update_flags_arith(a, u64(b + borrow), r, is_sub=True)
+            self._update_flags_arith(a, b, r, is_sub=True, carry=borrow)
             self.regs[rd] = r
         elif sub == 0x4:  # AND
             r = a & b

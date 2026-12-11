@@ -1102,7 +1102,18 @@ emulator or the tests.
     on the emulator, and 5 − 0xFFFF…FFFF − 1 borrows on the RTL and not on
     the emulator. The R16-R31 program records only the results of those
     operations. Which side changes in each edge case is a decision to make
-    before either does.
+    before either does. Settled on 2026-12-11 by the ISA reference, which
+    now states the rule in its flags section: the RTL ALU takes the table's
+    MOV, G and ZCNVP entries, so MOV changes no flag, SUB and SUBI leave G,
+    NEG sets C and V as the subtraction 0 − Rs and SBB sets V, and the
+    emulator takes C and V from the exact result where the table was
+    silent, as the RTL already did, so ADC and SBB count the carry at full
+    precision (the native engine also missed ADC's carry out for Rs =
+    0xFFFF…FFFF with C set, which the Python model got right). The R16-R31
+    program records FLAGS after every ALU and IMM operation and at those
+    edges, `tests/test_alu_flags.py` holds the Python model and the native
+    engine, full core and microcore, to a full-precision oracle, and
+    `tb_alu.v` sweeps the shared ALU against one.
 21. **SKIP over an EXT.IMM64 LDI lands inside it on every backend (run on
     the emulator, read from the RTL).** The instruction is eleven bytes;
     the RTL's lookahead skips only the F0 byte and the emulator's

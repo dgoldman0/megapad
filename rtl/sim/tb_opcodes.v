@@ -1552,6 +1552,57 @@ module tb_opcodes;
         hold_icache_ready = 1'b0;
 
         // ================================================================
+        // TEST 78: ALU flags through the full core (docs/isa-reference.md,
+        // Flags Register): MOV changes no flag, SUB keeps the G a CMP set,
+        // NEG is 0 - Rs, SBB sets V from the exact result.
+        // ================================================================
+        $display("\n=== TEST 78: ALU flag rules on the full core ===");
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h10; mem[2] = 8'h05;   // LDI R1, 5
+        mem[3] = 8'h60; mem[4] = 8'h20; mem[5] = 8'h09;   // LDI R2, 9
+        mem[6] = 8'h77; mem[7] = 8'h21;                   // CMP R2, R1: G=1, C=1
+        mem[8] = 8'h78; mem[9] = 8'h30;                   // MOV R3, R0 (R0 = 0)
+        mem[10] = 8'h02;                                  // HALT
+        load_and_run(600);
+        check1("MOV of zero leaves Z clear", uut.flags[0], 1'b0);
+        check1("MOV leaves G", uut.flags[5], 1'b1);
+        check1("MOV leaves C", uut.flags[1], 1'b1);
+
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h10; mem[2] = 8'h05;   // LDI R1, 5
+        mem[3] = 8'h60; mem[4] = 8'h20; mem[5] = 8'h09;   // LDI R2, 9
+        mem[6] = 8'h77; mem[7] = 8'h21;                   // CMP R2, R1: G=1
+        mem[8] = 8'h72; mem[9] = 8'h12;                   // SUB R1, R2: 5 - 9
+        mem[10] = 8'h02;                                  // HALT
+        load_and_run(600);
+        check1("SUB keeps CMP's G", uut.flags[5], 1'b1);
+        check1("SUB 5 - 9 borrows", uut.flags[1], 1'b0);
+
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h20; mem[2] = 8'h00;   // LDI R2, 0
+        mem[3] = 8'h7A; mem[4] = 8'h12;                   // NEG R1, R2
+        mem[5] = 8'h02;                                   // HALT
+        load_and_run(600);
+        check1("NEG of 0 does not borrow", uut.flags[1], 1'b1);
+        check1("NEG of 0 is zero", uut.flags[0], 1'b1);
+
+        clear_mem;
+        mem[0] = 8'hF0; mem[1] = 8'h60; mem[2] = 8'h10;   // LDI R1, -1
+        mem[3] = 8'hFF; mem[4] = 8'hFF; mem[5] = 8'hFF; mem[6] = 8'hFF;
+        mem[7] = 8'hFF; mem[8] = 8'hFF; mem[9] = 8'hFF; mem[10] = 8'hFF;
+        mem[11] = 8'hF0; mem[12] = 8'h60; mem[13] = 8'h20; // LDI R2, 0x7FFF..FF
+        mem[14] = 8'hFF; mem[15] = 8'hFF; mem[16] = 8'hFF; mem[17] = 8'hFF;
+        mem[18] = 8'hFF; mem[19] = 8'hFF; mem[20] = 8'hFF; mem[21] = 8'h7F;
+        mem[22] = 8'h60; mem[23] = 8'h50; mem[24] = 8'h00; // LDI R5, 0
+        mem[25] = 8'h66; mem[26] = 8'h50; mem[27] = 8'h01; // CMPI R5, 1: C=0, V=0
+        mem[28] = 8'h73; mem[29] = 8'h12;                  // SBB R1, R2
+        mem[30] = 8'h02;                                   // HALT
+        load_and_run(800);
+        check64("SBB -1 - 0x7FFF..FF - 1", uut.R[1], 64'h7FFF_FFFF_FFFF_FFFF);
+        check1("SBB overflows", uut.flags[3], 1'b1);
+        check1("SBB does not borrow", uut.flags[1], 1'b1);
+
+        // ================================================================
         // DONE
         // ================================================================
         $display("\n========================================");

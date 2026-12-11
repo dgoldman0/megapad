@@ -79,7 +79,7 @@ Bit:   7    6    5    4    3    2    1    0
 | Bit | Flag | Meaning | Set By |
 |-----|------|---------|--------|
 | 0 | **Z** (Zero) | Result is zero | Most ALU/IMM ops |
-| 1 | **C** (Carry) | Carry out / borrow / DF | ADD, SUB, shift, 1802 ops |
+| 1 | **C** (Carry) | Carry out of an add; no borrow after a subtract (DF) | ADD, SUB, shift, 1802 ops |
 | 2 | **N** (Negative) | Bit 63 of result is set | Most ALU/IMM ops |
 | 3 | **V** (oVerflow) | Signed overflow occurred | ADD, SUB |
 | 4 | **P** (Parity) | Even parity of low 8 bits | Most ALU/IMM ops |
@@ -91,6 +91,39 @@ Bit:   7    6    5    4    3    2    1    0
 unordered, and clears C and P (`docs/floating-point.md` §8.5).  Other
 floating-point instructions leave FLAGS unchanged; their IEEE exception
 flags live in `FPCSR`.
+
+### How the integer operations set flags
+
+The ALU and IMM families, INC and DEC set flags by one rule. Where the
+arithmetic needs a carry or a borrow, C and V come from the exact result of
+the operation the instruction names, computed without wrapping to 64 bits:
+
+- **Every flag-setting operation** sets Z when the 64-bit result is zero,
+  copies its bit 63 into N, and sets P to the even parity of its low byte.
+  None changes S or I.
+- **ADD, ADC, ADDI** set C when the exact unsigned sum Rd + Rs, plus the
+  incoming C for ADC, is at least 2^64, and V when the exact signed sum lies
+  outside −2^63 to 2^63 − 1. ADC's carry takes part in both: 0 +
+  `0x7FFF_FFFF_FFFF_FFFF` + 1 overflows, and any Rd + `0xFFFF_FFFF_FFFF_FFFF`
+  + 1 carries.
+- **SUB, SBB, CMP, SUBI, CMPI, NEG** set C when no borrow occurs, the 1802's
+  DF convention: the exact unsigned difference Rd − Rs, less 1 when SBB starts
+  with C clear, is not negative. V is set when the exact signed difference
+  lies outside the signed range. 5 − `0xFFFF_FFFF_FFFF_FFFF` − 1 borrows. NEG
+  is the subtraction 0 − Rs, so it sets C only for Rs = 0 and V only for Rs =
+  `0x8000_0000_0000_0000`.
+- **ADDI, SUBI, CMPI** sign-extend their immediate to 64 bits and treat that
+  pattern as Rs.
+- **G** is set by CMP and CMPI alone, to Rd > Rs unsigned. Every other
+  integer operation leaves it.
+- **AND, OR, XOR, NOT, ANDI, ORI, XORI** clear C and V.
+- **SHL, SHR, SAR** set C to the last bit shifted out, 0 for a count of 0,
+  and leave V. **ROL, ROR** leave C and V.
+- **MOV, LDI** (both forms), **LHI, LSLI, LSRI, ASRI, ROLI, GLO, GHI, PLO,
+  PHI, INC, DEC** change no flag.
+
+The RTL's shared ALU, the emulator and its native engine follow this rule;
+`tests/test_alu_flags.py` and `rtl/sim/tb_alu.v` hold them to it.
 
 ---
 
@@ -312,19 +345,19 @@ Variable-length instructions with embedded constants.  Byte 1 is
 
 | Opcode | Mnemonic | Size | Cycles | Description |
 |--------|----------|------|--------|-------------|
-| `60 Rx imm8` | **LDI Rn, imm8** | 3 | 1 | `Rn ← zext(imm8)` |
-| `F0 60 Rx 8B` | **LDI Rn, imm64** | 10 | 2 | `Rn ← imm64` (with EXT.IMM64 prefix; 8 LE bytes) |
-| `61 Rx hi lo` | **LHI Rn, imm16** | 4 | 1 | Load upper: `Rn[63:48] ← imm16`, lower 48 preserved |
+| `60 Rx imm8` | **LDI Rn, imm8** | 3 | 1 | `Rn ← zext(imm8)`.  No flag changes. |
+| `F0 60 Rx 8B` | **LDI Rn, imm64** | 10 | 2 | `Rn ← imm64` (with EXT.IMM64 prefix; 8 LE bytes).  No flag changes. |
+| `61 Rx hi lo` | **LHI Rn, imm16** | 4 | 1 | Load upper: `Rn[63:48] ← imm16`, lower 48 preserved.  No flag changes. |
 | `62 Rx simm8` | **ADDI Rn, simm8** | 3 | 1 | `Rn ← Rn + sext(simm8)`.  Updates ZCNVP. |
 | `63 Rx imm8` | **ANDI Rn, imm8** | 3 | 1 | `Rn ← Rn & imm8`.  Updates ZNP, clears CV. |
-| `64 Rx imm8` | **ORI Rn, imm8** | 3 | 1 | `Rn ← Rn \| imm8` |
-| `65 Rx imm8` | **XORI Rn, imm8** | 3 | 1 | `Rn ← Rn ^ imm8` |
+| `64 Rx imm8` | **ORI Rn, imm8** | 3 | 1 | `Rn ← Rn \| imm8`.  Updates ZNP, clears CV. |
+| `65 Rx imm8` | **XORI Rn, imm8** | 3 | 1 | `Rn ← Rn ^ imm8`.  Updates ZNP, clears CV. |
 | `66 Rx simm8` | **CMPI Rn, simm8** | 3 | 1 | Compare: flags ← `Rn − sext(simm8)`.  Updates ZCNVPG.  Result discarded. |
-| `67 Rx simm8` | **SUBI Rn, simm8** | 3 | 1 | `Rn ← Rn − sext(simm8)`.  Updates ZCNVP. |
-| `68 Ri` | **LSLI Rn, imm4** | 2 | 1 | `Rn ← Rn << imm4` (shift amount in low nibble of byte 1) |
-| `69 Ri` | **LSRI Rn, imm4** | 2 | 1 | `Rn ← Rn >>> imm4` (logical right shift) |
-| `6A Ri` | **ASRI Rn, imm4** | 2 | 1 | `Rn ← Rn >> imm4` (arithmetic right shift) |
-| `6B Ri` | **ROLI Rn, imm4** | 2 | 1 | `Rn ← rotate_left(Rn, imm4)` |
+| `67 Rx simm8` | **SUBI Rn, simm8** | 3 | 1 | `Rn ← Rn − sext(simm8)`.  Updates ZCNVP; G unchanged. |
+| `68 Ri` | **LSLI Rn, imm4** | 2 | 1 | `Rn ← Rn << imm4` (shift amount in low nibble of byte 1).  No flag changes. |
+| `69 Ri` | **LSRI Rn, imm4** | 2 | 1 | `Rn ← Rn >>> imm4` (logical right shift).  No flag changes. |
+| `6A Ri` | **ASRI Rn, imm4** | 2 | 1 | `Rn ← Rn >> imm4` (arithmetic right shift).  No flag changes. |
+| `6B Ri` | **ROLI Rn, imm4** | 2 | 1 | `Rn ← rotate_left(Rn, imm4)`.  No flag changes. |
 | `6C Rx` | **GLO Rn** | 2 | 1 | `D ← R[n][7:0]` — get low byte into D accumulator.  **Supervisor-only.** |
 | `6D Rx` | **GHI Rn** | 2 | 1 | `D ← R[n][15:8]` — get high byte into D.  **Supervisor-only.** |
 | `6E Rx` | **PLO Rn** | 2 | 1 | `R[n][7:0] ← D` — put D into low byte.  **Supervisor-only.** |
@@ -340,16 +373,16 @@ into Rd.
 | Opcode | Mnemonic | Cycles | Flags | Description |
 |--------|----------|--------|-------|-------------|
 | `70 DR` | **ADD Rd, Rs** | 1 | ZCNVP | `Rd ← Rd + Rs` |
-| `71 DR` | **ADC Rd, Rs** | 1 | ZCNVP | `Rd ← Rd + Rs + C` (add with carry) |
-| `72 DR` | **SUB Rd, Rs** | 1 | ZCNVP | `Rd ← Rd − Rs` |
-| `73 DR` | **SBB Rd, Rs** | 1 | ZCNVP | `Rd ← Rd − Rs − !C` (subtract with borrow) |
+| `71 DR` | **ADC Rd, Rs** | 1 | ZCNVP | `Rd ← Rd + Rs + C` (add with carry; C and V from the exact sum) |
+| `72 DR` | **SUB Rd, Rs** | 1 | ZCNVP | `Rd ← Rd − Rs` (G unchanged) |
+| `73 DR` | **SBB Rd, Rs** | 1 | ZCNVP | `Rd ← Rd − Rs − !C` (subtract with borrow; C and V from the exact difference) |
 | `74 DR` | **AND Rd, Rs** | 1 | ZNP | `Rd ← Rd & Rs` (clears C, V) |
-| `75 DR` | **OR Rd, Rs** | 1 | ZNP | `Rd ← Rd \| Rs` |
-| `76 DR` | **XOR Rd, Rs** | 1 | ZNP | `Rd ← Rd ^ Rs` |
+| `75 DR` | **OR Rd, Rs** | 1 | ZNP | `Rd ← Rd \| Rs` (clears C, V) |
+| `76 DR` | **XOR Rd, Rs** | 1 | ZNP | `Rd ← Rd ^ Rs` (clears C, V) |
 | `77 DR` | **CMP Rd, Rs** | 1 | ZCNVPG | Compare: flags ← Rd − Rs.  Result discarded.  Also sets G flag. |
 | `78 DR` | **MOV Rd, Rs** | 1 | — | `Rd ← Rs` (no flag changes) |
-| `79 DR` | **NOT Rd, Rs** | 1 | ZNP | `Rd ← ~Rs` (bitwise complement) |
-| `7A DR` | **NEG Rd, Rs** | 1 | ZCNVP | `Rd ← 0 − Rs` (two's complement negate) |
+| `79 DR` | **NOT Rd, Rs** | 1 | ZNP | `Rd ← ~Rs` (bitwise complement; clears C, V) |
+| `7A DR` | **NEG Rd, Rs** | 1 | ZCNVP | `Rd ← 0 − Rs` (two's complement negate; flags of the subtraction 0 − Rs) |
 | `7B DR` | **SHL Rd, Rs** | 1 | ZCNP | `Rd ← Rd << (Rs & 63)`.  C = last bit shifted out. |
 | `7C DR` | **SHR Rd, Rs** | 1 | ZCNP | `Rd ← Rd >>> (Rs & 63)` (logical shift right) |
 | `7D DR` | **SAR Rd, Rs** | 1 | ZCNP | `Rd ← Rd >> (Rs & 63)` (arithmetic shift right, sign-extends) |

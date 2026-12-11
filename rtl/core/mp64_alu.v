@@ -13,8 +13,14 @@
 //     3 OR      7 NEG    11 CMP    15 ROR
 //
 // Flags byte: [S:7  I:6  G:5  P:4  V:3  N:2  C:1  Z:0]
-//   - Z, N, P updated for ALL operations (combinational)
-//   - C, V, G updated by arithmetic / shift / rotate ops
+// (docs/isa-reference.md, Flags Register)
+//   - Z, N, P follow the result for every operation but MOV, which changes
+//     no flag
+//   - C and V of ADD, ADC, SUB, SBB, CMP and NEG come from the exact result:
+//     C is the carry out of an addition and no-borrow for a subtraction,
+//     V is a signed result outside the 64-bit range
+//   - logic operations clear C and V; shifts set C to the last bit out
+//   - G is set by CMP alone (unsigned greater)
 //   - S, I untouched (pass-through from flags_in)
 //
 // Coding rules:
@@ -82,13 +88,19 @@ module mp64_alu (
                 flags_out[1] = (a >= b) ? 1'b1 : 1'b0;           // C (no borrow)
                 flags_out[3] = (a[63] ^ b[63]) &
                                (a[63] ^ result[63]);              // V
-                flags_out[5] = (a > b) ? 1'b1 : 1'b0;            // G
+                // Only CMP (and CMPI) sets G; SUB and SUBI leave it.
+                if (op == ALU_CMP)
+                    flags_out[5] = (a > b) ? 1'b1 : 1'b0;        // G
             end
 
             ALU_SBB: begin
                 wide      = {1'b0, a} - {1'b0, b} - {64'd0, ~flags_in[1]};
                 result    = wide[63:0];
-                flags_out[1] = !wide[64];                         // C
+                flags_out[1] = !wide[64];                         // C (no borrow)
+                // The exact Rd - Rs - borrow overflows only when the
+                // operands' signs differ and the result's sign leaves Rd's.
+                flags_out[3] = (a[63] ^ b[63]) &
+                               (a[63] ^ result[63]);              // V
             end
 
             // ============================================================
@@ -123,8 +135,12 @@ module mp64_alu (
             end
 
             ALU_NEG: begin
+                // NEG is the subtraction 0 - Rs: no borrow only for Rs = 0,
+                // and overflow only for the most negative value.
                 result       = (~b) + 64'd1;
-                flags_out[1] = (b != 64'd0) ? 1'b1 : 1'b0;      // C
+                flags_out[1] = (b == 64'd0) ? 1'b1 : 1'b0;      // C (no borrow)
+                flags_out[3] = (b == 64'h8000_0000_0000_0000)
+                             ? 1'b1 : 1'b0;                      // V
             end
 
             // ============================================================
@@ -173,11 +189,13 @@ module mp64_alu (
         endcase
 
         // ================================================================
-        // Common flags — updated for ALL operations
+        // Common flags — every operation but MOV, which changes no flag
         // ================================================================
-        flags_out[0] = (result == 64'd0);            // Z
-        flags_out[2] = result[63];                    // N
-        flags_out[4] = parity8(result);               // P
+        if (op != ALU_MOV) begin
+            flags_out[0] = (result == 64'd0);        // Z
+            flags_out[2] = result[63];                // N
+            flags_out[4] = parity8(result);           // P
+        end
     end
 
 endmodule

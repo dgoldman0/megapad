@@ -12,7 +12,11 @@ every register field a microcore decodes with registers R16-R31:
   through SEX R18, SEP to R20 and back, CALL.L R25, the stack moved to R21
   for CALL.L, RET.L and a TRAP and RTI frame, a trap taken while R20 is the
   program counter, the Tier-1 bitfield operations, REX before BR and LBR, and
-  SKIP over REX-prefixed instructions of every length.
+  SKIP over REX-prefixed instructions of every length.  FLAGS is recorded
+  after every ALU and IMM operation, and again at the edges of the add and
+  subtract family: ADC and SBB with a carry into the top of the range, NEG of
+  0 and of the most negative value, and MOV, SUB and SUBI after a CMP that set
+  G (docs/isa-reference.md, Flags Register).
 - ``cluster_rex``: the units a cluster shares, with R16-R31 operands and
   destinations: the MUL/DIV family, EXT.FP including FMA's T-byte register,
   and CRC.  tb_cluster.v runs it on microcore 0.  SHA.DIN and SHA.DOUT stay
@@ -75,16 +79,6 @@ def _record(reg: int) -> list[str]:
 
 def _record_csr(csr: int) -> list[str]:
     return [f"    csrr r1, {csr:#04x}"] + _record(1)
-
-
-# Operations whose flags differ between the RTL ALU and the emulator.
-_FLAGS_DIFFER = ("sub", "subi", "sbb", "mov", "neg")
-
-
-def _uncaptured(text: str, reg: int) -> list[str]:
-    """Run one instruction, record the register it wrote, then reset every
-    flag (Z, C, N, V, P, G) with a CMP whose result both agree on."""
-    return [f"    {text}"] + _record(reg) + ["    cmp r8, r8"]
 
 
 def _capture(text: str, *regs: int) -> list[str]:
@@ -178,10 +172,8 @@ def micro_source() -> str:
     for reg in (16, 31, 20, 27):
         lines += _record(reg)
 
-    # All sixteen ALU operations across both register banks.  The RTL ALU
-    # and the emulator disagree on some flags of SUB and SUBI (G), SBB (V),
-    # MOV and NEG, whatever the registers; after those, the program records
-    # only the result and resets every flag with CMP.
+    # All sixteen ALU operations across both register banks, each followed
+    # by FLAGS and the register it wrote.
     for op, rd, rs in (
         ("add", 16, 17), ("adc", 18, 4), ("sub", 5, 19), ("sbb", 20, 21),
         ("and", 22, 23), ("or", 6, 24), ("xor", 25, 7), ("cmp", 26, 27),
@@ -189,10 +181,7 @@ def micro_source() -> str:
         ("shl", 16, 9), ("shr", 17, 10), ("sar", 31, 11),
         ("rol", 19, 12), ("ror", 23, 13),
     ):
-        if op in _FLAGS_DIFFER:
-            lines += _uncaptured(f"{op} r{rd}, r{rs}", rd)
-        else:
-            lines += _capture(f"{op} r{rd}, r{rs}", rd)
+        lines += _capture(f"{op} r{rd}, r{rs}", rd)
 
     # The IMM family on R16-R31.
     for text, reg in (
@@ -200,10 +189,38 @@ def micro_source() -> str:
         ("ori r18, 0x81", 18), ("xori r19, 0x55", 19),
         ("cmpi r20, 5", 20), ("subi r21, 2", 21),
     ):
-        if text.split()[0] in _FLAGS_DIFFER:
-            lines += _uncaptured(text, reg)
-        else:
-            lines += _capture(text, reg)
+        lines += _capture(text, reg)
+
+    # The edges of the add and subtract family.  C and V come from the exact
+    # result (ADC's overflow at 0 + 0x7FFF..FF + 1 and carry at
+    # 7 + 0xFFFF..FF + 1; SBB's borrow at 5 - 0xFFFF..FF - 1 and overflow at
+    # -1 - 0x7FFF..FF - 1), NEG is 0 - Rs, MOV changes no flag, and SUB and
+    # SUBI leave the G a CMP set.  CMP R8, R8 gives C = 1; CMPI of R1 = 0
+    # against 1 gives C = 0; CMP R24, R27 gives G = 1.
+    lines += [
+        "    ldi64 r1, 0x7FFFFFFFFFFFFFFF",
+        "    mov r24, r1",
+        "    ldi64 r1, 0xFFFFFFFFFFFFFFFF",
+        "    mov r25, r1",
+        "    ldi64 r1, 0x8000000000000000",
+        "    mov r26, r1",
+    ]
+    set_carry = ["    cmp r8, r8"]
+    clear_carry = ["    ldi r1, 0", "    cmpi r1, 1"]
+    set_greater = ["    ldi r27, 0", "    cmp r24, r27"]
+    for setup, value, text, reg in (
+        (set_carry, "ldi r27, 0", "adc r27, r24", 27),
+        (set_carry, "ldi r28, 7", "adc r28, r25", 28),
+        (clear_carry, "ldi r28, 5", "sbb r28, r25", 28),
+        (clear_carry, "mov r22, r25", "sbb r22, r24", 22),
+        (clear_carry, "ldi r23, 0", "neg r23, r23", 23),
+        (set_carry, "mov r23, r26", "neg r23, r23", 23),
+        (set_carry, "ldi r23, 1", "neg r23, r23", 23),
+        (set_greater, "ldi r28, 0", "mov r28, r27", 28),
+        (set_greater, "ldi r28, 5", "sub r27, r28", 27),
+        (set_greater, "ldi r28, 0", "subi r28, 1", 28),
+    ):
+        lines += [f"    {value}"] + setup + _capture(text, reg)
     for text, reg in (
         ("lsli r22, 4", 22), ("lsri r23, 9", 23), ("asri r31, 2", 31),
         ("lhi r24, 0xbeef", 24),
@@ -363,7 +380,6 @@ def micro_source() -> str:
     lines += [
         "    ldi64 r1, 0x0123456789ABCDEF",
         "    mov r31, r1",
-        "    cmp r8, r8",              # MOV's flags differ; reset them
         "    halt",
     ]
     return "\n".join(lines) + "\n"

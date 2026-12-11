@@ -120,37 +120,43 @@ inline bool eval_cond(const State& state, int condition) noexcept {
     }
 }
 
+// Z, C, N, V and P of first + second + carry, or of first - second - carry
+// when SUBTRACT (carry is then the borrow in). C and V come from the exact
+// result, not from a sum wrapped to 64 bits: C is the carry out of the
+// unsigned sum, or no borrow for a subtraction, and V is a signed result
+// outside the 64-bit range (docs/isa-reference.md, Flags Register).
 template <typename State>
 inline void update_flags_arith(
         State& state,
         uint64_t first,
         uint64_t second,
         uint64_t result,
-        bool subtract) noexcept {
+        bool subtract,
+        uint64_t carry = 0) noexcept {
     state.flag_z = result == 0;
     state.flag_n = (result >> 63) & 1;
     state.flag_p = parity8(result);
+    const __int128 unsigned_first = static_cast<__int128>(first);
+    const __int128 unsigned_second = static_cast<__int128>(second);
+    const __int128 signed_first = static_cast<__int128>(s64(first));
+    const __int128 signed_second = static_cast<__int128>(s64(second));
+    const __int128 carry_in = static_cast<__int128>(carry);
+    __int128 exact_signed = 0;
     if (subtract) {
-        state.flag_c = first >= second;
-    } else {
-        const __uint128_t wide =
-            static_cast<__uint128_t>(first) +
-            static_cast<__uint128_t>(second);
         state.flag_c =
-            wide > std::numeric_limits<uint64_t>::max();
-    }
-    const int64_t signed_first = s64(first);
-    const int64_t signed_second = s64(second);
-    const int64_t signed_result = s64(result);
-    if (subtract) {
-        state.flag_v =
-            (signed_first >= 0 && signed_second < 0 && signed_result < 0) ||
-            (signed_first < 0 && signed_second >= 0 && signed_result >= 0);
+            unsigned_first - unsigned_second - carry_in >= 0;
+        exact_signed = signed_first - signed_second - carry_in;
     } else {
-        state.flag_v =
-            (signed_first >= 0 && signed_second >= 0 && signed_result < 0) ||
-            (signed_first < 0 && signed_second < 0 && signed_result >= 0);
+        state.flag_c =
+            unsigned_first + unsigned_second + carry_in >
+            static_cast<__int128>(std::numeric_limits<uint64_t>::max());
+        exact_signed = signed_first + signed_second + carry_in;
     }
+    state.flag_v =
+        exact_signed < static_cast<__int128>(
+            std::numeric_limits<int64_t>::min()) ||
+        exact_signed > static_cast<__int128>(
+            std::numeric_limits<int64_t>::max());
 }
 
 template <typename State>
@@ -264,9 +270,9 @@ inline void execute_register_alu(
             return;
         }
         case 0x1: {  // ADC
-            const uint64_t operand = second + state.flag_c;
-            const uint64_t result = first + operand;
-            update_flags_arith(state, first, operand, result, false);
+            const uint64_t carry = state.flag_c;
+            const uint64_t result = first + second + carry;
+            update_flags_arith(state, first, second, result, false, carry);
             state.regs[destination] = result;
             return;
         }
@@ -277,9 +283,9 @@ inline void execute_register_alu(
             return;
         }
         case 0x3: {  // SBB
-            const uint64_t operand = second + (1 - state.flag_c);
-            const uint64_t result = first - operand;
-            update_flags_arith(state, first, operand, result, true);
+            const uint64_t borrow = 1 - state.flag_c;
+            const uint64_t result = first - second - borrow;
+            update_flags_arith(state, first, second, result, true, borrow);
             state.regs[destination] = result;
             return;
         }
