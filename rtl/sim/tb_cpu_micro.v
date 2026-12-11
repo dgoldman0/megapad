@@ -1552,6 +1552,33 @@ module tb_cpu_micro;
         check_reg(3, 64'h09, "double prefix resumes after it");
 
         // ============================================================
+        // A stripped instruction traps after its whole encoding, as the
+        // emulator's microcore does: MEMALU, IO, SEQ, GLO, EXT.STRING and
+        // a reserved SHA sub-op each return past themselves, so the
+        // handler's RTI moves on and runs six times.
+        // ============================================================
+        $display("Test stripped instructions: traps return past them");
+        clear_mem;
+        mem[16'h000] = 8'h60; mem[16'h001] = 8'hF0; mem[16'h002] = 8'h10; // LDI R15,0x10
+        mem[16'h003] = 8'h68; mem[16'h004] = 8'hF8;                       // LSLI R15,8
+        mem[16'h005] = 8'h80;                                              // LDX (MEMALU)
+        mem[16'h006] = 8'h91;                                              // OUT 1 (IO)
+        mem[16'h007] = 8'h09;                                              // SEQ
+        mem[16'h008] = 8'h6C; mem[16'h009] = 8'h10;                       // GLO R1
+        mem[16'h00A] = 8'hF9; mem[16'h00B] = 8'h00; mem[16'h00C] = 8'h12; // CMOVE R1,R2
+        mem[16'h00D] = 8'hFB; mem[16'h00E] = 8'h17;                       // reserved SHA
+        mem[16'h00F] = 8'h17;                                              // INC R7
+        mem[16'h010] = 8'h02;                                              // HALT
+        install_vector(IRQX_ILLEGAL_OP, 8'h80);
+        mem[16'h080] = 8'h16;                                              // INC R6
+        mem[16'h081] = 8'h04;                                              // RTI
+        reset_cpu;
+        wait_halt(5000);
+        check_reg(6, 64'd6, "six stripped instructions trap");
+        check_reg(7, 64'd1, "execution continues after them");
+        check_reg(3, 64'h11, "stripped traps end at HALT");
+
+        // ============================================================
         // Summary
         // ============================================================
         $display("--------------------------------------------");

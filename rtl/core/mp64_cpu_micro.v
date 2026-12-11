@@ -555,6 +555,9 @@ module mp64_cpu_micro (
             // ============================================================
             // DECODE + EXECUTE
             // ============================================================
+            // R[psel] still holds the instruction's start in this state, so
+            // a trap raised here saves R[psel] + ibuf_len: the post-fetch
+            // address the ISA and the emulator use.
             CPU_DECODE: begin
                 R[psel]     <= R[psel] + {60'd0, ibuf_len};
                 ibuf_len    <= 4'd0;
@@ -570,7 +573,7 @@ module mp64_cpu_micro (
                         // EXT.STRING / EXT.DICT not available on micro-cores → ILLEGAL_OP
                         R[spsel] <= R[spsel] - 64'd8;
                         effective_addr <= R[spsel] - 64'd8;
-                        trap_return_pc <= R[psel];
+                        trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                         mem_data <= {56'd0, flags};
                         flags[6] <= 1'b0;
                         ivec_id  <= IRQX_ILLEGAL_OP;
@@ -615,7 +618,7 @@ module mp64_cpu_micro (
                             // instructions and must fail closed.
                             R[spsel] <= R[spsel] - 64'd8;
                             effective_addr <= R[spsel] - 64'd8;
-                            trap_return_pc <= R[psel];
+                            trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                             mem_data <= {56'd0, flags};
                             flags[6] <= 1'b0;
                             ivec_id <= IRQX_ILLEGAL_OP;
@@ -636,7 +639,7 @@ module mp64_cpu_micro (
                             // Unsupported unit → ILLEGAL_OP
                             R[spsel] <= R[spsel] - 64'd8;
                             effective_addr <= R[spsel] - 64'd8;
-                            trap_return_pc <= R[psel];
+                            trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                             mem_data <= {56'd0, flags};
                             flags[6] <= 1'b0;
                             ivec_id  <= IRQX_ILLEGAL_OP;
@@ -745,7 +748,7 @@ module mp64_cpu_micro (
                         4'h5, 4'h6, 4'h7, 4'h8, 4'h9, 4'hA: begin
                             R[spsel] <= R[spsel] - 64'd8;
                             effective_addr <= R[spsel] - 64'd8;
-                            trap_return_pc <= R[psel];
+                            trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                             mem_data <= {56'd0, flags};
                             flags[6] <= 1'b0;
                             ivec_id  <= IRQX_ILLEGAL_OP;
@@ -908,7 +911,7 @@ module mp64_cpu_micro (
                             4'hC, 4'hD, 4'hE, 4'hF: begin
                                 R[spsel] <= R[spsel] - 64'd8;
                                 effective_addr <= R[spsel] - 64'd8;
-                                trap_return_pc <= R[psel];
+                                trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                                 mem_data <= {56'd0, flags};
                                 flags[6] <= 1'b0;
                                 ivec_id  <= IRQX_ILLEGAL_OP;
@@ -949,7 +952,7 @@ module mp64_cpu_micro (
                     ext_active <= 1'b0;
                     R[spsel] <= R[spsel] - 64'd8;
                     effective_addr <= R[spsel] - 64'd8;
-                    trap_return_pc <= R[psel];
+                    trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                     mem_data <= {56'd0, flags}; flags[6] <= 1'b0;
                     ivec_id  <= IRQX_ILLEGAL_OP;
                     post_action <= POST_IRQ_VEC;
@@ -963,7 +966,7 @@ module mp64_cpu_micro (
                     ext_active <= 1'b0;
                     R[spsel] <= R[spsel] - 64'd8;
                     effective_addr <= R[spsel] - 64'd8;
-                    trap_return_pc <= R[psel];
+                    trap_return_pc <= R[psel] + {60'd0, ibuf_len};
                     mem_data <= {56'd0, flags}; flags[6] <= 1'b0;
                     ivec_id  <= IRQX_ILLEGAL_OP;
                     post_action <= POST_IRQ_VEC;
