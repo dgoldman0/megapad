@@ -345,9 +345,12 @@ def micro_source() -> str:
     ]
     lines += _record(6)
 
-    # SKIP over REX-prefixed instructions of every length.  Each skipped body
-    # would change a register; R7 counts the markers that run after them.
-    lines += ["    ldi r7, 0"]
+    # SKIP over prefixed instructions of every length: REX bodies, and the
+    # modifiers that change a body's length (EXT.IMM64 LDI, EXT.SKIP's own
+    # one-byte body, EXT.ETALU's RROT without a control byte).  Each skipped
+    # body would change a register or the flow; R7 counts the markers that
+    # run after them.
+    lines += ["    ldi r7, 0", "    ldi r4, 0", "    ldi r12, 0"]
     for body in (
         ["inc r16"],                    # 2 bytes
         ["add r17, r18"],               # 3
@@ -362,6 +365,10 @@ def micro_source() -> str:
         ["str r24, r16"],               # 3
         ["sep r20"],                    # 2
         ["sex r19"],                    # 2
+        ["ldi64 r12, 0x5555555555555555"],  # 11: EXT.IMM64 LDI
+        [".db 0xF0", "addi r4, 1"],     # 4: EXT.IMM64 leaves ADDI alone
+        ["skip.ne"],                    # 2: EXT.SKIP + its one-byte body
+        [".db 0xF8, 0xE3, 0x07"],       # 3: EXT.ETALU TSYS, no control byte
     ):
         lines += ["    cmp r8, r8", "    skip.eq"]
         lines += [f"    {text}" for text in body]
@@ -372,9 +379,19 @@ def micro_source() -> str:
         "    ldi r19, 0x5A",
         "    inc r7",
     ]
-    for reg in (7, 16, 17, 19, 20, 21, 22, 23):
+    for reg in (7, 16, 17, 19, 20, 21, 22, 23, 4, 12):
         lines += _record(reg)
     lines += _record_csr(0x01) + _record_csr(0x02) + _record_csr(0x03)
+
+    # EXT.IMM64 before ADDI and LHI is consumed with no effect.
+    lines += [
+        "    ldi r4, 5",
+        "    .db 0xF0",
+        "    addi r4, 1",
+        "    .db 0xF0",
+        "    lhi r4, 0x1234",
+    ]
+    lines += _record(4)
 
     # A 64-bit immediate reaches R16-R31 through MOV.
     lines += [

@@ -221,11 +221,12 @@ module mp64_cpu #(
     // CPU FSM — extra state for BIST
     // ====================================================================
     localparam CPU_BIST        = 5'd8;  // reuse FETCH_MORE slot (major only)
-    localparam CPU_SKIP_REX    = 5'd23;
+    localparam CPU_SKIP_PREFIX    = 5'd23;
     localparam CPU_SKIP_CRYPTO = 5'd24;
 
     reg [4:0] cpu_state;
-    reg       skip_has_rex;
+    reg       skip_has_prefix;   // the skipped instruction has a prefix
+    reg [3:0] skip_mod;          // ... and this is its modifier
     reg       skip_is_mex;       // lookahead is a MEX function byte
     reg       skip_is_fp;        // lookahead is an EXT.FP operation byte
     reg [3:0] skip_mex_len;      // skipped MEX length without a control byte
@@ -589,7 +590,8 @@ module mp64_cpu #(
             fetch_pc       <= 64'd0;
             ibuf_len       <= 5'd0;
             ibuf_need      <= 4'd1;
-            skip_has_rex   <= 1'b0;
+            skip_has_prefix <= 1'b0;
+            skip_mod       <= 4'd0;
             skip_is_mex    <= 1'b0;
             skip_is_fp     <= 1'b0;
             skip_mex_len   <= 4'd0;
@@ -762,7 +764,7 @@ module mp64_cpu #(
             // refill are drained by the cache and ignored in other states.
             if (icache_error &&
                     (cpu_state == CPU_FETCH || cpu_state == CPU_SKIP ||
-                     cpu_state == CPU_SKIP_REX ||
+                     cpu_state == CPU_SKIP_PREFIX ||
                      cpu_state == CPU_SKIP_CRYPTO)) begin
                 trap_addr <= icache_error_addr;
                 R[spsel] <= R[spsel] - 64'd8;
@@ -1267,7 +1269,9 @@ module mp64_cpu #(
                 // --------------------------------------------------------
                 else if (fam == FAM_IMM) begin
                     dst_reg <= dst5;
-                    if (ext_active && ext_mod == EXT_IMM64) begin
+                    if (ext_active && ext_mod == EXT_IMM64 && nib == 4'h0) begin
+                        // EXT.IMM64 changes LDI alone; before any other IMM
+                        // operation it is consumed with no effect.
                         R[dst5] <= {ibuf[9], ibuf[8], ibuf[7], ibuf[6],
                                              ibuf[5], ibuf[4], ibuf[3], ibuf[2]};
                         ext_active <= 1'b0;
@@ -2391,9 +2395,11 @@ module mp64_cpu #(
             end
 
             // ============================================================
-            // SKIP: inspect the first byte of the skipped instruction. A REX
-            // prefix and EXT.CRYPTO both require further lookahead before the
-            // complete architectural length is known.
+            // SKIP: inspect the first byte of the skipped instruction. A
+            // modifier prefix, EXT.CRYPTO, EXT.FP and a MEX system operation
+            // need further lookahead before the complete architectural
+            // length is known; a taken SKIP passes the whole instruction,
+            // its prefix included (docs/isa-reference.md, SKIP).
             // ============================================================
             CPU_SKIP: begin
                 if (!icache_stall) begin
@@ -2406,21 +2412,22 @@ module mp64_cpu #(
                         reg [3:0] skip_len;
                         skip_byte = select_icache_byte(icache_data,
                                                        icache_addr[2:0]);
-                        if (skip_byte >= 8'hF1 && skip_byte <= 8'hF5) begin
-                            skip_has_rex <= 1'b1;
+                        if (is_modifier_prefix(skip_byte)) begin
+                            skip_has_prefix <= 1'b1;
+                            skip_mod    <= skip_byte[3:0];
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd1;
-                            cpu_state   <= CPU_SKIP_REX;
+                            cpu_state   <= CPU_SKIP_PREFIX;
                         end else if (skip_byte == 8'hFB ||
                                      skip_byte == 8'hFC) begin
-                            skip_has_rex <= 1'b0;
+                            skip_has_prefix <= 1'b0;
                             skip_is_mex <= 1'b0;
                             skip_is_fp  <= skip_byte == 8'hFC;
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd1;
                             cpu_state   <= CPU_SKIP_CRYPTO;
                         end else if (mex_may_have_control_byte(skip_byte)) begin
-                            skip_has_rex <= 1'b0;
+                            skip_has_prefix <= 1'b0;
                             skip_is_mex <= 1'b1;
                             skip_mex_len <= instr_len(skip_byte, 1'b0, 4'd0);
                             icache_req  <= 1'b1;
@@ -2439,10 +2446,12 @@ module mp64_cpu #(
                 end
             end
 
-            // A skipped REX prefix contributes one byte; the body that
-            // follows keeps its unprefixed length. EXT.CRYPTO then needs its
-            // sub-op byte before its two- versus three-byte body is known.
-            CPU_SKIP_REX: begin
+            // A skipped prefix contributes one byte, and the body that
+            // follows has the length its modifier gives it: EXT.IMM64 makes
+            // LDI ten bytes, EXT.SKIP makes BR one, EXT.ETALU removes RROT's
+            // control byte, and REX changes nothing. EXT.CRYPTO and EXT.FP
+            // then need their second byte before their length is known.
+            CPU_SKIP_PREFIX: begin
                 if (!icache_stall) begin
                     icache_req  <= 1'b1;
                     icache_addr <= R[psel] + 64'd1;
@@ -2459,15 +2468,16 @@ module mp64_cpu #(
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd2;
                             cpu_state   <= CPU_SKIP_CRYPTO;
-                        end else if (mex_may_have_control_byte(skip_byte)) begin
+                        end else if (mex_may_have_control_byte(skip_byte) &&
+                                     skip_mod != EXT_ETALU) begin
                             skip_is_mex <= 1'b1;
-                            skip_mex_len <= instr_len(skip_byte, 1'b0, 4'd0);
+                            skip_mex_len <= instr_len(skip_byte, 1'b1, skip_mod);
                             icache_req  <= 1'b1;
                             icache_addr <= R[psel] + 64'd2;
                             cpu_state   <= CPU_SKIP_CRYPTO;
                         end else begin
                             icache_req <= 1'b0;
-                            skip_len = instr_len(skip_byte, 1'b0, 4'd0) + 4'd1;
+                            skip_len = instr_len(skip_byte, 1'b1, skip_mod) + 4'd1;
                             R[psel]  <= R[psel]
                                       + {60'd0, skip_len};
                             fetch_pc <= R[psel]
@@ -2482,7 +2492,7 @@ module mp64_cpu #(
                 if (!icache_stall) begin
                     icache_req <= 1'b1;
                     icache_addr <= R[psel]
-                                   + (skip_has_rex ? 64'd2 : 64'd1);
+                                   + (skip_has_prefix ? 64'd2 : 64'd1);
                 end
                 if (icache_hit) begin
                     begin : skip_crypto_block
@@ -2493,16 +2503,16 @@ module mp64_cpu #(
                         // The second byte is a MEX function byte or an
                         // EXT.CRYPTO sub-op.
                         if (skip_is_mex)
-                            skip_len = (skip_has_rex ? 4'd1 : 4'd0)
+                            skip_len = (skip_has_prefix ? 4'd1 : 4'd0)
                                      + skip_mex_len
                                      + (crypto_sub_op[2:0] == 3'd7
                                         ? 4'd1 : 4'd0);
                         else if (skip_is_fp)
-                            skip_len = (skip_has_rex ? 4'd1 : 4'd0)
+                            skip_len = (skip_has_prefix ? 4'd1 : 4'd0)
                                      + (fp_has_t(crypto_sub_op)
                                         ? 4'd4 : 4'd3);
                         else
-                            skip_len = (skip_has_rex ? 4'd1 : 4'd0)
+                            skip_len = (skip_has_prefix ? 4'd1 : 4'd0)
                                      + (crypto_is_bare(crypto_sub_op)
                                         ? 4'd2 : 4'd3);
                         icache_req <= 1'b0;

@@ -8610,12 +8610,15 @@ struct PrivateInstructionPrefixAdmission {
     }
 };
 
-// The PC advance of a taken EXT.SKIP over the instruction at ADDRESS.
-// READ_BYTE supplies, in order, every byte the sizing inspects, and returns
-// false when its source cannot provide one, which leaves the size unknown.
-// The executor reads through the I-cache, which always provides a byte; the
-// private classifier peeks only resident lines.  Both therefore inspect
-// exactly the same bytes.
+// The PC advance of a taken EXT.SKIP over the instruction at ADDRESS: the
+// whole next instruction, a modifier prefix included, with the body at the
+// length that modifier gives it when the body runs (docs/isa-reference.md,
+// SKIP Pseudo-Instruction). READ_BYTE supplies, in order, every byte the
+// sizing inspects, and returns false when its source cannot provide one,
+// which leaves the size unknown. The executor reads through the I-cache,
+// which always provides a byte; the private classifier peeks only resident
+// lines. Both therefore inspect exactly the same bytes, and in the same
+// order as the Python model's _next_instruction_size.
 template <typename ReadByte>
 static std::optional<int> skipped_instruction_size(
         ReadByte& read_byte,
@@ -8652,60 +8655,61 @@ static std::optional<int> skipped_instruction_size(
             return header.prefix_size + fp_instruction_size(fp_op);
         }
     }
+    // An unassigned first byte traps after itself; a second prefix or an
+    // unassigned byte after a prefix traps after its own byte.
     if (header.status == InstructionHeaderStatus::ILLEGAL_PREFIX)
         return 1;
-    if (header.has_prefix())
-        return 1;  // retain the existing shallow estimate otherwise
+    if (header.status == InstructionHeaderStatus::ILLEGAL_DOUBLE_PREFIX)
+        return 2;
 
-    const int f = header.family;
-    const uint8_t peek = header.opcode;
-    // Estimate: most instructions are 1 or 2 bytes
-    switch (f) {
-        case 0x0: { // SYS
-            int n = peek & 0xF;
-            return (n == 0xD) ? 2 : 1;  // CALL.L is 2 bytes
-        }
-        case 0x1: case 0x2: return 1;  // INC, DEC
-        case 0x3: return 2;  // BR + offset
-        case 0x4: return 3;  // LBR + 16-bit offset
-        case 0x5: { // MEM
-            int sub = peek & 0xF;
-            return (sub == 0xF) ? 3 : 2;  // LD.D has extra offset byte
-        }
-        case 0x6: { // IMM
-            int sub = peek & 0xF;
-            if (sub == 0x0) return 3;  // LDI Rn, imm8
-            if (sub <= 0x7) return 3;  // reg + imm8
-            return 2;
-        }
-        case 0x7: return 2;  // ALU
-        case 0x8: return 1;  // MEMALU
-        case 0x9: return 1;  // I/O
-        case 0xA: case 0xB: return 1;  // SEP, SEX
-        case 0xC: {
-            int sub = peek & 0xF;
-            return (sub == 0xE) ? 3 : 2;  // MULDIV; RORI is 3 bytes
-        }
-        case 0xD: return 2;  // CSR
+    const int prefix = header.prefix_size;
+    const int modifier = header.has_prefix() ? header.modifier : -1;
+    const uint64_t body = address + static_cast<uint64_t>(prefix);
+    const int n = header.subop;
+    switch (header.family) {
+        case 0x0:  // SYS; CALL.L is 2 bytes
+            return prefix + (n == 0xD ? 2 : 1);
+        case 0x1: case 0x2:  // INC, DEC
+            return prefix + 1;
+        case 0x3:  // BR, or the one-byte SKIP body after EXT.SKIP
+            return prefix + (modifier == 6 ? 1 : 2);
+        case 0x4:  // LBR + 16-bit offset
+            return prefix + 3;
+        case 0x5:  // MEM; LD.D has an offset byte
+            return prefix + (n == 0xF ? 3 : 2);
+        case 0x6:  // IMM; EXT.IMM64 gives LDI its eight-byte immediate
+            if (n == 0x0)
+                return prefix + (modifier == 0 ? 10 : 3);
+            if (n == 0x1)
+                return prefix + 4;  // LHI
+            return prefix + (n <= 0x7 ? 3 : 2);
+        case 0x7:  // ALU
+            return prefix + 2;
+        case 0x8: case 0x9: case 0xA: case 0xB:  // MEMALU, I/O, SEP, SEX
+            return prefix + 1;
+        case 0xC:  // MULDIV; RORI is 3 bytes
+            return prefix + (n == 0xE ? 3 : 2);
+        case 0xD:  // CSR
+            return prefix + 2;
         case 0xE: {  // MEX
             // Broadcast adds a register byte; RROT (TSYS function 7) adds a
             // control byte except in the immediate form, whose function is
-            // forced to zero.
-            const int ss = (peek >> 2) & 0x3;
-            const int op = peek & 0x3;
+            // forced to zero, and after EXT.ETALU, which makes function 7 a
+            // TACC encoding without one.
+            const int ss = (n >> 2) & 0x3;
+            const int op = n & 0x3;
             int length = ss == 1 ? 3 : 2;
-            if (op == 3 && ss != 2) {
+            if (op == 3 && ss != 2 && modifier != 8) {
                 uint8_t control = 0;
-                if (!read_byte(address + 1, control))
+                if (!read_byte(body + 1, control))
                     return std::nullopt;
                 if ((control & 0x7) == 7)
                     length++;
             }
-            return length;
+            return prefix + length;
         }
-        case 0xF:
-            return 1;
-        default: return 1;
+        default:
+            return prefix + 1;
     }
 }
 
@@ -13134,15 +13138,7 @@ static bool micro_instruction_fetch_window_touches_mmio(
 static bool
 micro_decoded_instruction_requires_python_oracle(
         int family,
-        int subop,
-        int modifier) {
-    if (modifier == 0x6 && family == 0x3) {
-        // Native next_instruction_size() intentionally remains a shallow
-        // compatibility estimate. The Python oracle owns recursive target
-        // sizing for EXT.SKIP, including a prefixed skipped instruction.
-        return true;
-    }
-
+        int subop) {
     switch (family) {
         case 0x0:
             // Retain only IDL, NOP, HALT, EI, and DI. Reset, trap/return,
@@ -13220,8 +13216,7 @@ static bool micro_instruction_requires_python_oracle(CPUState& state) {
     }
     return micro_decoded_instruction_requires_python_oracle(
         header.family,
-        header.subop,
-        header.modifier);
+        header.subop);
 }
 
 struct PrivateInstructionProof {
@@ -15290,7 +15285,7 @@ classify_private_micro_core_instruction(
     // Python oracle cannot produce a proof, even if the narrower switch below
     // is accidentally broadened later.
     if (micro_decoded_instruction_requires_python_oracle(
-            family, subop, modifier)) {
+            family, subop)) {
         return PrivateInstructionDisposition::
             SHARED_INSTRUCTION;
     }
@@ -15315,9 +15310,10 @@ classify_private_micro_core_instruction(
             instruction_length = 1;
             break;
         case 0x3:
-            // Native and Python disagree today about the size of a prefixed
-            // target skipped by EXT.SKIP. Keep that exact encoding on the
-            // coordinator/oracle until the architectural size rule is fixed.
+            // A taken EXT.SKIP advances by the size of the instruction after
+            // it, which a plan keyed on the SKIP's own two bytes cannot
+            // hold, so EXT.SKIP stays on the shared path; the full core
+            // likewise keeps it out of the host plan cache.
             private_instruction = modifier != 0x6;
             instruction_length = 2;
             break;

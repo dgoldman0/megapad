@@ -9,6 +9,7 @@
 // Provides:
 //   cond_eval()  — condition code evaluator for BR/LBR/SKIP
 //   instr_len()  — instruction byte length decoder
+//   is_modifier_prefix() — the prefixes that latch for the next body
 //   rex_bits()   — the register-field fifth bits a REX prefix supplies
 //   crypto_is_bare() — identify two-byte EXT.CRYPTO instructions
 //   fp_has_t(), fp_uses_dynamic_rm(), fp_op_legal(), fp_extra_cycles()
@@ -115,10 +116,21 @@ endfunction
 // ========================================================================
 //   Returns the byte count of the instruction body starting with byte0.
 //   ext_active and ext_mod are the modifier a preceding prefix latched.
-//   Only two modifiers change a body's length: EXT.IMM64 (F0) gives IMM its
-//   eight-byte immediate, and EXT.SKIP (F6) turns BR into its one-byte SKIP
-//   form.  A REX prefix (F1-F5) adds its own byte and leaves the body's
-//   length alone.
+//   Three modifiers change a body's length: EXT.IMM64 (F0) gives LDI its
+//   eight-byte immediate, EXT.SKIP (F6) turns BR into its one-byte SKIP
+//   form, and EXT.ETALU (F8) removes RROT's control byte (see
+//   mex_has_control_byte).  A REX prefix (F1-F5) adds its own byte and
+//   leaves the body's length alone.
+
+// The modifier prefixes, which latch for the instruction body after them:
+// EXT.IMM64 (F0), REX (F1-F5), EXT.SKIP (F6) and EXT.ETALU (F8).
+function is_modifier_prefix;
+    input [7:0] byte0;
+    begin
+        is_modifier_prefix = (byte0[7:4] == 4'hF) &&
+                             (byte0[3:0] <= 4'h6 || byte0[3:0] == 4'h8);
+    end
+endfunction
 
 function [3:0] instr_len;
     input [7:0] byte0;
@@ -133,11 +145,11 @@ function [3:0] instr_len;
                                   ? 4'd1 : 4'd2;
             FAM_LBR:    instr_len = 4'd3;
             FAM_MEM:    instr_len = (byte0[3:0] == 4'hF) ? 4'd3 : 4'd2;
-            FAM_IMM:    instr_len = (byte0[3:0] == 4'h1) ? 4'd4
-                                  : (ext_active && ext_mod == EXT_IMM64)
-                                                          ? 4'd10
-                                  : (byte0[3:0] >= 4'h8)  ? 4'd2
-                                  :                          4'd3;
+            FAM_IMM:    instr_len = (byte0[3:0] == 4'h0 && ext_active &&
+                                     ext_mod == EXT_IMM64)  ? 4'd10
+                                  : (byte0[3:0] == 4'h1)    ? 4'd4
+                                  : (byte0[3:0] >= 4'h8)    ? 4'd2
+                                  :                            4'd3;
             FAM_ALU:    instr_len = 4'd2;
             FAM_MEMALU: instr_len = 4'd1;
             FAM_IO:     instr_len = 4'd1;

@@ -1118,7 +1118,18 @@ emulator or the tests.
     the emulator, read from the RTL).** The instruction is eleven bytes;
     the RTL's lookahead skips only the F0 byte and the emulator's
     `_next_instruction_size` four. The BIOS uses no SKIP, and its compiler
-    emits none.
+    emits none. Settled on 2026-12-11: every backend sizes the skipped
+    instruction as its prefix plus the body at the length its modifier
+    gives it, which the ISA reference's SKIP section now states. The
+    difference reached further than the finding: the RTL knew only REX
+    prefixes, the Python model also missed EXT.SKIP's one-byte body and
+    added an RROT control byte after EXT.ETALU, and the native engine gave
+    every prefixed body one byte (211 of the 292 encodings in
+    `tests/test_skip_lengths.py`), so microcores kept EXT.SKIP on the
+    Python oracle, which they no longer need. The RTL's `instr_len` and IMM
+    execution also applied EXT.IMM64 to every IMM operation but LHI, where
+    the reference and the emulator apply it to LDI alone; they now agree.
+    The R16-R31 program and `tb_opcodes.v` skip each modified length.
 22. **SHA.DIN and SHA.DOUT follow different models (run on both).** In
     the RTL, the cluster's and the full core's register forms index the
     legacy accumulator by register number and the engine starts only

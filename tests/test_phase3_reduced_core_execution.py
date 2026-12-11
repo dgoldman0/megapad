@@ -787,7 +787,10 @@ def _ext_skip_signature(worker_count: int) -> tuple:
     )
 
 
-def test_ext_skip_uses_recursive_python_target_sizing() -> None:
+def test_ext_skip_sizes_its_prefixed_target_natively() -> None:
+    """The native engine sizes a REX-prefixed skipped instruction as the
+    Python model does (tests/test_skip_lengths.py), so a microcore's
+    EXT.SKIP no longer crosses into the Python oracle."""
     signatures = {
         worker_count: _ext_skip_signature(
             worker_count
@@ -800,7 +803,7 @@ def test_ext_skip_uses_recursive_python_target_sizing() -> None:
     reference = signatures[1]
     assert reference[0] == 3
     assert reference[2] == (0, 3, 0, 0, 0)
-    assert reference[8:] == (1, 0, 1)
+    assert reference[8:] == (1, 0, 0)
 
 
 def _scratchpad_fetch_signature(worker_count: int) -> tuple:

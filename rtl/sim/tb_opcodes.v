@@ -1603,6 +1603,51 @@ module tb_opcodes;
         check1("SBB does not borrow", uut.flags[1], 1'b1);
 
         // ================================================================
+        // TEST 79: a taken SKIP passes the whole next instruction, its
+        // modifier prefix included (docs/isa-reference.md, SKIP).  Each
+        // skipped instruction would load R1 or branch away; R2 counts the
+        // markers that run after them.
+        // ================================================================
+        $display("\n=== TEST 79: SKIP over modified instruction lengths ===");
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h00;  // LDI R1, 0
+        mem[3]  = 8'h60; mem[4]  = 8'h20; mem[5]  = 8'h00;  // LDI R2, 0
+        mem[6]  = 8'h77; mem[7]  = 8'h11;                   // CMP R1, R1: Z=1
+        mem[8]  = 8'hF6; mem[9]  = 8'h31;                   // SKIP.EQ
+        mem[10] = 8'hF0; mem[11] = 8'h60; mem[12] = 8'h10;  // LDI R1, imm64
+        mem[13] = 8'h11; mem[14] = 8'h11; mem[15] = 8'h11; mem[16] = 8'h11;
+        mem[17] = 8'h11; mem[18] = 8'h11; mem[19] = 8'h11; mem[20] = 8'h11;
+        mem[21] = 8'h12;                                    // INC R2
+        mem[22] = 8'hF6; mem[23] = 8'h31;                   // SKIP.EQ
+        mem[24] = 8'hF6; mem[25] = 8'h31;                   // (SKIP.EQ, skipped)
+        mem[26] = 8'h12;                                    // INC R2
+        mem[27] = 8'hF6; mem[28] = 8'h31;                   // SKIP.EQ
+        mem[29] = 8'hF8; mem[30] = 8'hE3; mem[31] = 8'h07;  // ETALU TSYS 7
+        mem[32] = 8'h12;                                    // INC R2
+        mem[33] = 8'hF6; mem[34] = 8'h31;                   // SKIP.EQ
+        mem[35] = 8'hF0; mem[36] = 8'h62; mem[37] = 8'h10;  // EXT.IMM64 ADDI R1
+        mem[38] = 8'h40;
+        mem[39] = 8'h12;                                    // INC R2
+        mem[40] = 8'h02;                                    // HALT
+        load_and_run(2000);
+        check64("SKIP passed 4 modified insns", uut.R[2], 64'd4);
+        check64("no skipped instruction ran", uut.R[1], 64'd0);
+        check64("SKIP over modifiers ends at HALT", uut.R[3], 64'd41);
+
+        // EXT.IMM64 changes LDI alone: before ADDI and LHI it is consumed
+        // with no effect.
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h40; mem[2]  = 8'h05;  // LDI R4, 5
+        mem[3]  = 8'hF0; mem[4]  = 8'h62; mem[5]  = 8'h40;  // ADDI R4, 1
+        mem[6]  = 8'h01;
+        mem[7]  = 8'hF0; mem[8]  = 8'h61; mem[9]  = 8'h40;  // LHI R4, 0x1234
+        mem[10] = 8'h34; mem[11] = 8'h12;
+        mem[12] = 8'h02;                                    // HALT
+        load_and_run(1000);
+        check64("IMM64 leaves ADDI and LHI alone", uut.R[4],
+                64'h1234_0000_0000_0006);
+
+        // ================================================================
         // DONE
         // ================================================================
         $display("\n========================================");

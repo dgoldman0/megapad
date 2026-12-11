@@ -211,7 +211,8 @@ module mp64_cpu_micro (
     reg [3:0]  ibuf_need;
     reg        fetch_pending;
     reg        skip_fetch_pending;
-    reg        skip_has_rex;
+    reg        skip_has_prefix;   // the skipped instruction has a prefix
+    reg [3:0]  skip_mod;          // ... and this is its modifier
     reg        skip_is_mex;       // lookahead is a MEX function byte
     reg        skip_is_fp;        // lookahead is an EXT.FP operation byte
     reg [8:0]  fpcsr;             // private FPCSR: RM [2:0], flags [8:4]
@@ -235,7 +236,7 @@ module mp64_cpu_micro (
     // ====================================================================
     // CPU FSM
     // ====================================================================
-    localparam [4:0] CPU_SKIP_REX    = 5'd23;
+    localparam [4:0] CPU_SKIP_PREFIX    = 5'd23;
     localparam [4:0] CPU_SKIP_CRYPTO = 5'd24;
 
     reg [4:0]  cpu_state;
@@ -342,7 +343,8 @@ module mp64_cpu_micro (
             ext_mod       <= 4'd0;
             fetch_pending <= 1'b0;
             skip_fetch_pending <= 1'b0;
-            skip_has_rex <= 1'b0;
+            skip_has_prefix <= 1'b0;
+            skip_mod <= 4'd0;
             skip_is_mex <= 1'b0;
             skip_is_fp  <= 1'b0;
             skip_mex_len <= 4'd0;
@@ -465,13 +467,13 @@ module mp64_cpu_micro (
             if (bus_ready && bus_error &&
                     ((cpu_state == CPU_FETCH_MORE && fetch_pending) ||
                      (cpu_state == CPU_SKIP && skip_fetch_pending) ||
-                     (cpu_state == CPU_SKIP_REX && skip_fetch_pending) ||
+                     (cpu_state == CPU_SKIP_PREFIX && skip_fetch_pending) ||
                      (cpu_state == CPU_SKIP_CRYPTO &&
                       skip_fetch_pending))) begin
                 bus_valid <= 1'b0;
                 fetch_pending <= 1'b0;
                 skip_fetch_pending <= 1'b0;
-                skip_has_rex <= 1'b0;
+                skip_has_prefix <= 1'b0;
                 ibuf_len <= 4'd0;
                 ibuf_need <= 4'd1;
                 trap_addr <= bus_addr;
@@ -823,7 +825,7 @@ module mp64_cpu_micro (
                             bus_wen   <= 1'b0;
                             bus_size  <= BUS_BYTE;
                             skip_fetch_pending <= 1'b1;
-                            skip_has_rex <= 1'b0;
+                            skip_has_prefix <= 1'b0;
                             cpu_state <= CPU_SKIP;
                         end else
                             cpu_state <= CPU_FETCH;
@@ -882,7 +884,9 @@ module mp64_cpu_micro (
                 // --------------------------------------------------------
                 else if (fam == FAM_IMM) begin
                     dst_reg <= dst5;
-                    if (ext_active && ext_mod == EXT_IMM64) begin
+                    if (ext_active && ext_mod == EXT_IMM64 && nib == 4'h0) begin
+                        // EXT.IMM64 changes LDI alone; before any other IMM
+                        // operation it is consumed with no effect.
                         R[dst5] <= {ibuf[9], ibuf[8], ibuf[7], ibuf[6],
                                              ibuf[5], ibuf[4], ibuf[3], ibuf[2]};
                         ext_active <= 1'b0;
@@ -1644,8 +1648,11 @@ module mp64_cpu_micro (
             end
 
             // ============================================================
-            // SKIP: inspect the skipped instruction. EXT.CRYPTO needs its
-            // sub-op byte, and a redundant REX prefix contributes one byte.
+            // SKIP: inspect the skipped instruction. A taken SKIP passes the
+            // whole instruction, its prefix included (docs/isa-reference.md,
+            // SKIP): a modifier prefix contributes one byte and sets the
+            // body's length, and EXT.CRYPTO, EXT.FP and a MEX system
+            // operation need their second byte.
             // ============================================================
             CPU_SKIP: begin
                 if (!skip_fetch_pending) begin
@@ -1660,18 +1667,18 @@ module mp64_cpu_micro (
 
                 if (bus_ready && skip_fetch_pending) begin
                     skip_fetch_pending <= 1'b0;
-                    if (bus_rdata[7:0] >= 8'hF1 &&
-                        bus_rdata[7:0] <= 8'hF5) begin
-                        skip_has_rex <= 1'b1;
-                        cpu_state <= CPU_SKIP_REX;
+                    if (is_modifier_prefix(bus_rdata[7:0])) begin
+                        skip_has_prefix <= 1'b1;
+                        skip_mod <= bus_rdata[3:0];
+                        cpu_state <= CPU_SKIP_PREFIX;
                     end else if (bus_rdata[7:0] == 8'hFB ||
                                  bus_rdata[7:0] == 8'hFC) begin
-                        skip_has_rex <= 1'b0;
+                        skip_has_prefix <= 1'b0;
                         skip_is_mex <= 1'b0;
                         skip_is_fp  <= bus_rdata[7:0] == 8'hFC;
                         cpu_state <= CPU_SKIP_CRYPTO;
                     end else if (mex_may_have_control_byte(bus_rdata[7:0])) begin
-                        skip_has_rex <= 1'b0;
+                        skip_has_prefix <= 1'b0;
                         skip_is_mex <= 1'b1;
                         skip_mex_len <= instr_len(bus_rdata[7:0], 1'b0, 4'd0);
                         cpu_state <= CPU_SKIP_CRYPTO;
@@ -1684,7 +1691,7 @@ module mp64_cpu_micro (
                 end
             end
 
-            CPU_SKIP_REX: begin
+            CPU_SKIP_PREFIX: begin
                 if (!skip_fetch_pending) begin
                     bus_valid <= 1'b1;
                     bus_addr  <= R[psel] + 64'd1;
@@ -1701,14 +1708,15 @@ module mp64_cpu_micro (
                         skip_is_mex <= 1'b0;
                         skip_is_fp  <= bus_rdata[7:0] == 8'hFC;
                         cpu_state <= CPU_SKIP_CRYPTO;
-                    end else if (mex_may_have_control_byte(bus_rdata[7:0])) begin
+                    end else if (mex_may_have_control_byte(bus_rdata[7:0]) &&
+                                 skip_mod != EXT_ETALU) begin
                         skip_is_mex <= 1'b1;
-                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b0, 4'd0);
+                        skip_mex_len <= instr_len(bus_rdata[7:0], 1'b1, skip_mod);
                         cpu_state <= CPU_SKIP_CRYPTO;
                     end else begin
                         R[psel] <= R[psel] + 64'd1
                                    + {60'd0,
-                                      instr_len(bus_rdata[7:0], 1'b0, 4'd0)};
+                                      instr_len(bus_rdata[7:0], 1'b1, skip_mod)};
                         cpu_state <= CPU_FETCH;
                     end
                 end
@@ -1718,7 +1726,7 @@ module mp64_cpu_micro (
                 if (!skip_fetch_pending) begin
                     bus_valid <= 1'b1;
                     bus_addr  <= R[psel]
-                                 + (skip_has_rex ? 64'd2 : 64'd1);
+                                 + (skip_has_prefix ? 64'd2 : 64'd1);
                     bus_wen   <= 1'b0;
                     bus_size  <= BUS_BYTE;
                     skip_fetch_pending <= 1'b1;
@@ -1732,17 +1740,17 @@ module mp64_cpu_micro (
                     // EXT.CRYPTO sub-op.
                     if (skip_is_mex)
                         R[psel] <= R[psel]
-                                   + (skip_has_rex ? 64'd1 : 64'd0)
+                                   + (skip_has_prefix ? 64'd1 : 64'd0)
                                    + {60'd0, skip_mex_len}
                                    + ((bus_rdata[2:0] == 3'd7) ? 64'd1 : 64'd0);
                     else if (skip_is_fp)
                         R[psel] <= R[psel]
-                                   + (skip_has_rex ? 64'd1 : 64'd0)
+                                   + (skip_has_prefix ? 64'd1 : 64'd0)
                                    + (fp_has_t(bus_rdata[7:0])
                                       ? 64'd4 : 64'd3);
                     else
                         R[psel] <= R[psel]
-                                   + (skip_has_rex ? 64'd1 : 64'd0)
+                                   + (skip_has_prefix ? 64'd1 : 64'd0)
                                    + (crypto_is_bare(bus_rdata[7:0])
                                       ? 64'd2 : 64'd3);
                     cpu_state <= CPU_FETCH;

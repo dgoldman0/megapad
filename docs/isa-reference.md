@@ -168,7 +168,7 @@ The instruction size increases by 1 byte when a REX prefix is present.
 | `0x3` | BR | 2 bytes | + 1 signed offset byte |
 | `0x4` | LBR | 3 bytes | + 2 signed offset bytes |
 | `0x5` | MEM | 2 bytes | LD.D = 3 bytes (has offset); +1 with REX |
-| `0x6` | IMM | 2–4 bytes | LDI w/ EXT.IMM64 = 10 bytes; +1 with REX |
+| `0x6` | IMM | 2–4 bytes | EXT.IMM64 + LDI = 11 bytes, the prefix included; +1 with REX |
 | `0x7` | ALU | 2 bytes | +1 with REX |
 | `0x8` | MEMALU | 1 byte | 1802-compatible D ops |
 | `0x9` | I/O | 1 byte | 1802-style port I/O |
@@ -346,8 +346,8 @@ Variable-length instructions with embedded constants.  Byte 1 is
 | Opcode | Mnemonic | Size | Cycles | Description |
 |--------|----------|------|--------|-------------|
 | `60 Rx imm8` | **LDI Rn, imm8** | 3 | 1 | `Rn ← zext(imm8)`.  No flag changes. |
-| `F0 60 Rx 8B` | **LDI Rn, imm64** | 10 | 2 | `Rn ← imm64` (with EXT.IMM64 prefix; 8 LE bytes).  No flag changes. |
-| `61 Rx hi lo` | **LHI Rn, imm16** | 4 | 1 | Load upper: `Rn[63:48] ← imm16`, lower 48 preserved.  No flag changes. |
+| `F0 60 Rx 8B` | **LDI Rn, imm64** | 11 | 2 | `Rn ← imm64` (the EXT.IMM64 prefix, then a ten-byte body with 8 LE bytes).  No flag changes. |
+| `61 Rx lo hi` | **LHI Rn, imm16** | 4 | 1 | Load upper: `Rn[63:48] ← imm16` (little-endian), lower 48 preserved.  No flag changes. |
 | `62 Rx simm8` | **ADDI Rn, simm8** | 3 | 1 | `Rn ← Rn + sext(simm8)`.  Updates ZCNVP. |
 | `63 Rx imm8` | **ANDI Rn, imm8** | 3 | 1 | `Rn ← Rn & imm8`.  Updates ZNP, clears CV. |
 | `64 Rx imm8` | **ORI Rn, imm8** | 3 | 1 | `Rn ← Rn \| imm8`.  Updates ZNP, clears CV. |
@@ -836,13 +836,13 @@ value is stored and consumed by the following instruction.
 
 | Opcode | Name | Effect |
 |--------|------|--------|
-| `F0` | **EXT.IMM64** | Next LDI loads a full 64-bit immediate (8 LE bytes) instead of 8-bit. |
+| `F0` | **EXT.IMM64** | Next LDI loads a full 64-bit immediate (8 LE bytes) instead of 8-bit. Before any other instruction it is consumed with no effect. |
 | `F1` | **REX.S** | Set Rs[4]=1 for next instruction (source register → R16–R31). |
 | `F2` | **REX.D** | Set Rd[4]=1 for next instruction (dest register → R16–R31). |
 | `F3` | **REX.DS** | Set both Rs[4]=1 and Rd[4]=1 (both operands in R16–R31). |
 | `F4` | **REX.N** | Set nib[4]=1 for next instruction (INC/DEC/SEP/SEX → R16–R31). |
 | `F5` | **REX.NS** | Set nib[4]=1 and Rs[4]=1 (`ext_mod` bits 2 and 0). No instruction has both fields, so F5 acts as REX.N on INC/DEC/SEP/SEX and as REX.S elsewhere. |
-| `F6` | **EXT.SKIP** | Next BR becomes a SKIP: if condition is true, skip the following instruction entirely (advance PC past it). |
+| `F6` | **EXT.SKIP** | Next BR becomes a SKIP: if condition is true, skip the following instruction entirely (advance PC past it, prefix included). |
 | `F8` | **EXT.ETALU** | Extended tile ALU sub-functions for the next MEX instruction. |
 | `F9 ss DR` | **EXT.STRING** | Forth-aware string engine (3-byte self-contained). See below. |
 | `FA ss DR` | **EXT.DICT** | Dictionary search engine (3-byte self-contained). See below. |
@@ -875,8 +875,10 @@ family (R0–R7) and MEX's broadcast register take no REX bits.
 - Only F1–F5 supply register bits. EXT.SKIP (F6) or EXT.ETALU (F8) in front
   of an instruction leaves its register fields at four bits.
 - A REX prefix adds its own byte and leaves the length of the instruction
-  after it alone: REX + LDI is four bytes and REX + BR three. Only EXT.IMM64
-  makes IMM ten bytes, and only EXT.SKIP makes BR one.
+  after it alone: REX + LDI is four bytes and REX + BR three. Three other
+  modifiers change the body's length: EXT.IMM64 makes LDI's body ten bytes
+  (eleven with the prefix), EXT.SKIP makes BR's body one, and EXT.ETALU
+  makes TSYS function 7 a TACC encoding without RROT's control byte.
 - Instructions using only R0–R15 never need a REX prefix.
 
 Full cores and microcores decode REX alike: both RTL cores take the bits
@@ -896,6 +898,17 @@ ADDI R4, 1         ; this runs only if R4 ≠ 0
 ```
 
 SKIP is 2 bytes: `F6` prefix + `3c` (BR family with condition code).
+
+A taken SKIP advances past the whole next instruction: its modifier prefix,
+if it has one, and its body at the length that modifier gives it when the
+body runs. Skipping `EXT.IMM64 + LDI` advances eleven bytes, another SKIP
+two, `EXT.ETALU` + an RROT-form MEX without its control byte, and REX + a
+body one more than the body. A second prefix, or an unassigned byte (`F7`,
+`FD`–`FF`), after a prefix ends a two-byte encoding, where execution traps;
+an unassigned byte alone is one byte. A SKIP whose condition is false
+advances past nothing. The RTL's two cores, the emulator and its native
+engine size the skipped instruction by this rule; `tests/test_skip_lengths.py`
+checks every prefix before every body length.
 
 ### EXT.STRING — Forth-Aware String Engine (F9)
 

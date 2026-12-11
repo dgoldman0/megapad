@@ -5004,62 +5004,63 @@ class Megapad64:
     # -- Instruction size helper (for SKIP) --
 
     def _next_instruction_size(self) -> int:
-        """Peek at the instruction at PC and return its byte size."""
+        """Return the size of the instruction at PC, prefix included.
+
+        A taken SKIP advances past the whole next instruction
+        (docs/isa-reference.md, SKIP Pseudo-Instruction): a modifier prefix
+        and the body it modifies are one instruction, and the modifier sets
+        the body's length as it does when the body runs.
+        """
         # RTL issues a distinct I-cache request for SKIP's target peek.
         self._ifetch_window_addr = None
-        b0 = self._icache_read_byte(self.pc)
+        pc = self.pc
+        b0 = self._icache_read_byte(pc)
         f = (b0 >> 4) & 0xF
         n = b0 & 0xF
-        # EXT prefix: 1 byte + size of following instruction
-        if f == 0xF:
-            if n == 0x9:  # EXT.STRING: self-contained 3-byte
-                return 3
-            if n == 0xA:  # EXT.DICT: self-contained 3-byte
-                return 3
-            if n == 0xB:  # EXT.CRYPTO: selected 2- or 3-byte form
-                sub_op = self._icache_read_byte(u64(self.pc + 1))
-                return self._crypto_instruction_size(sub_op)
-            if n == 0xC:  # EXT.FP: 3 bytes, or 4 for FMA and FMS
-                op = self._icache_read_byte(u64(self.pc + 1))
-                return scalar_fp.instruction_length(op)
-            if n in (0x7, 0xD, 0xE, 0xF):  # unassigned: traps at one byte
-                return 1
-            b1 = self._icache_read_byte(u64(self.pc + 1))
-            f2 = (b1 >> 4) & 0xF
-            n2 = b1 & 0xF
-            if n == 0x8 and f2 == 0xE and n2 == 0x3:
-                funct = self._icache_read_byte(u64(self.pc + 2))
-                if (funct & 0x07) >= 2:
-                    # Extended TACC lifecycle encodings are complete at the
-                    # function byte, including reserved/noncanonical forms.
-                    return 3
-            if f2 == 0xF and n2 == 0x9:  # REX + F9
-                return 4  # REX byte + F9 + sub-op + reg-byte
-            if f2 == 0xF and n2 == 0xA:  # REX + FA
-                return 4  # REX byte + FA + sub-op + reg-byte
-            if f2 == 0xF and n2 == 0xB:  # REX + FB
-                sub_op = self._icache_read_byte(u64(self.pc + 2))
-                return 1 + self._crypto_instruction_size(sub_op)
-            if f2 == 0xF and n2 == 0xC:  # REX + FC
-                op = self._icache_read_byte(u64(self.pc + 2))
-                return 1 + scalar_fp.instruction_length(op)
-            return 1 + self._family_size(f2, n2, u64(self.pc + 1))
-        return self._family_size(f, n, self.pc)
+        if f != 0xF:
+            return self._family_size(f, n, pc)
+        if n in (0x9, 0xA, 0xB, 0xC):
+            return self._engine_size(n, pc)
+        if n in (0x7, 0xD, 0xE, 0xF):  # unassigned: traps at one byte
+            return 1
+        # A modifier prefix (EXT.IMM64, REX, EXT.SKIP or EXT.ETALU) and its
+        # body.
+        body = u64(pc + 1)
+        b1 = self._icache_read_byte(body)
+        f2 = (b1 >> 4) & 0xF
+        n2 = b1 & 0xF
+        if f2 == 0xF:
+            if n2 in (0x9, 0xA, 0xB, 0xC):
+                return 1 + self._engine_size(n2, body)
+            # A second prefix or an unassigned byte traps after its own byte.
+            return 2
+        return 1 + self._family_size(f2, n2, body, modifier=n)
 
-    def _family_size(self, f: int, n: int, addr: int) -> int:
-        """Return byte size of an instruction given its family and nibble."""
+    def _engine_size(self, n: int, addr: int) -> int:
+        """Size of the self-contained F9-FC instruction at *addr*."""
+        if n in (0x9, 0xA):  # EXT.STRING, EXT.DICT
+            return 3
+        op = self._icache_read_byte(u64(addr + 1))
+        if n == 0xB:  # EXT.CRYPTO: selected 2- or 3-byte form
+            return self._crypto_instruction_size(op)
+        return scalar_fp.instruction_length(op)  # EXT.FP: 3, or 4 with T
+
+    def _family_size(self, f: int, n: int, addr: int,
+                     modifier: int = -1) -> int:
+        """Return the size of a body given its family, nibble and modifier."""
         if f == 0x0:  # SYS
             if n == 0xD:  return 2  # CALL.L
             return 1
         if f == 0x1:  return 1  # INC
         if f == 0x2:  return 1  # DEC
-        if f == 0x3:  return 2  # BR
+        if f == 0x3:  # BR, or the one-byte SKIP body after EXT.SKIP
+            return 1 if modifier == 6 else 2
         if f == 0x4:  return 3  # LBR
         if f == 0x5:  # MEM
             if n == 0xF: return 3  # LD.D with offset
             return 2
         if f == 0x6:  # IMM
-            if n == 0x0: return 3  # LDI
+            if n == 0x0: return 10 if modifier == 0 else 3  # LDI
             if n == 0x1: return 4  # LHI
             if n in (0x2,0x3,0x4,0x5,0x6,0x7): return 3  # ADDI..SUBI
             if n in (0x8,0x9,0xA,0xB): return 2  # shifts
@@ -5078,8 +5079,9 @@ class Megapad64:
             op = n & 0x3
             length = 3 if ss == 1 else 2  # broadcast adds a register byte
             # RROT (TSYS function 7) adds a control byte.  An immediate
-            # source forces function 0, so it never carries one.
-            if op == 3 and ss != 2:
+            # source forces function 0, so it never carries one, and after
+            # EXT.ETALU function 7 is a TACC encoding without one.
+            if op == 3 and ss != 2 and modifier != 8:
                 funct_b = self._icache_read_byte(u64(addr + 1))
                 if (funct_b & 0x07) == 7:
                     length += 1
