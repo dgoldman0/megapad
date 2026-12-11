@@ -1160,6 +1160,8 @@ emulator or the tests.
     `mp64_cluster.v`; in the emulator's `MicroCluster` it sets only the
     writing core's base, which its siblings and the cluster do not see.
     Kernel traps depend on it, so the kernel contract should settle it.
+    It stays as it is while findings 20 to 22 and 24 are settled
+    (2026-12-11): the kernel contract (release plan Part 3g) decides it.
 24. **A fault while fetching a prefixed body loses the prefix (run on the
     emulator, read from the RTL microcore).** The RTL microcore's
     instruction-fetch bus error and the emulator's both save the body's
