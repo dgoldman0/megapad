@@ -1768,6 +1768,30 @@ module tb_opcodes;
         check64("SHA.ROUND leaves SHA_MSGLEN", uut.R[4], 64'd0);
 
         // ================================================================
+        // TEST 82: STXD's post-decrement belongs to its own store.  A TRAP
+        // after it pushes its frame without moving R(X) again.
+        // ================================================================
+        $display("\n=== TEST 82: STXD then TRAP ===");
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h20; mem[2] = 8'h80;   // LDI R2, 0x80
+        mem[3] = 8'h60; mem[4] = 8'h10; mem[5] = 8'h77;   // LDI R1, 0x77
+        mem[6] = 8'h55; mem[7] = 8'h10;                   // STXD R1
+        mem[8] = 8'h60; mem[9] = 8'h50; mem[10] = 8'h10;  // LDI R5, 0x10
+        mem[11] = 8'h68; mem[12] = 8'h54;                 // LSLI R5, 4
+        mem[13] = 8'hDD; mem[14] = 8'h04;                 // CSRW IVT_BASE, R5
+        mem[15] = 8'h60; mem[16] = 8'hF0; mem[17] = 8'hF0; // LDI R15, 0xF0
+        mem[18] = 8'h0F;                                  // TRAP
+        mem[19] = 8'h02;                                  // HALT
+        mem[13'h130] = 8'h40;                             // IVT[SW_TRAP] = 0x40
+        mem[8'h40] = 8'h02;                               // handler: HALT
+        load_and_run(2000);
+        check64("TRAP handler halts", uut.R[3], 64'h41);
+        check64("STXD then TRAP moves R(X) once", uut.R[2], 64'h78);
+        check64("STXD stores R1", {mem[13'h87], mem[13'h86], mem[13'h85],
+                mem[13'h84], mem[13'h83], mem[13'h82], mem[13'h81],
+                mem[13'h80]}, 64'h77);
+
+        // ================================================================
         // DONE
         // ================================================================
         $display("\n========================================");

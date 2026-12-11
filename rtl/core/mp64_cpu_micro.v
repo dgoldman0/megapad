@@ -582,6 +582,9 @@ module mp64_cpu_micro (
                 ibuf_need   <= 4'd1;
                 post_action <= POST_NONE;
                 bf_active   <= 1'b0;
+                // A memory sub-op belongs to its own instruction; the MEM
+                // family and the others that use one set it below.
+                mem_sub     <= 4'd0;
 
                 // --------------------------------------------------------
                 // EXT prefix (0xF)
@@ -1405,7 +1408,8 @@ module mp64_cpu_micro (
                     cpu_state <= CPU_MEM_WRITE;
                 end else if (bus_ready) begin
                     bus_valid <= 1'b0;
-                    if (mem_sub == 4'h5)
+                    // STXD's own store, never a trap frame after it.
+                    if (mem_sub == 4'h5 && post_action == POST_NONE)
                         R[xsel] <= R[xsel] - 64'd8;
 
                     if (post_action == POST_IRQ_VEC) begin

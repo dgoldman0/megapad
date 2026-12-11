@@ -961,6 +961,9 @@ module mp64_cpu #(
                 icache_req <= 1'b0;
                 post_action <= POST_NONE;
                 bf_active   <= 1'b0;
+                // A memory sub-op belongs to its own instruction; the MEM
+                // family and the others that use one set it below.
+                mem_sub     <= 4'd0;
 
                 // --------------------------------------------------------
                 // EXT prefix (0xF)
@@ -2071,7 +2074,9 @@ module mp64_cpu #(
                                 cpu_state <= CPU_HALT;
                             end
                         end else begin
-                            if (mem_sub == 4'h5) R[xsel] <= R[xsel] - 64'd8;
+                            // STXD's own store, never a trap frame after it.
+                            if (mem_sub == 4'h5 && post_action == POST_NONE)
+                                R[xsel] <= R[xsel] - 64'd8;
                             if (post_action == POST_IRQ_VEC) begin
                                 R[spsel] <= R[spsel] - 64'd8;
                                 effective_addr <= R[spsel] - 64'd8;

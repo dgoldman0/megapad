@@ -1657,6 +1657,26 @@ module tb_cpu_micro;
         check_reg(7, 64'd1, "SKIP retry reaches the marker");
 
         // ============================================================
+        // STXD's post-decrement belongs to its own store: a TRAP after it
+        // pushes its frame without moving R(X) again.
+        // ============================================================
+        $display("Test: STXD then TRAP moves R(X) once");
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h20; mem[2] = 8'hC0;    // LDI R2, 0xC0
+        mem[3] = 8'h60; mem[4] = 8'h10; mem[5] = 8'h77;    // LDI R1, 0x77
+        mem[6] = 8'h55; mem[7] = 8'h10;                    // STXD R1
+        mem[8] = 8'h0F;                                    // TRAP
+        mem[9] = 8'h02;                                    // HALT
+        install_vector(IRQX_SW_TRAP, 8'h40);
+        mem[8'h40] = 8'h02;                                // handler: HALT
+        reset_cpu;
+        @(negedge clk);
+        u_cpu.R[15] = 64'h80;
+        wait_halt(2000);
+        check_reg(2, 64'hB8, "STXD then TRAP moves R(X) once");
+        check_mem_qword_le(13'h0C0, 64'h77, "STXD stores R1");
+
+        // ============================================================
         // Summary
         // ============================================================
         $display("--------------------------------------------");
