@@ -1148,7 +1148,23 @@ emulator or the tests.
     the modifier latched for the handler's first instruction: with REX.N at
     the last byte of memory, the emulator's handler ran its INC R6 as INC
     R22. Interrupts no longer split a prefix from its body (MegaPad
-    63a8bd3c); this synchronous fault path still can, on both.
+    63a8bd3c); this synchronous fault path still can, on both. Settled on
+    2026-12-11 by one rule on every backend, which the ISA reference's trap
+    section now states: a fault while fetching any byte of an instruction,
+    a prefix, its body or a byte a taken SKIP reads to size its target,
+    saves the instruction's first byte, so RTI retries it with its prefix,
+    and trap entry clears the modifier. The RTL cores step the saved PC
+    back over a retired prefix, or over the two-byte SKIP whose lookahead
+    faulted, and clear the modifier at vectoring. The emulator had more to
+    change: it saved the address of the byte that faulted, so a fault
+    inside any multi-byte instruction resumed in its middle, which the RTL
+    and the native microcore batch path did not, and it left the modifier
+    latched after every trap, execution faults included (REX.N + DIV by
+    zero ran the handler's INC R6 as INC R22). The Python model's `step()`
+    and the native `step_one()` now rewind PC on a fetch fault, marked where
+    instruction bytes are read, and clear the modifier on every trap.
+    `tests/test_fetch_fault_retry.py`, `tb_cpu_micro.v` and `tb_cpu_smoke.v`
+    hold the rule.
 
 ## 10. Decisions
 

@@ -112,11 +112,22 @@ module tb_cpu_smoke;
     wire [63:0] icache_inv_addr;
     wire [6:0]  icache_inv_size;
 
+    // One armed refill error: the first request for the eight-byte window
+    // at icache_fault_window answers with an error instead of a hit.
+    reg         icache_fault_armed;
+    reg  [63:0] icache_fault_window;
+    reg         icache_window_error;
+
     wire [11:0] ic_base = {icache_addr[11:3], 3'b000};
     always @(negedge clk) begin
         icache_hit  <= 1'b0;
         icache_data <= 64'd0;
-        if (icache_req) begin
+        icache_window_error <= 1'b0;
+        if (icache_req && icache_fault_armed &&
+            {icache_addr[63:3], 3'b000} == icache_fault_window) begin
+            icache_window_error <= 1'b1;
+            icache_fault_armed  <= 1'b0;
+        end else if (icache_req) begin
             icache_hit <= 1'b1;
             // Little-endian: byte 0 → bits [7:0]
             icache_data <= {mem[ic_base+7], mem[ic_base+6],
@@ -224,8 +235,9 @@ module tb_cpu_smoke;
         .icache_data    (icache_data),
         .icache_hit     (icache_hit),
         .icache_stall   (1'b0),
-        .icache_error   (icache_error),
-        .icache_error_addr(icache_error_addr),
+        .icache_error   (icache_error | icache_window_error),
+        .icache_error_addr(icache_window_error ? icache_fault_window
+                                               : icache_error_addr),
         .icache_enabled (icache_enabled),
         .icache_inv_all (icache_inv_all),
         .icache_inv_line(icache_inv_line),
@@ -663,6 +675,8 @@ module tb_cpu_smoke;
         rtc_uptime = 64'd0;
         icache_error = 1'b0;
         icache_error_addr = 64'd0;
+        icache_fault_armed = 1'b0;
+        icache_fault_window = 64'd0;
 
         // Clear memory
         for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
@@ -1570,6 +1584,61 @@ module tb_cpu_smoke;
         check_reg("WAKE_MS resumes IDL", 0, 64'd1);
         check64("deadline does not vector", {56'd0, uut.ivec_id}, 64'd0);
         rtc_uptime = 64'd0;
+
+        // =================================================================
+        // Test: a fetch fault retires none of the instruction
+        // (docs/isa-reference.md, Trap Entry Sequence).  With REX.N latched,
+        // a refill error on its body's window saves the prefix's address,
+        // the handler's INC R6 runs on R6, and RTI retries REX.N INC R20.
+        // The handler is INC R6; RTI, and the error answers one refill.
+        // =================================================================
+        clear_mem;
+        for (i = 0; i < 7; i = i + 1)
+            mem[i] = 8'h01;                                // NOP x7
+        mem[7] = 8'hF4;                                    // REX.N
+        mem[8] = 8'h14;                                    // INC R20
+        mem[9] = 8'h02;                                    // HALT
+        install_vector(IRQX_BUS, 8'h40);
+        mem[8'h40] = 8'h16;                                // INC R6
+        mem[8'h41] = 8'h04;                                // RTI
+        icache_fault_window = 64'h8;
+        icache_fault_armed = 1'b1;
+        reset_cpu;
+        @(negedge clk);
+        uut.R[15] = 64'h80;
+        run_to_halt;
+        icache_fault_armed = 1'b0;
+        check_mem_qword_be("fetch fault saves the prefix", 12'h070, 64'd7);
+        check_reg("handler INC R6 runs unprefixed", 6, 64'd1);
+        check_reg("handler leaves R22", 22, 64'd0);
+        check_reg("retry runs REX.N INC R20", 20, 64'd1);
+        check_reg("retry never runs INC R4", 4, 64'd0);
+
+        // A taken SKIP whose lookahead refill fails saves the SKIP's own
+        // address, and RTI runs the SKIP again, so the instruction after it
+        // is still skipped.
+        clear_mem;
+        for (i = 0; i < 4; i = i + 1)
+            mem[i] = 8'h01;                                // NOP x4
+        mem[4] = 8'h77; mem[5] = 8'h88;                    // CMP R8, R8: Z=1
+        mem[6] = 8'hF6; mem[7] = 8'h31;                    // SKIP.EQ
+        mem[8] = 8'h15;                                    // INC R5 (skipped)
+        mem[9] = 8'h17;                                    // INC R7
+        mem[10] = 8'h02;                                   // HALT
+        install_vector(IRQX_BUS, 8'h40);
+        mem[8'h40] = 8'h16;                                // INC R6
+        mem[8'h41] = 8'h04;                                // RTI
+        icache_fault_window = 64'h8;
+        icache_fault_armed = 1'b1;
+        reset_cpu;
+        @(negedge clk);
+        uut.R[15] = 64'h80;
+        run_to_halt;
+        icache_fault_armed = 1'b0;
+        check_mem_qword_be("SKIP lookahead fault saves SKIP", 12'h070, 64'd6);
+        check_reg("SKIP fault handler ran once", 6, 64'd1);
+        check_reg("retried SKIP still skips", 5, 64'd0);
+        check_reg("SKIP retry reaches the marker", 7, 64'd1);
 
         // =================================================================
         $display("===========================================");

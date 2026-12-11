@@ -2316,6 +2316,12 @@ struct CPUState {
     // EXT prefix
     int ext_modifier;   // -1 = none
 
+    // Set when a bus fault arises while reading an instruction's own bytes,
+    // or the bytes a taken SKIP reads to size what it skips; step_one()
+    // then returns PC to the instruction's first byte. Transient: cleared
+    // at every step_one() and never part of saved state.
+    bool instruction_fetch_fault = false;
+
     // EXT.DICT hardware dictionary cache (256 sets × 4 ways)
     static constexpr int DICT_SETS = 256;
     static constexpr int DICT_WAYS = 4;
@@ -8272,18 +8278,28 @@ static inline void load_fetch_window(CPUState& s, uint64_t address) {
     s.ifetch_window_valid = true;
 }
 
+// Every read of an instruction's bytes, its own or those a taken SKIP reads
+// to size what it skips, comes through here. A bus fault on one is a fetch
+// fault, which step_one() turns into a retry of the whole instruction; the
+// handler adds no work to the normal path.
 static inline uint8_t icache_read_byte(
         CPUState& s,
         uint64_t address) {
-    if (s.profile != CoreProfile::FULL)
-        return mem_read8(s, address);
-    const uint64_t window_address = address & ~uint64_t{7};
-    if (!s.ifetch_window_valid ||
-        s.ifetch_window_addr != window_address) {
-        load_fetch_window(s, address);
+    try {
+        if (s.profile != CoreProfile::FULL)
+            return mem_read8(s, address);
+        const uint64_t window_address = address & ~uint64_t{7};
+        if (!s.ifetch_window_valid ||
+            s.ifetch_window_addr != window_address) {
+            load_fetch_window(s, address);
+        }
+        return static_cast<uint8_t>(
+            s.ifetch_window_data >> ((address & 7) * 8));
+    } catch (const std::runtime_error& error) {
+        if (std::strncmp(error.what(), "TRAP:", 5) == 0)
+            s.instruction_fetch_fault = true;
+        throw;
     }
-    return static_cast<uint8_t>(
-        s.ifetch_window_data >> ((address & 7) * 8));
 }
 
 static inline uint8_t icache_peek_byte_without_accounting(
@@ -14229,11 +14245,41 @@ private:
     bool pinned_ = false, active_ = false, closed_ = false;
 };
 
+static int execute_one_instruction(
+        CPUState& s,
+        const StepCallbacks& cb,
+        const PrivateInstructionProof* private_instruction_proof);
+
+// One instruction. A trapping instruction leaves no modifier latched for
+// its handler, and a fault while fetching its bytes retires none of it: PC
+// returns to its first byte, the prefix included, so RTI retries the whole
+// instruction (docs/isa-reference.md, Trap Entry Sequence), as in the
+// Python model's step().
 static int step_one(
         CPUState& s,
         const StepCallbacks& cb,
         const PrivateInstructionProof*
             private_instruction_proof = nullptr) {
+    const uint64_t start_pc = pc(s);
+    s.instruction_fetch_fault = false;
+    try {
+        return execute_one_instruction(
+            s, cb, private_instruction_proof);
+    } catch (const std::runtime_error& error) {
+        if (std::strncmp(error.what(), "TRAP:", 5) == 0) {
+            s.ext_modifier = -1;
+            if (s.instruction_fetch_fault)
+                pc(s) = start_pc;
+        }
+        s.instruction_fetch_fault = false;
+        throw;
+    }
+}
+
+static int execute_one_instruction(
+        CPUState& s,
+        const StepCallbacks& cb,
+        const PrivateInstructionProof* private_instruction_proof) {
     if (s.halted)
         throw std::runtime_error("HALT");
     if (s.idle) {

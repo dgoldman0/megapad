@@ -1400,6 +1400,26 @@ When an interrupt or trap fires:
 5. `IE ← 0` — disable further interrupts
 6. `PRIV ← 0` — escalate to supervisor mode
 
+Trap entry also clears the modifier a prefix latched, so a handler's first
+instruction never runs under a prefix of the instruction that trapped.
+
+The saved PC depends on where the fault arose:
+
+- A bus fault while fetching any byte of an instruction — its modifier
+  prefix, its body, or a byte a taken SKIP reads to size the instruction it
+  skips — retires none of the instruction. The saved PC is the address of
+  its first byte, the prefix when it has one, so RTI retries the whole
+  instruction.
+- A fault that arises while the instruction executes, such as a data
+  access's bus fault, a division by zero or an illegal encoding, saves the
+  address after the complete instruction.
+- An interrupt is taken only between instructions, never between a prefix
+  and its body, and saves the address of the next instruction.
+
+The RTL's two cores, the emulator and its native engine follow these rules;
+`tests/test_fetch_fault_retry.py` and the fetch-fault cases of
+`rtl/sim/tb_cpu_micro.v` and `rtl/sim/tb_cpu_smoke.v` check them.
+
 ### Return from Interrupt
 
 `RTI` reverses the process:

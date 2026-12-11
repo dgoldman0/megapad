@@ -464,6 +464,12 @@ module mp64_cpu_micro (
             // Instruction bytes use the same cluster data port.  A response
             // error is synchronous to the winning microcore and must abort
             // the partial decode before the sentinel byte can enter ibuf.
+            // A fetch fault retires none of the instruction: the saved PC
+            // is its first byte and the modifier is cleared
+            // (docs/isa-reference.md, Trap Entry Sequence).  R[PSEL] is
+            // that byte, except that a modifier prefix retired on its own
+            // one byte before its body's fetch, and a SKIP's lookahead runs
+            // after the two-byte SKIP advanced R[PSEL].
             if (bus_ready && bus_error &&
                     ((cpu_state == CPU_FETCH_MORE && fetch_pending) ||
                      (cpu_state == CPU_SKIP && skip_fetch_pending) ||
@@ -479,7 +485,13 @@ module mp64_cpu_micro (
                 trap_addr <= bus_addr;
                 R[spsel] <= R[spsel] - 64'd8;
                 effective_addr <= R[spsel] - 64'd8;
-                trap_return_pc <= R[psel];
+                if (cpu_state != CPU_FETCH_MORE)
+                    trap_return_pc <= R[psel] - 64'd2;
+                else if (ext_active)
+                    trap_return_pc <= R[psel] - 64'd1;
+                else
+                    trap_return_pc <= R[psel];
+                ext_active <= 1'b0;
                 mem_data <= {56'd0, flags};
                 flags[6] <= 1'b0;
                 ivec_id <= IRQX_BUS;
@@ -1445,7 +1457,10 @@ module mp64_cpu_micro (
                         post_action <= POST_NONE;
                         cpu_state <= CPU_HALT;
                     end else begin
+                        // A handler's first instruction never runs under
+                        // a modifier the trapped instruction latched.
                         R[psel] <= bus_rdata;
+                        ext_active <= 1'b0;
                         cpu_state <= CPU_FETCH;
                     end
                 end else begin

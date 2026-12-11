@@ -47,6 +47,7 @@ module tb_cpu_micro;
     reg         bus_fault_enable;
     reg  [63:0] bus_fault_addr;
     reg         bus_fault_wen;
+    reg         bus_fault_once;    // the injected fault answers one access
     reg         irq_ipi;
 
     // Respond between CPU sampling edges so each ready pulse acknowledges
@@ -61,6 +62,8 @@ module tb_cpu_micro;
                 bus_wen == bus_fault_wen) begin
                 bus_rdata <= 64'hDEAD_DEAD_DEAD_DEAD;
                 bus_error <= 1'b1;
+                if (bus_fault_once)
+                    bus_fault_enable <= 1'b0;
             end else if (bus_wen) begin
                 case (bus_size)
                     BUS_BYTE:  mem[bus_addr[12:0]] <= bus_wdata[7:0];
@@ -634,6 +637,7 @@ module tb_cpu_micro;
         bus_fault_enable = 1'b0;
         bus_fault_addr = 64'd0;
         bus_fault_wen = 1'b0;
+        bus_fault_once = 1'b0;
         irq_ipi = 1'b0;
 
         // ============================================================
@@ -1589,6 +1593,68 @@ module tb_cpu_micro;
         reset_cpu;
         wait_halt(500);
         check_reg(0, 64'h18, "ROLI 4 rotates 64 bits");
+
+        // ============================================================
+        // A fetch fault retires none of the instruction
+        // (docs/isa-reference.md, Trap Entry Sequence): with REX.N latched,
+        // a fault on its body's byte saves the prefix's address, the
+        // handler's INC R6 runs on R6, and RTI retries REX.N INC R20 whole.
+        // One injected fault; the handler is INC R6; RTI.
+        // ============================================================
+        $display("Test: fetch fault on a prefixed body retries the prefix");
+        clear_mem;
+        mem[0] = 8'h01; mem[1] = 8'h01; mem[2] = 8'h01;    // NOP x3
+        mem[3] = 8'hF4;                                     // REX.N
+        mem[4] = 8'h14;                                     // INC R20
+        mem[5] = 8'h02;                                     // HALT
+        install_vector(IRQX_BUS, 8'h40);
+        mem[8'h40] = 8'h16;                                 // INC R6
+        mem[8'h41] = 8'h04;                                 // RTI
+        bus_fault_enable = 1'b1;
+        bus_fault_once = 1'b1;
+        bus_fault_addr = 64'h4;
+        bus_fault_wen = 1'b0;
+        reset_cpu;
+        @(negedge clk);
+        u_cpu.R[15] = 64'h80;
+        wait_halt(2000);
+        bus_fault_enable = 1'b0;
+        bus_fault_once = 1'b0;
+        check_mem_qword_le(13'h070, 64'd3,
+                           "fetch fault saves the prefix");
+        check_reg(6, 64'd1, "handler INC R6 runs unprefixed");
+        check_reg(22, 64'd0, "handler leaves R22");
+        check_reg(20, 64'd1, "retry runs REX.N INC R20");
+        check_reg(4, 64'd0, "retry never runs INC R4");
+
+        // A taken SKIP whose lookahead faults saves the SKIP's own address,
+        // and RTI runs the SKIP again, so the instruction after it is still
+        // skipped.
+        $display("Test: fetch fault in a SKIP lookahead retries the SKIP");
+        clear_mem;
+        mem[0] = 8'h77; mem[1] = 8'h88;                     // CMP R8, R8: Z=1
+        mem[2] = 8'hF6; mem[3] = 8'h31;                     // SKIP.EQ
+        mem[4] = 8'h15;                                     // INC R5 (skipped)
+        mem[5] = 8'h17;                                     // INC R7
+        mem[6] = 8'h02;                                     // HALT
+        install_vector(IRQX_BUS, 8'h40);
+        mem[8'h40] = 8'h16;                                 // INC R6
+        mem[8'h41] = 8'h04;                                 // RTI
+        bus_fault_enable = 1'b1;
+        bus_fault_once = 1'b1;
+        bus_fault_addr = 64'h4;
+        bus_fault_wen = 1'b0;
+        reset_cpu;
+        @(negedge clk);
+        u_cpu.R[15] = 64'h80;
+        wait_halt(2000);
+        bus_fault_enable = 1'b0;
+        bus_fault_once = 1'b0;
+        check_mem_qword_le(13'h070, 64'd2,
+                           "SKIP lookahead fault saves SKIP");
+        check_reg(6, 64'd1, "SKIP fault handler ran once");
+        check_reg(5, 64'd0, "retried SKIP still skips");
+        check_reg(7, 64'd1, "SKIP retry reaches the marker");
 
         // ============================================================
         // Summary

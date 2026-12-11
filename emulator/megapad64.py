@@ -541,6 +541,11 @@ def outside_map_error(operation: str, address: int, length: int,
 
 
 class TrapError(Megapad64Error):
+    # True for a bus fault while reading an instruction's own bytes, or the
+    # bytes a taken SKIP reads to size what it skips: the instruction then
+    # retires none of itself and its trap saves its first byte's address.
+    instruction_fetch = False
+
     def __init__(self, ivec_id: int, message: str = ""):
         self.ivec_id = ivec_id
         super().__init__(message or f"Trap IVEC={ivec_id:#04x}")
@@ -1050,6 +1055,13 @@ class Megapad64:
 
     def _load_fetch_window(self, addr: int):
         """Load the aligned eight-byte CPU fetch response containing *addr*."""
+        try:
+            self._fill_fetch_window(addr)
+        except TrapError as exc:
+            exc.instruction_fetch = True
+            raise
+
+    def _fill_fetch_window(self, addr: int):
         window_addr = u64(addr) & ~7
         if not self.icache_enabled:
             self._ifetch_window_data = self.mem_read64(window_addr)
@@ -3121,6 +3133,22 @@ class Megapad64:
             self.cycle_count += 1
             return 1
 
+        start_pc = self.pc
+        try:
+            return self._step_instruction()
+        except TrapError as exc:
+            # A trapping instruction leaves no modifier latched for the
+            # handler, and a fault while fetching its bytes retires none of
+            # it: PC returns to its first byte, the prefix included, so RTI
+            # retries the whole instruction (docs/isa-reference.md, Trap
+            # Entry Sequence).
+            self._ext_modifier = -1
+            if exc.instruction_fetch:
+                self.pc = start_pc
+            raise
+
+    def _step_instruction(self) -> int:
+        """Fetch and execute the instruction at PC."""
         self._tacc_fault_cycles = None
         self._tacc_transport_stalls = 0
         self._ifetch_window_addr = None

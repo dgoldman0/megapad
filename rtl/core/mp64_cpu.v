@@ -758,10 +758,14 @@ module mp64_cpu #(
 
             // Instruction refills share the physical bus port with CPU data,
             // but the response owner is captured by mp64_core_bus_mux.  Only
-            // an owner-qualified cache error reaches this path.  Fetch and
-            // skip states have no partially retired instruction, so their
-            // current PC is the precise retry point; errors from a canceled
-            // refill are drained by the cache and ignored in other states.
+            // an owner-qualified cache error reaches this path; errors from
+            // a canceled refill are drained by the cache and ignored in
+            // other states.  A fetch fault retires none of the instruction:
+            // the saved PC is its first byte and the modifier is cleared
+            // (docs/isa-reference.md, Trap Entry Sequence).  R[PSEL] is
+            // that byte, except that a modifier prefix retired on its own
+            // one byte before its body's fetch, and a SKIP's lookahead runs
+            // after the two-byte SKIP advanced R[PSEL].
             if (icache_error &&
                     (cpu_state == CPU_FETCH || cpu_state == CPU_SKIP ||
                      cpu_state == CPU_SKIP_PREFIX ||
@@ -769,7 +773,13 @@ module mp64_cpu #(
                 trap_addr <= icache_error_addr;
                 R[spsel] <= R[spsel] - 64'd8;
                 effective_addr <= R[spsel] - 64'd8;
-                trap_return_pc <= R[psel];
+                if (cpu_state != CPU_FETCH)
+                    trap_return_pc <= R[psel] - 64'd2;
+                else if (ext_active)
+                    trap_return_pc <= R[psel] - 64'd1;
+                else
+                    trap_return_pc <= R[psel];
+                ext_active <= 1'b0;
                 mem_data <= {55'd0, priv_level, flags};
                 flags[6] <= 1'b0;
                 priv_level <= 1'b0;
@@ -2132,8 +2142,11 @@ module mp64_cpu #(
                         post_action <= POST_NONE;
                         cpu_state <= CPU_HALT;
                     end else begin
+                        // A handler's first instruction never runs under
+                        // a modifier the trapped instruction latched.
                         R[psel] <= bus_rdata;
                         fetch_pc <= bus_rdata;
+                        ext_active <= 1'b0;
                         cpu_state <= CPU_FETCH;
                     end
                 end
