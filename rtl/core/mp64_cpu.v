@@ -808,7 +808,9 @@ module mp64_cpu #(
             // FETCH: fill ibuf from I-cache
             // ============================================================
             CPU_FETCH: begin
-                if (irq_pending && ibuf_len == 5'd0) begin
+                // A modifier prefix and its body are one instruction: an
+                // interrupt waits until the body has run.
+                if (irq_pending && ibuf_len == 5'd0 && !ext_active) begin
                     ivec_id  <= {4'd0, irq_vector};
                     // Abandon the CPU-side fetch request while the cache
                     // independently drains any bus request it already owns.
@@ -1034,6 +1036,20 @@ module mp64_cpu #(
                             bus_size <= BUS_DWORD;
                             ext_active <= 1'b0;
                             cpu_state <= CPU_MEM_WRITE;
+                    end else if (ext_active) begin
+                        // A second modifier prefix is illegal; it traps
+                        // after its own byte and discards the first.
+                        R[spsel] <= R[spsel] - 64'd8;
+                        effective_addr <= R[spsel] - 64'd8;
+                        trap_return_pc <= R[psel] + {60'd0, ibuf_need};
+                        mem_data <= {55'd0, priv_level, flags};
+                        flags[6] <= 1'b0;
+                        priv_level <= 1'b0;
+                        ivec_id <= IRQX_ILLEGAL_OP;
+                        post_action <= POST_IRQ_VEC;
+                        bus_size <= BUS_DWORD;
+                        ext_active <= 1'b0;
+                        cpu_state <= CPU_MEM_WRITE;
                     end else begin
                         ext_active <= 1'b1;
                         ext_mod    <= nib;

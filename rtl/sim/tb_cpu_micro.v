@@ -1502,6 +1502,56 @@ module tb_cpu_micro;
         check_rex_state("REX program");
 
         // ============================================================
+        // A prefix and its body are one instruction.  An IPI raised while
+        // REX.N is latched waits for INC R20 to finish: the handler's
+        // INC R6 stays INC R6, and the body keeps its prefix.
+        // ============================================================
+        $display("Test prefix: an interrupt waits for the prefixed body");
+        clear_mem;
+        mem[16'h000] = 8'h60; mem[16'h001] = 8'hF0; mem[16'h002] = 8'h10; // LDI R15,0x10
+        mem[16'h003] = 8'h68; mem[16'h004] = 8'hF8;                       // LSLI R15,8
+        mem[16'h005] = 8'hF4;                                              // REX.N
+        mem[16'h006] = 8'h14;                                              //   INC R20
+        mem[16'h007] = 8'h02;                                              // HALT
+        install_vector(IRQX_IPI, 8'h80);
+        mem[16'h080] = 8'h16;                                              // INC R6
+        mem[16'h081] = 8'h04;                                              // RTI
+        reset_cpu;
+        // Sample between clock edges, so the IPI is stable before the
+        // edge on which the fetch state would first see it.
+        for (i = 0; i < 200 && !u_cpu.ext_active; i = i + 1)
+            @(negedge clk);
+        irq_ipi = 1'b1;
+        for (i = 0; i < 400 && u_cpu.ivec_id != IRQX_IPI; i = i + 1)
+            @(negedge clk);
+        irq_ipi = 1'b0;
+        wait_halt(2000);
+        check_reg(20, 64'd1, "prefixed INC R20 completes");
+        check_reg(6, 64'd1, "handler INC R6 has no prefix");
+        check_reg(4, 64'd0, "body keeps its prefix (R4)");
+        check_reg(22, 64'd0, "handler leaves R22");
+
+        // A second modifier prefix is illegal: it traps after its own byte,
+        // and the instruction after it runs without either prefix.
+        $display("Test prefix: a second modifier prefix traps");
+        clear_mem;
+        mem[16'h000] = 8'h60; mem[16'h001] = 8'hF0; mem[16'h002] = 8'h10; // LDI R15,0x10
+        mem[16'h003] = 8'h68; mem[16'h004] = 8'hF8;                       // LSLI R15,8
+        mem[16'h005] = 8'hF1;                                              // REX.S
+        mem[16'h006] = 8'hF4;                                              // REX.N: traps
+        mem[16'h007] = 8'h15;                                              // INC R5
+        mem[16'h008] = 8'h02;                                              // HALT
+        install_vector(IRQX_ILLEGAL_OP, 8'h80);
+        mem[16'h080] = 8'h16;                                              // INC R6
+        mem[16'h081] = 8'h04;                                              // RTI
+        reset_cpu;
+        wait_halt(2000);
+        check_reg(6, 64'd1, "double prefix traps once");
+        check_reg(5, 64'd1, "INC after the trap is INC R5");
+        check_reg(21, 64'd0, "INC after the trap leaves R21");
+        check_reg(3, 64'h09, "double prefix resumes after it");
+
+        // ============================================================
         // Summary
         // ============================================================
         $display("--------------------------------------------");

@@ -491,7 +491,9 @@ module mp64_cpu_micro (
             // FETCH: check for pending interrupts
             // ============================================================
             CPU_FETCH: begin
-                if (irq_pending && ibuf_len == 4'd0) begin
+                // A modifier prefix and its body are one instruction: an
+                // interrupt waits until the body has run.
+                if (irq_pending && ibuf_len == 4'd0 && !ext_active) begin
                     ivec_id  <= {4'd0, irq_vector};
                     cpu_state <= CPU_IRQ;
                 end else begin
@@ -669,6 +671,19 @@ module mp64_cpu_micro (
                         end
                     end else if (nib == 4'h7 || nib >= 4'hD) begin
                         // F7 and FD-FF are unassigned and trap.
+                        R[spsel] <= R[spsel] - 64'd8;
+                        effective_addr <= R[spsel] - 64'd8;
+                        trap_return_pc <= R[psel] + {60'd0, ibuf_len};
+                        mem_data <= {56'd0, flags};
+                        flags[6] <= 1'b0;
+                        ivec_id  <= IRQX_ILLEGAL_OP;
+                        post_action <= POST_IRQ_VEC;
+                        bus_size <= BUS_DWORD;
+                        ext_active <= 1'b0;
+                        cpu_state <= CPU_MEM_WRITE;
+                    end else if (ext_active) begin
+                        // A second modifier prefix is illegal; it traps
+                        // after its own byte and discards the first.
                         R[spsel] <= R[spsel] - 64'd8;
                         effective_addr <= R[spsel] - 64'd8;
                         trap_return_pc <= R[psel] + {60'd0, ibuf_len};

@@ -1040,6 +1040,64 @@ module tb_cpu_smoke;
         check_reg("REX lengths end at HALT", 3, 64'h32);
 
         // -----------------------------------------------------------------
+        // Test 11e: a prefix and its body are one instruction.  An IPI
+        // raised while REX.N is latched waits for INC R20 to finish, so the
+        // handler's INC R6 stays INC R6 and the body keeps its prefix.
+        // -----------------------------------------------------------------
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+
+        mem[8'h00] = 8'h60; mem[8'h01] = 8'hF0; mem[8'h02] = 8'h80; // LDI R15,0x80
+        mem[8'h03] = 8'hF4;                                 // REX.N
+        mem[8'h04] = 8'h14;                                 //   INC R20
+        mem[8'h05] = 8'h02;                                 // HALT
+        mem[8'h47] = 8'h60;                                 // IVT[8] = 0x60
+        mem[8'h60] = 8'h16;                                 // INC R6
+        mem[8'h61] = 8'h04;                                 // RTI
+
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+
+        // Sample between clock edges, so the IPI is stable before the
+        // edge on which the fetch state would first see it.
+        for (i = 0; i < 200 && !uut.ext_active; i = i + 1)
+            @(negedge clk);
+        irq_ipi = 1'b1;
+        for (i = 0; i < 400 && uut.ivec_id != IRQX_IPI; i = i + 1)
+            @(negedge clk);
+        irq_ipi = 1'b0;
+        run_to_halt;
+        check_reg("prefixed INC R20 completes", 20, 64'd1);
+        check_reg("handler INC R6 has no prefix", 6, 64'd1);
+        check_reg("body keeps its prefix (R4)", 4, 64'd0);
+        check_reg("handler leaves R22", 22, 64'd0);
+
+        // -----------------------------------------------------------------
+        // Test 11f: a second modifier prefix is illegal.  It traps after its
+        // own byte, and the instruction after it runs without either prefix.
+        // -----------------------------------------------------------------
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+
+        mem[8'h00] = 8'h60; mem[8'h01] = 8'hF0; mem[8'h02] = 8'h80; // LDI R15,0x80
+        mem[8'h03] = 8'hF1;                                 // REX.S
+        mem[8'h04] = 8'hF4;                                 // REX.N: traps
+        mem[8'h05] = 8'h15;                                 // INC R5
+        mem[8'h06] = 8'h02;                                 // HALT
+        mem[8'h17] = 8'h60;                                 // IVT[2] = 0x60
+        mem[8'h60] = 8'h16;                                 // INC R6
+        mem[8'h61] = 8'h04;                                 // RTI
+
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+
+        run_to_halt;
+        check_reg("double prefix traps once", 6, 64'd1);
+        check_reg("INC after the trap is INC R5", 5, 64'd1);
+        check_reg("INC after the trap leaves R21", 21, 64'd0);
+        check_reg("double prefix resumes after it", 3, 64'h07);
+
+        // -----------------------------------------------------------------
         // Test 11c: reserved CRC sub-op 7 remains a two-byte illegal
         // instruction. The following INC is not executed.
         // -----------------------------------------------------------------
