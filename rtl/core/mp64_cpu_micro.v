@@ -904,7 +904,7 @@ module mp64_cpu_micro (
                             4'hB: begin
                                 if (ibuf[1][3:0] != 0)
                                     R[dst5] <= (R[dst5] << ibuf[1][3:0])
-                                                     | (R[dst5] >> (4'd0 - ibuf[1][3:0]));
+                                                     | (R[dst5] >> (7'd64 - {3'd0, ibuf[1][3:0]}));
                                 cpu_state <= CPU_FETCH;
                             end
                             // GLO/GHI/PLO/PHI → D-register ops, not on micro-core

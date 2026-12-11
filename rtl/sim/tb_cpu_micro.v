@@ -1578,6 +1578,18 @@ module tb_cpu_micro;
         check_reg(7, 64'd1, "execution continues after them");
         check_reg(3, 64'h11, "stripped traps end at HALT");
 
+        // ROLI rotates all 64 bits: bit 63 comes round to bit 3.
+        $display("Test ROLI: a 64-bit rotate");
+        clear_mem;
+        mem[0] = 8'h60; mem[1] = 8'h00; mem[2] = 8'h01;   // LDI R0, 1
+        mem[3] = 8'h61; mem[4] = 8'h00; mem[5] = 8'h00;
+        mem[6] = 8'h80;                                     // LHI R0, 0x8000
+        mem[7] = 8'h6B; mem[8] = 8'h04;                    // ROLI R0, 4
+        mem[9] = 8'h02;                                     // HALT
+        reset_cpu;
+        wait_halt(500);
+        check_reg(0, 64'h18, "ROLI 4 rotates 64 bits");
+
         // ============================================================
         // Summary
         // ============================================================
