@@ -804,7 +804,12 @@ decoder gave REX + LDI the ten-byte EXT.IMM64 length and REX + BR the
 one-byte SKIP length (recorded earlier in `megapad-full-float-plan.md` §7).
 The programs found the other two (MegaPad 82b897d6): RTI popped its return
 address with the last access's width, one byte on a microcore, and RTI and
-RET.L applied the last load's sign extension or address advance.
+RET.L applied the last load's sign extension or address advance. Three more
+fixes followed from the review of the decoder: an interrupt could fall
+between a prefix and its body and a second prefix replaced the first
+(63a8bd3c), a microcore's traps for stripped instructions returned to the
+instruction itself (f2e296c1), and ROLI rotated by 16 − n bits (d304d280).
+Findings 20 to 24 record the differences left open.
 
 The stacks reach past the microcores. The BIOS read each core's stack top
 from R2, which the emulator's host-side boot set for full cores, while the
@@ -852,9 +857,11 @@ boot leaves a microcore's R2 as reset leaves it.
 ## 9. Findings
 
 These came out of reading the sources and, where stated, running the
-emulator; findings 12 to 14 came out of stage 3's differential cases, and
-16 to 19 out of the slice that fixed findings 8 and 12 to 15. Each needs a
-change in the BIOS, KDOS, the release plan, the contract or the tests.
+emulator; findings 12 to 14 came out of stage 3's differential cases,
+16 to 19 out of the slice that fixed findings 8 and 12 to 15, and 20 to 24
+out of stage 6's R16-R31 programs on the RTL and the emulator. Each needs a
+change in the BIOS, KDOS, the release plan, the contract, the RTL, the
+emulator or the tests.
 
 1. **A chiplet's doorbell to a BIOS worker core misfires (run on the
    emulator).** The worker's IPI handler scans pending senders 0 to 3 only
@@ -1083,6 +1090,41 @@ change in the BIOS, KDOS, the release plan, the contract or the tests.
     their origin used to empty it. The differential file now compares the
     data stack after each of the four endings in a slot, and after `ABORT`,
     a fault and `QUIT` outside slots, on the emulator and three simulators.
+20. **The RTL ALU's flags differ from the emulator's and the ISA table's
+    (MOV and NEG run on both, the rest run on the emulator and read from
+    the RTL).** `mp64_alu.v`, which both cores share, updates Z, N and
+    P on MOV, where the ISA table changes no flag; sets G on SUB and SUBI,
+    where only CMP and CMPI do; sets C on NEG when Rs is not zero, where the
+    emulator follows SUB's no-borrow rule and sets it only when Rs is zero,
+    and leaves NEG's V; and leaves SBB's V. In edge cases the emulator is the
+    odd one: it computes ADC's V and SBB's C and V from Rs plus the carry
+    wrapped to 64 bits, so 0 + 0x7FFF…FFFF + 1 overflows on the RTL and not
+    on the emulator, and 5 − 0xFFFF…FFFF − 1 borrows on the RTL and not on
+    the emulator. The R16-R31 program records only the results of those
+    operations. Which side changes in each edge case is a decision to make
+    before either does.
+21. **SKIP over an EXT.IMM64 LDI lands inside it on every backend (run on
+    the emulator, read from the RTL).** The instruction is eleven bytes;
+    the RTL's lookahead skips only the F0 byte and the emulator's
+    `_next_instruction_size` four. The BIOS uses no SKIP, and its compiler
+    emits none.
+22. **SHA.DIN and SHA.DOUT follow different models (run on both).** In
+    the RTL, the cluster's and the full core's register forms index the
+    legacy accumulator by register number and the engine starts only
+    SHA-256; the emulator feeds the data byte and reads the digest word by
+    register value. `tb_cluster.v` checks only their REX operands.
+23. **A microcore's IVT base is shared in the RTL and private in the
+    emulator (run on the emulator, read from the RTL).** CSRW IVTBASE from
+    any microcore writes the cluster's one `cl_ivt_base` in
+    `mp64_cluster.v`; in the emulator's `MicroCluster` it sets only the
+    writing core's base, which its siblings and the cluster do not see.
+    Kernel traps depend on it, so the kernel contract should settle it.
+24. **A fault while a microcore fetches a prefixed body loses the prefix
+    (read from the source).** The microcore's instruction-fetch bus error
+    saves the body's address, so the retry after RTI runs the body
+    unprefixed, and it leaves the modifier latched for the handler's first
+    instruction. Interrupts no longer split a prefix from its body (MegaPad
+    63a8bd3c); this synchronous fault path still can.
 
 ## 10. Decisions
 
