@@ -14251,7 +14251,10 @@ private:
     bool pinned_ = false, active_ = false, closed_ = false;
 };
 
-static int execute_one_instruction(
+// Its one caller is step_one(), which every execution path calls once per
+// instruction; forced inline, the body and its trap handling are a single
+// function again, without a second call and return on every instruction.
+static MP64_ALWAYS_INLINE int execute_one_instruction(
         CPUState& s,
         const StepCallbacks& cb,
         const PrivateInstructionProof* private_instruction_proof);
@@ -14282,7 +14285,7 @@ static int step_one(
     }
 }
 
-static int execute_one_instruction(
+static MP64_ALWAYS_INLINE int execute_one_instruction(
         CPUState& s,
         const StepCallbacks& cb,
         const PrivateInstructionProof* private_instruction_proof) {
