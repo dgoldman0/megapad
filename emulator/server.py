@@ -129,11 +129,14 @@ def main(argv: list[str] | None = None) -> int:
         from nic_backends import backend_from_spec
 
         try:
-            nic_backend = backend_from_spec(args.nic, local_access=args.local_access)
+            nic_backend = backend_from_spec(args.nic, local_access=args.local_access,
+                                            forwards=tuple(args.forward))
         except ValueError as exc:
             parser.error(str(exc))
     elif args.local_access:
         parser.error("--local-access needs --nic slirp")
+    elif args.forward:
+        parser.error("--forward needs --nic slirp")
     protected = False if args.debug_access else protect_process_memory()
 
     # The machine's modules load the native extension, so they are imported

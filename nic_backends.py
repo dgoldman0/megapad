@@ -442,6 +442,21 @@ LOCAL_ACCESS_WARNING = (
     "on this computer and its local network that expect only local callers."
 )
 
+# The one address of this computer a forward listens on
+# (shared/accel/slirp_network.cpp).
+FORWARD_ADDRESS = "127.0.0.1"
+
+
+def forward_warning(host_port: int, guest_port: int) -> str:
+    """What a server says at every start while it forwards HOST_PORT on this
+    computer to the machine's GUEST_PORT."""
+
+    return (
+        f"Port {guest_port} of the machine is reachable at "
+        f"{FORWARD_ADDRESS}:{host_port}: any program on this computer, those of "
+        "other accounts included, can connect to it and send it requests."
+    )
+
 
 class SlirpBackend(NICBackend):
     """The machine's user-mode network, through libslirp.
@@ -454,14 +469,18 @@ class SlirpBackend(NICBackend):
     thread of its own as the TAP backend does.
 
     Unless LOCAL_ACCESS is true, the guest's packets to this computer and to
-    local addresses are refused (shared/accel/slirp_network.cpp).  The
-    backend keeps counts and no frames, since frames show what the user
-    does.
+    local addresses are refused (shared/accel/slirp_network.cpp).  Each of
+    FORWARDS, a pair of ports, forwards the first, a port of this computer's
+    127.0.0.1, to the second, a port of the machine, which any program on
+    this computer can then connect to.  The backend keeps counts and no
+    frames, since frames show what the user does.
     """
 
-    def __init__(self, *, local_access: bool = False):
+    def __init__(self, *, local_access: bool = False,
+                 forwards: tuple[tuple[int, int], ...] = ()):
         super().__init__()
         self._local_access = bool(local_access)
+        self._forwards = tuple((int(host), int(guest)) for host, guest in forwards)
         self._network = None
         self._thread: Optional[threading.Thread] = None
         self._running = False
@@ -469,6 +488,12 @@ class SlirpBackend(NICBackend):
     @property
     def local_access(self) -> bool:
         return self._local_access
+
+    @property
+    def forwards(self) -> tuple[tuple[int, int], ...]:
+        """The forwarded ports: each a port of this computer's 127.0.0.1
+        and the machine's port it reaches."""
+        return self._forwards
 
     def send(self, frame: bytes) -> bool:
         network = self._network
@@ -481,7 +506,7 @@ class SlirpBackend(NICBackend):
 
         self._network = _mp64_slirp.SlirpNetwork(
             SLIRP_NETWORK, SLIRP_PREFIX, SLIRP_GATEWAY, SLIRP_GUEST,
-            SLIRP_NAMESERVER, self._local_access)
+            SLIRP_NAMESERVER, self._local_access, list(self._forwards))
         self._running = True
         self._thread = threading.Thread(
             target=self._rx_loop, daemon=True, name="NIC-slirp")
@@ -509,25 +534,34 @@ class SlirpBackend(NICBackend):
 
     @property
     def name(self) -> str:
-        return "slirp, local access" if self._local_access else "slirp"
+        parts = ["slirp"]
+        if self._local_access:
+            parts.append("local access")
+        parts += [f"port {guest} forwarded from {FORWARD_ADDRESS}:{host}"
+                  for host, guest in self._forwards]
+        return ", ".join(parts)
 
     def stats(self) -> dict:
         if self._network is None:
             return {"backend": "slirp", "link_up": False,
-                    "local_access": self._local_access}
+                    "local_access": self._local_access,
+                    "forwards": list(self._forwards)}
         return {"backend": "slirp", "link_up": True, **self._network.stats()}
 
 
-def backend_from_spec(spec: str, *, local_access: bool = False) -> NICBackend:
+def backend_from_spec(spec: str, *, local_access: bool = False,
+                      forwards: tuple[tuple[int, int], ...] = ()) -> NICBackend:
     """The backend a server's --nic SPEC names: "slirp", or "tap:IFNAME" for
     a TAP device set up beforehand, which must exist and be open to this
-    account.  LOCAL_ACCESS applies to slirp alone, since a TAP device's reach
-    is the host's own routing."""
+    account.  LOCAL_ACCESS and FORWARDS apply to slirp alone, since a TAP
+    device's reach is the host's own routing."""
 
     if spec == "slirp":
-        return SlirpBackend(local_access=local_access)
+        return SlirpBackend(local_access=local_access, forwards=forwards)
     if local_access:
         raise ValueError("local access applies to the slirp network alone")
+    if forwards:
+        raise ValueError("forwarded ports apply to the slirp network alone")
     if spec.startswith("tap:") and len(spec) > 4:
         name = spec[4:]
         if not tap_available(name):

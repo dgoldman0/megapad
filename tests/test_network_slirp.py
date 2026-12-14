@@ -1,10 +1,12 @@
 """The user-mode network through libslirp (shared/accel/slirp_network.cpp,
 nic_backends.SlirpBackend), first frame by frame and then under KDOS's own
-network stack on the simulator.
+network stack on the simulator, with the ports it forwards from this host's
+127.0.0.1 into the machine.
 
 Nothing here reaches the internet: the services these tests reach are
 libslirp's own DHCP server and gateway, and listeners on this host, which
-the network refuses unless local access is on.
+the network refuses unless local access is on.  Forwards listen on this
+host's 127.0.0.1 alone, at ports each test takes free.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from nic_backends import (
     SLIRP_NAMESERVER,
     SlirpBackend,
     backend_from_spec,
+    forward_warning,
 )
 from shared.session_options import report_network
 from simulator.image_bootstrap import prepare_image_bootstrap
@@ -123,15 +126,68 @@ def _tcp_flags(frame: bytes) -> int | None:
 def network():
     opened = []
 
-    def open_network(*, local_access: bool = False):
+    def open_network(*, local_access: bool = False, forwards=()):
         network = _mp64_slirp.SlirpNetwork("10.64.0.0", 24, SLIRP_GATEWAY, SLIRP_GUEST,
-                                           SLIRP_NAMESERVER, local_access)
+                                           SLIRP_NAMESERVER, local_access, list(forwards))
         opened.append(network)
         return network
 
     yield open_network
     for network in opened:
         network.close()
+
+
+def _free_port() -> int:
+    """A port of this host's 127.0.0.1 that nothing holds now."""
+
+    probe = socket.socket()
+    try:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+    finally:
+        probe.close()
+
+
+def _listening() -> set[tuple[str, int]]:
+    """The addresses and ports this process's TCP sockets listen on, as the
+    kernel lists them (/proc/net/tcp and tcp6, state 0A)."""
+
+    inodes = set()
+    for entry in Path("/proc/self/fd").iterdir():
+        try:
+            target = entry.readlink()
+        except OSError:
+            continue
+        if str(target).startswith("socket:["):
+            inodes.add(str(target)[8:-1])
+    found = set()
+    for table, family in (("tcp", socket.AF_INET), ("tcp6", socket.AF_INET6)):
+        lines = Path(f"/proc/self/net/{table}").read_text().splitlines()[1:]
+        for line in lines:
+            fields = line.split()
+            if fields[3] != "0A" or fields[9] not in inodes:
+                continue
+            address, port = fields[1].split(":")
+            raw = bytes.fromhex(address)
+            if family == socket.AF_INET:
+                raw = raw[::-1]
+            else:
+                raw = b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4))
+            found.add((socket.inet_ntop(family, raw), int(port, 16)))
+    return found
+
+
+def _own_address() -> str | None:
+    """This host's address on its route off its loopback, or None."""
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # chooses a route; sends nothing
+        return probe.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        probe.close()
 
 
 def _gateway_mac(network) -> bytes:
@@ -212,22 +268,21 @@ def test_ipv6_is_refused(network):
 
 
 def test_this_hosts_own_address_is_refused(network):
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("192.0.2.1", 9))  # chooses a route; sends nothing
-        own = probe.getsockname()[0]
-    except OSError:
+    own = _own_address()
+    if own is None:
         pytest.skip("this host has no route off its loopback")
-    finally:
-        probe.close()
     net = network()
     net.send(_syn_frame(_gateway_mac(net), own, 80))
     assert net.stats()["refused"] == 1
 
 
-def test_the_host_through_the_gateway_is_refused_without_local_access(network, listener):
+@pytest.mark.parametrize("forwarded", [False, True], ids=["alone", "with a forward"])
+def test_the_host_through_the_gateway_is_refused_without_local_access(
+        network, listener, forwarded):
+    """The guest cannot reach this host, and a port forwarded the other
+    way, into the guest, opens no way out of it."""
     port, callers = listener
-    net = network()
+    net = network(forwards=[(_free_port(), 80)] if forwarded else [])
     net.send(_syn_frame(_gateway_mac(net), SLIRP_GATEWAY, port))
     answers = [_tcp_flags(f) for f in _frames(net, 0.5)]
     assert not any(flags is not None and flags & TCP_SYN for flags in answers)
@@ -245,6 +300,49 @@ def test_local_access_reaches_a_service_on_this_host(network, listener):
     while not callers and time.monotonic() < deadline:
         time.sleep(0.01)
     assert callers and callers[0][0] == "127.0.0.1"
+
+
+def test_a_forward_listens_on_this_hosts_127_0_0_1_alone(network):
+    """A forward opens one socket on this host, listening on 127.0.0.1 at
+    its port, and nothing at that port on the host's other addresses."""
+    host_port = _free_port()
+    before = _listening()
+    net = network(forwards=[(host_port, 80)])
+    assert _listening() - before == {("127.0.0.1", host_port)}
+    assert net.forwards == [(host_port, 80)]
+    assert net.stats()["forwards"] == [(host_port, 80)]
+    with socket.create_connection(("127.0.0.1", host_port), timeout=2):
+        pass
+    own = _own_address()
+    if own is not None:
+        with pytest.raises(OSError):
+            socket.create_connection((own, host_port), timeout=2).close()
+    net.close()
+    assert _listening() - before == set()
+
+
+def test_a_forward_of_a_port_in_use_is_refused(network):
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    try:
+        port = held.getsockname()[1]
+        with pytest.raises(RuntimeError, match=f"127.0.0.1:{port} cannot be forwarded "
+                                               "to the machine's port 80: Address already in use"):
+            network(forwards=[(port, 80)])
+    finally:
+        held.close()
+
+
+@pytest.mark.parametrize("forwards, why", [
+    ([(0, 80)], "from 1 to 65535"),
+    ([(8080, 0)], "from 1 to 65535"),
+    ([(65536, 80)], "from 1 to 65535"),
+    ([(8080, 80), (8080, 81)], "two forwards name host port 8080"),
+])
+def test_forwards_name_ports_of_both_sides_once(network, forwards, why):
+    with pytest.raises(ValueError, match=why):
+        network(forwards=forwards)
 
 
 def test_frames_the_card_cannot_carry_are_rejected(network):
@@ -269,15 +367,22 @@ def test_settings_outside_the_network_are_refused():
 def test_a_server_names_its_network(monkeypatch):
     assert backend_from_spec("slirp").name == "slirp"
     assert backend_from_spec("slirp", local_access=True).name == "slirp, local access"
+    assert backend_from_spec("slirp", forwards=((41234, 80),)).name == (
+        "slirp, port 80 forwarded from 127.0.0.1:41234")
     monkeypatch.setattr("nic_backends.tap_available", lambda name: name == "mp64tap0")
     assert backend_from_spec("tap:mp64tap0").name == "tap:mp64tap0"
     with pytest.raises(ValueError, match="'missing-tap' does not exist"):
         backend_from_spec("tap:missing-tap")
     with pytest.raises(ValueError, match="slirp network alone"):
         backend_from_spec("tap:mp64tap0", local_access=True)
+    with pytest.raises(ValueError, match="slirp network alone"):
+        backend_from_spec("tap:mp64tap0", forwards=((41234, 80),))
     with pytest.raises(ValueError, match="unknown network"):
         backend_from_spec("udp")
     assert "local network" in LOCAL_ACCESS_WARNING
+    assert forward_warning(41234, 80).startswith(
+        "Port 80 of the machine is reachable at 127.0.0.1:41234: any program on this "
+        "computer")
 
 
 # KDOS's own network stack on the simulator.
@@ -311,9 +416,9 @@ VARIABLE NT-DONE
 
 
 def _network_machine(tmp_path: Path, *, local_access: bool,
-                     words: bytes = NETWORK_TEST_WORDS):
-    """KDOS with its network stack booted on the simulator over a slirp card,
-    with WORDS defined after networking.f loads."""
+                     words: bytes = NETWORK_TEST_WORDS, forwards=()):
+    """KDOS with its network stack booted on the simulator over a slirp card
+    that forwards FORWARDS, with WORDS defined after networking.f loads."""
 
     image = tmp_path / "network.img"
     format_image(str(image))
@@ -330,7 +435,7 @@ def _network_machine(tmp_path: Path, *, local_access: bool,
     memory.mmio.rtc.bind_monotonic_clock(time.monotonic_ns)
     storage = HostedStorageService(image_path=image, write_protected=False)
     runtime = MegaForthRuntime(memory=memory, storage=storage, execution_backend="native")
-    card = NetworkCard(SlirpBackend(local_access=local_access))
+    card = NetworkCard(SlirpBackend(local_access=local_access, forwards=forwards))
     runtime.attach_network(card)
     card.start()
     prepare_image_bootstrap(memory=memory, storage=storage, runtime=runtime, session=False)
@@ -382,14 +487,94 @@ def test_kdos_takes_its_address_by_dhcp_and_reaches_this_host_with_local_access(
         card.stop()
 
 
-def test_kdos_cannot_reach_this_host_without_local_access(tmp_path, listener):
+@pytest.mark.parametrize("forwarded", [False, True], ids=["alone", "with a forward"])
+def test_kdos_cannot_reach_this_host_without_local_access(tmp_path, listener, forwarded):
     port, callers = listener
-    runtime, card = _network_machine(tmp_path, local_access=False)
+    runtime, card = _network_machine(
+        tmp_path, local_access=False, forwards=((_free_port(), 80),) if forwarded else ())
     try:
         _run_root(runtime, port)
         assert _cell(runtime, "NT-DHCP") != 0
         assert _cell(runtime, "NT-STATE") != 4
         assert callers == []
+    finally:
+        card.stop()
+
+
+# A guest listener that takes one connection on port 80, reads what comes,
+# and answers hello.
+FORWARD_TEST_WORDS = b"""
+CREATE NF-HELLO  104 C, 101 C, 108 C, 108 C, 111 C,
+CREATE NF-BUF 16 ALLOT
+CREATE NF-PEER 4 ALLOT
+VARIABLE NF-DHCP
+VARIABLE NF-SD
+VARIABLE NF-CSD
+VARIABLE NF-LISTENING
+VARIABLE NF-GOT
+VARIABLE NF-DONE
+: NF-ROOT  ( -- )
+    DHCP-START NF-DHCP !
+    SOCK-TYPE-TCP SOCKET NF-SD !
+    NF-SD @ 80 BIND DROP
+    NF-SD @ LISTEN 0= NF-LISTENING !
+    -1 NF-CSD !
+    1500 0 DO
+        TCP-POLL NET-IDLE
+        NF-SD @ SOCK-ACCEPT DUP -1 <> IF NF-CSD ! LEAVE THEN DROP
+    LOOP
+    NF-CSD @ -1 <> IF
+        NF-CSD @ SOCK-TCB@ TCB.REMOTE-IP NF-PEER 4 MOVE
+        500 0 DO
+            TCP-POLL NET-IDLE
+            NF-CSD @ NF-BUF 16 SOCK-TCP-RECV DUP NF-GOT !
+            0> IF LEAVE THEN
+        LOOP
+        NF-CSD @ NF-HELLO 5 SOCK-TCP-SEND DROP
+        50 0 DO TCP-POLL NET-IDLE LOOP
+    THEN
+    -1 NF-DONE ! ;
+"""
+
+
+def test_a_host_client_reaches_a_guest_listener_through_the_forward(tmp_path):
+    """A program on this host connects to the forward's port on 127.0.0.1,
+    and KDOS's listener on the machine's port 80 takes the connection,
+    reads what the program sends and answers it."""
+
+    host_port = _free_port()
+    runtime, card = _network_machine(tmp_path, local_access=False,
+                                     words=FORWARD_TEST_WORDS, forwards=((host_port, 80),))
+    answers: list[bytes] = []
+
+    def client():
+        deadline = time.monotonic() + 30
+        while _cell(runtime, "NF-LISTENING") == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        with socket.create_connection(("127.0.0.1", host_port), timeout=20) as connection:
+            connection.sendall(b"ping!")
+            answer = b""
+            while len(answer) < 5:
+                chunk = connection.recv(5 - len(answer))
+                if not chunk:
+                    break
+                answer += chunk
+            answers.append(answer)
+
+    thread = threading.Thread(target=client, daemon=True)
+    thread.start()
+    try:
+        _run_guest(runtime, "NF-ROOT", "NF-DONE", seconds=60)
+        thread.join(timeout=30)
+        assert _cell(runtime, "NF-LISTENING") != 0
+        assert _cell(runtime, "NF-CSD") != (1 << 64) - 1, "the guest accepted no connection"
+        assert _cell(runtime, "NF-GOT") == 5
+        assert runtime.memory.read_bytes(runtime.find("NF-BUF").body_address, 5) == b"ping!"
+        assert answers == [b"hello"]
+        # The guest sees the connection come from the gateway.
+        peer = runtime.memory.read_bytes(runtime.find("NF-PEER").body_address, 4)
+        assert socket.inet_ntoa(peer) == SLIRP_GATEWAY
+        assert card.backend.stats()["forwards"] == [(host_port, 80)]
     finally:
         card.stop()
 
@@ -444,6 +629,47 @@ def test_the_server_refuses_local_access_without_slirp(tmp_path):
         prepare_server(_server_args(tmp_path, "--local-access"))
     with pytest.raises(ValueError, match="slirp network alone"):
         prepare_server(_server_args(tmp_path, "--nic", "tap:mp64tap0", "--local-access"))
+
+
+def test_the_server_forwards_a_port_and_warns_at_every_start(tmp_path, capsys):
+    from simulator.server import prepare_server
+
+    host_port = _free_port()
+    prepared = prepare_server(_server_args(tmp_path, "--nic", "slirp",
+                                           "--forward", f"{host_port}:80"))
+    try:
+        assert prepared.network.backend.forwards == ((host_port, 80),)
+        with socket.create_connection(("127.0.0.1", host_port), timeout=2):
+            pass
+        report_network(prepared.network.backend)
+        captured = capsys.readouterr()
+        assert (f"[shared] network: slirp, port 80 forwarded from 127.0.0.1:{host_port}"
+                in captured.out)
+        assert f"[shared] warning: {forward_warning(host_port, 80)}" in captured.err
+    finally:
+        prepared.network.stop()
+
+
+def test_the_server_refuses_a_forward_it_cannot_make(tmp_path, capsys):
+    from simulator.server import prepare_server
+
+    with pytest.raises(ValueError, match="--forward needs --nic slirp"):
+        prepare_server(_server_args(tmp_path, "--forward", "41234:80"))
+    with pytest.raises(ValueError, match="slirp network alone"):
+        prepare_server(_server_args(tmp_path, "--nic", "tap:mp64tap0", "--forward", "41234:80"))
+    for bad in ("41234", "41234:0", "0:80", "http:80", "41234:65536"):
+        with pytest.raises(SystemExit):
+            _server_args(tmp_path, "--nic", "slirp", "--forward", bad)
+        assert "--forward" in capsys.readouterr().err
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    try:
+        port = held.getsockname()[1]
+        with pytest.raises(RuntimeError, match=f"127.0.0.1:{port} cannot be forwarded"):
+            prepare_server(_server_args(tmp_path, "--nic", "slirp", "--forward", f"{port}:80"))
+    finally:
+        held.close()
 
 
 def test_a_server_without_a_card_has_no_network(tmp_path, capsys):

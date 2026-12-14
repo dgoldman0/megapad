@@ -280,6 +280,8 @@ def prepare_server(args: argparse.Namespace) -> PreparedSimulatorServer:
     runtime = None
     if args.nic is None and args.local_access:
         raise ValueError("--local-access needs --nic slirp")
+    if args.nic is None and args.forward:
+        raise ValueError("--forward needs --nic slirp")
     if args.nic is not None or args.chiplet is not None:
         # A network card and a chiplet are attached before the boot script
         # runs: it may ask DHCP for the machine's address, and it reads the
@@ -293,7 +295,8 @@ def prepare_server(args: argparse.Namespace) -> PreparedSimulatorServer:
         from nic_backends import backend_from_spec
         from simulator.network import NetworkCard
 
-        card = NetworkCard(backend_from_spec(args.nic, local_access=args.local_access))
+        card = NetworkCard(backend_from_spec(args.nic, local_access=args.local_access,
+                                             forwards=tuple(args.forward)))
         runtime.attach_network(card)
         card.start()
     try:

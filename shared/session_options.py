@@ -52,8 +52,29 @@ def add_storage_options(parser, *, path_type, boot_required: bool = False) -> No
         )
 
 
+def forwarded_ports(value: str) -> tuple[int, int]:
+    """HOST_PORT:GUEST_PORT for --forward: a port of this computer's
+    127.0.0.1 and the machine's port it reaches, each from 1 to 65535."""
+
+    host, separator, guest = value.partition(":")
+    try:
+        if not separator:
+            raise ValueError
+        ports = (int(host, 10), int(guest, 10))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected HOST_PORT:GUEST_PORT, not {value!r}"
+        ) from None
+    if not all(1 <= port <= 65535 for port in ports):
+        raise argparse.ArgumentTypeError(
+            f"a forward's ports are from 1 to 65535, not {value!r}"
+        )
+    return ports
+
+
 def add_network_options(parser) -> None:
-    """Add --nic, which attaches a network card, and --local-access."""
+    """Add --nic, which attaches a network card, --local-access and
+    --forward."""
 
     parser.add_argument(
         "--nic",
@@ -72,18 +93,37 @@ def add_network_options(parser) -> None:
             "network, which it refuses otherwise"
         ),
     )
+    parser.add_argument(
+        "--forward",
+        type=forwarded_ports,
+        action="append",
+        default=[],
+        metavar="HOST_PORT:GUEST_PORT",
+        help=(
+            "have the slirp network listen on HOST_PORT of this computer's "
+            "127.0.0.1 and carry each connection there to the machine's "
+            "GUEST_PORT, which any program on this computer can then reach; "
+            "may be given more than once"
+        ),
+    )
 
 
 def report_network(backend) -> None:
     """Say which network a server's machine has (a nic_backends backend, or
     None), and warn at every start when it may reach this computer and its
-    local network."""
+    local network, and for each port of the machine that this computer may
+    reach."""
 
     print("[shared] network: " + ("none" if backend is None else backend.name), flush=True)
     if getattr(backend, "local_access", False):
         from nic_backends import LOCAL_ACCESS_WARNING
 
         print(f"[shared] warning: {LOCAL_ACCESS_WARNING}", file=sys.stderr, flush=True)
+    for host_port, guest_port in getattr(backend, "forwards", ()):
+        from nic_backends import forward_warning
+
+        print(f"[shared] warning: {forward_warning(host_port, guest_port)}",
+              file=sys.stderr, flush=True)
 
 
 def protect_process_memory() -> bool:

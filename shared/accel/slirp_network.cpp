@@ -20,7 +20,15 @@
 // 127.0.0.1 through the gateway and is set as well.  A refused frame counts
 // as sent, as a firewall's drop does, so the guest's network card reports
 // no error for it.
+//
+// A forward carries connections the other way, from this computer into the
+// guest: libslirp listens on a TCP port of this computer's 127.0.0.1 and
+// joins each connection made there to a port of the guest.  Forwards are
+// set when the network is made, bind to 127.0.0.1 alone, and open no way
+// from the guest to this computer: the guest answers only the connections
+// that reach it, and its own connections meet the policy above.
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 extern "C" {
 #include <slirp/libslirp.h>
@@ -35,6 +43,7 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -45,6 +54,7 @@ extern "C" {
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace py = pybind11;
@@ -61,6 +71,12 @@ constexpr std::size_t kIPv4Header = 20;
 constexpr std::size_t kReceiveLimit = 256;
 // How long the host's own addresses are trusted before they are read again.
 constexpr std::int64_t kHostAddressesLifetimeMs = 2000;
+// The one address of this computer a forward listens on.
+constexpr std::uint32_t kForwardAddress = 0x7F000001;  // 127.0.0.1
+
+// A TCP port forwarded into the guest: connections to HOST_PORT on this
+// computer's 127.0.0.1 reach the guest's GUEST_PORT.
+using Forward = std::pair<int, int>;  // host port, guest port
 
 std::int64_t monotonic_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -116,10 +132,13 @@ bool local_destination(std::uint32_t address) {
 
 class SlirpNetwork {
 public:
+    // FORWARDS lists the TCP ports forwarded into the guest, each from a
+    // port of this computer's 127.0.0.1 to a port of the guest, whose
+    // address is DHCP_START, the one DHCP hands it.
     SlirpNetwork(const std::string& network, int prefix, const std::string& gateway,
                  const std::string& dhcp_start, const std::string& nameserver,
-                 bool local_access)
-        : local_access_(local_access) {
+                 bool local_access, const std::vector<Forward>& forwards)
+        : local_access_(local_access), forwards_(forwards) {
         if (prefix < 8 || prefix > 30)
             throw py::value_error("the network's prefix must be from 8 to 30 bits");
         netmask_ = ~std::uint32_t(0) << (32 - prefix);
@@ -132,6 +151,15 @@ public:
         for (std::uint32_t address : {host, first, dns})
             if ((address & netmask_) != network_)
                 throw py::value_error("gateway, dhcp_start and nameserver must lie in the network");
+        for (std::size_t index = 0; index < forwards_.size(); ++index) {
+            const auto [host_port, guest_port] = forwards_[index];
+            if (host_port < 1 || host_port > 65535 || guest_port < 1 || guest_port > 65535)
+                throw py::value_error("a forward's ports must be from 1 to 65535");
+            for (std::size_t before = 0; before < index; ++before)
+                if (forwards_[before].first == host_port)
+                    throw py::value_error("two forwards name host port " +
+                                          std::to_string(host_port));
+        }
 
         wake_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         if (wake_ < 0)
@@ -169,6 +197,22 @@ public:
         if (slirp_ == nullptr) {
             close(wake_);
             throw std::runtime_error("libslirp refused the network's settings");
+        }
+        // libslirp is not yet running on its thread, so the forwards are
+        // set from here.
+        for (const auto& [host_port, guest_port] : forwards_) {
+            if (slirp_add_hostfwd(slirp_, 0, network_order(kForwardAddress), host_port,
+                                  network_order(first), guest_port) < 0) {
+                const int error = errno;
+                slirp_cleanup(slirp_);
+                slirp_ = nullptr;
+                timers_.clear();
+                close(wake_);
+                throw std::runtime_error("127.0.0.1:" + std::to_string(host_port) +
+                                         " cannot be forwarded to the machine's port " +
+                                         std::to_string(guest_port) + ": " +
+                                         std::strerror(error));
+            }
         }
         thread_ = std::thread([this] { run(); });
     }
@@ -240,10 +284,13 @@ public:
         result["dropped"] = dropped_.load();
         result["guest_errors"] = guest_errors_.load();
         result["local_access"] = local_access_;
+        result["forwards"] = forwards_;
         return result;
     }
 
     bool local_access() const { return local_access_; }
+
+    const std::vector<Forward>& forwards() const { return forwards_; }
 
 private:
     struct Timer {
@@ -430,6 +477,7 @@ private:
     static void notify(void* opaque) { static_cast<SlirpNetwork*>(opaque)->wake(); }
 
     const bool local_access_;
+    const std::vector<Forward> forwards_;
     std::uint32_t network_ = 0;
     std::uint32_t netmask_ = 0;
     SlirpCb callbacks_{};
@@ -472,14 +520,16 @@ PYBIND11_MODULE(_mp64_slirp, module) {
     });
     py::class_<SlirpNetwork>(module, "SlirpNetwork")
         .def(py::init<const std::string&, int, const std::string&, const std::string&,
-                      const std::string&, bool>(),
+                      const std::string&, bool, const std::vector<megapad::network::Forward>&>(),
              py::arg("network"), py::arg("prefix"), py::arg("gateway"),
-             py::arg("dhcp_start"), py::arg("nameserver"), py::arg("local_access"))
+             py::arg("dhcp_start"), py::arg("nameserver"), py::arg("local_access"),
+             py::arg("forwards") = std::vector<megapad::network::Forward>{})
         .def("send", [](SlirpNetwork& self, py::bytes frame) {
             return self.send(std::string(frame));
         })
         .def("receive", &SlirpNetwork::receive, py::arg("timeout"))
         .def("close", &SlirpNetwork::shut, py::call_guard<py::gil_scoped_release>())
         .def("stats", &SlirpNetwork::stats)
-        .def_property_readonly("local_access", &SlirpNetwork::local_access);
+        .def_property_readonly("local_access", &SlirpNetwork::local_access)
+        .def_property_readonly("forwards", &SlirpNetwork::forwards);
 }

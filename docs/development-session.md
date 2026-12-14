@@ -181,6 +181,20 @@ interfaces. `--local-access` lifts that refusal for testing against local
 services, and the server then warns at every start that any program on the
 machine can reach services that expect only local callers.
 
+`--forward HOST_PORT:GUEST_PORT` carries connections the other way: the slirp
+network listens on `HOST_PORT` of this computer's `127.0.0.1`, and on no other
+address, and joins each connection made there to the machine's `GUEST_PORT`,
+where a listener of the guest takes it. The option may be given more than
+once, and a port this computer already uses stops the server at its start.
+Any program on this computer, another account's included, can then connect
+to that port of the machine, so the server warns at every start, naming both
+ports. A forward opens no way from the machine to this computer: the guest's
+own connections still meet the refusal above.
+
+```bash
+python3 megapad/megapad.py --mode simulator --storage site.img --nic slirp --forward 8080:80
+```
+
 `--nic tap:mp64tap0` attaches an already configured Linux TAP interface
 instead. The server refuses startup if the TAP device is missing or
 inaccessible; it does not create interfaces or alter host routing on the

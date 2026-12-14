@@ -1099,6 +1099,9 @@ The host backends are `nic_backends.py`'s: `--nic slirp`, the user-mode
 network through libslirp (`shared/accel/slirp_network.cpp`), which needs no
 administrator rights and refuses the guest's packets to this computer and
 its local network unless `--local-access` is given, or `--nic tap:IFNAME`.
+`--forward HOST_PORT:GUEST_PORT`, for slirp alone, listens on `HOST_PORT` of
+this computer's `127.0.0.1` and carries each connection there to the guest's
+`GUEST_PORT`, which the guest sees come from the gateway, 10.64.0.1.
 The direct NIC MMIO window and interrupt delivery remain unadmitted; a direct
 access to the architectural NIC aperture is still an MMIO fault, and a
 waiting frame does not end an `IDLE-MS` wait early.
