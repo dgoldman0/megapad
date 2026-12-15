@@ -6304,6 +6304,9 @@ class TestBIOSTACC(unittest.TestCase):
         after the unchanged full-TACC dictionary tail."""
         labels = self._labels
         chain = (
+            ("d_stack_fault_base", "d_stack_bounds_fetch"),
+            ("d_stack_bounds_fetch", "d_stack_floor_store"),
+            ("d_stack_floor_store", "d_ipi_pending"),
             ("d_ipi_pending", "d_reloc_cap"),
             ("d_reloc_cap", "d_tacc_relay"),
             ("d_tacc_relay", "d_tacc_send"),
@@ -6352,7 +6355,7 @@ class TestBIOSTACC(unittest.TestCase):
             ("d_caller_span_status", "d_entropy_ready"),
         )
         self.assertEqual(
-            labels["latest_entry"], labels["d_ipi_pending"])
+            labels["latest_entry"], labels["d_stack_fault_base"])
         for current, previous in chain:
             link = int.from_bytes(
                 self._code[labels[current]:labels[current] + 8],
@@ -6369,7 +6372,7 @@ class TestBIOSTACC(unittest.TestCase):
                 self._code[address:address + 8],
                 "little",
             )
-        self.assertEqual(len(seen), 569)
+        self.assertEqual(len(seen), 572)
 
     def test_tacc_wrapper_encodings(self):
         """Thin words begin with the locked architectural instruction bytes."""
@@ -6594,7 +6597,7 @@ class TestBIOSInstructionFaults(unittest.TestCase):
 
     def test_alignment_fault_reports_the_address(self):
         text = self._run([
-            "TACC-TRY DROP 1 TSRC0! TACC-LOAD",
+            "TACC-TRY 1 TSRC0! TACC-LOAD",
             '." A=" KEEP @ . DEPTH .',
             "TACC-RELEASE",
         ])
@@ -6608,7 +6611,7 @@ class TestBIOSInstructionFaults(unittest.TestCase):
             '." A=" SEEN @ . DEPTH .',
             "0 FPCSR! 1 0 /",
             '." B=" SEEN @ . DEPTH .',
-            "TACC-TRY DROP 1 TSRC0! TACC-LOAD",
+            "TACC-TRY 1 TSRC0! TACC-LOAD",
             '." C=" SEEN @ . DEPTH .',
             "TACC-RELEASE 0 FAULT-XT!",
         ])
@@ -7433,7 +7436,7 @@ class TestMulticore(unittest.TestCase):
             "CREATE MARKS 4 ALLOT MARKS 4 0 FILL",
             ": DIVBAD 1 0 / 99 MARKS C! ;",
             ": FPBAD 5 FPCSR! 1 S>F64 98 MARKS 1+ C! ;",
-            ": ALIGNBAD TACC-TRY DROP 1 TSRC0! TACC-LOAD 97 MARKS 2 + C! ;",
+            ": ALIGNBAD TACC-TRY 1 TSRC0! TACC-LOAD 97 MARKS 2 + C! ;",
             ": GOOD 66 MARKS 3 + C! ;",
             "' DIVBAD 1 WAKE-CORE",
             "' FPBAD 2 WAKE-CORE",
@@ -7684,11 +7687,13 @@ class TestMicroCluster(unittest.TestCase):
             )
 
         owner_base = read_label_qword("var_crc_owner_base")
+        stack_fault_base = read_label_qword("var_stack_fault_base")
         kernel_data_end = read_label_qword("var_kernel_data_end")
         self.assertEqual(owner_base, labels["dict_free"])
+        self.assertEqual(stack_fault_base, owner_base + sys.num_cores * 16)
         self.assertEqual(
             kernel_data_end,
-            owner_base + sys.num_cores * 16,
+            stack_fault_base + 8 + sys.num_full_cores * 32,
         )
         self.assertEqual(read_label_qword("var_here"), kernel_data_end)
         for core_id in range(sys.num_cores):
@@ -12413,6 +12418,7 @@ class TestBIOSHardening(unittest.TestCase):
     # Share BIOS snapshot with TestBIOS for fast boot
     _bios_snapshot = None
     _bios_code_cache = None
+    _bios_labels = None
 
     @classmethod
     def _save_cpu_state(cls, cpu):
@@ -12430,10 +12436,13 @@ class TestBIOSHardening(unittest.TestCase):
         if TestBIOS._bios_snapshot is not None:
             cls._bios_snapshot = TestBIOS._bios_snapshot
             cls._bios_code_cache = TestBIOS._bios_code_cache
+            cls._bios_labels = getattr(TestBIOS, '_bios_labels', None)
             return
         # Build our own
+        labels = {}
         with open(BIOS_PATH) as f:
-            cls._bios_code_cache = assemble(f.read())
+            cls._bios_code_cache = assemble(f.read(), labels_out=labels)
+        cls._bios_labels = labels
         sys_obj = make_system(ram_kib=256)
         sys_obj.load_binary(0, cls._bios_code_cache)
         sys_obj.boot()
@@ -12480,7 +12489,8 @@ class TestBIOSHardening(unittest.TestCase):
             sys.uart._tx_ring_base = r19
         return sys, buf
 
-    def _run_forth(self, sys, buf, input_lines, max_steps=2_000_000):
+    def _run_forth(self, sys, buf, input_lines, max_steps=2_000_000,
+                   allow_stack_faults=False):
         payload = "\n".join(input_lines) + "\nBYE\n"
         data = payload.encode()
         pos = 0
@@ -12498,6 +12508,8 @@ class TestBIOSHardening(unittest.TestCase):
                 continue
             batch = sys.run_batch(min(100_000, max_steps - total))
             total += max(batch, 1)
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, getattr(self.__class__, '_bios_labels', None))
         return uart_text(buf)
 
     def _steps(self, input_lines, max_steps=20_000_000) -> int:
@@ -13842,7 +13854,7 @@ class TestKDOSAllocator(_KDOSTestBase):
             'DUP @ CR ." [V=" . ." ]"',
             # Write a new value at the returned address to prove it's valid
             "42 OVER !",
-            'CR ." [W=" @ . ." ]"',
+            'CR ." [W=" DUP @ . ." ]"',
             # Clean up
             "FREE  BLOCKER @ FREE",
         ])
@@ -14925,7 +14937,7 @@ class TestKDOSExceptions(_KDOSTestBase):
         text = self._run_kdos([
             ": FX-DIV  1 2 1 0 / ;",
             ": FX-ILL  5 FPCSR! 1 S>F64 ;",
-            ": FX-ALIGN  TACC-TRY DROP 1 TSRC0! TACC-LOAD ;",
+            ": FX-ALIGN  TACC-TRY 1 TSRC0! TACC-LOAD ;",
             "CR .\" [FX-DIV \" 11 ' FX-DIV CATCH . . DEPTH . .\" ]\"",
             "CR .\" [FX-ILL \" ' FX-ILL CATCH . FPCSR@ 7 AND . .\" ]\"",
             "0 FPCSR!",
@@ -17455,7 +17467,7 @@ class TestBIOSSHA2(unittest.TestCase):
                 self._bios_harness.bios_code[address:address + 8],
                 "little",
             )
-        self.assertEqual(len(seen), 569)
+        self.assertEqual(len(seen), 572)
         self.assertNotIn("d_sha256_status_fetch", labels)
         self.assertNotIn("d_sha256_dout_fetch", labels)
         self.assertNotIn("sha_blk_buf", labels)
@@ -19117,8 +19129,11 @@ class TestBIOSEntropyFill(unittest.TestCase):
         changing any older dictionary link."""
         labels = self._bios_labels
         self.assertEqual(
-            labels["latest_entry"], labels["d_ipi_pending"])
+            labels["latest_entry"], labels["d_stack_fault_base"])
         for current, previous in (
+            ("d_stack_fault_base", "d_stack_bounds_fetch"),
+            ("d_stack_bounds_fetch", "d_stack_floor_store"),
+            ("d_stack_floor_store", "d_ipi_pending"),
             ("d_ipi_pending", "d_reloc_cap"),
             ("d_reloc_cap", "d_tacc_relay"),
             ("d_tacc_relay", "d_tacc_send"),
@@ -22110,7 +22125,8 @@ class TestKDOSHardening(_KDOSTestBase):
         finally:
             os.unlink(path)
 
-    def _run_forth(self, sys, buf, input_lines, max_steps=2_000_000):
+    def _run_forth(self, sys, buf, input_lines, max_steps=2_000_000,
+                   allow_stack_faults=False):
         payload = "\n".join(input_lines) + "\nBYE\n"
         data = payload.encode()
         pos = 0
@@ -22128,6 +22144,8 @@ class TestKDOSHardening(_KDOSTestBase):
                 continue
             batch = sys.run_batch(min(100_000, max_steps - total))
             total += max(batch, 1)
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, getattr(self.__class__, '_bios_labels', None))
         return uart_text(buf)
 
 
@@ -36196,8 +36214,8 @@ class TestKDOSNetStack(_KDOSNetworkTestBase):
             "10 0 0 1 GW-IP IP!",
             "ARP-CLEAR",
             # Pre-load ARP (inject a reply frame and parse it)
-            "ETH-RECV DROP DROP",
-            "ETH-RX-BUF ETH-PLD ARP-PARSE-REPLY DROP",
+            "ETH-RECV DROP",
+            "ETH-RX-BUF ETH-PLD ARP-PARSE-REPLY",
             # Now send UDP
             "CREATE UPAY 4 ALLOT  65 UPAY C!  66 UPAY 1+ C!  67 UPAY 2 + C!  68 UPAY 3 + C!",
             "GW-IP 5000 3000 UPAY 4 UDP-SEND .",
@@ -41502,7 +41520,7 @@ class TestKDOSLoadBuffer(_KDOSTestBase):
                 # Fill buffer with pattern
                 ': fill-mybuf mybuf B.DATA 64 0 DO DUP I + I 1+ SWAP C! LOOP DROP ; fill-mybuf',
                 # Create file, save buffer
-                'MKFILE testfile',
+                '1 1 MKFILE testfile',
                 'mybuf SAVE-BUFFER testfile',
                 # Verify first byte before clearing
                 'mybuf B.DATA C@ .',
@@ -41520,6 +41538,7 @@ class TestKDOSLoadBuffer(_KDOSTestBase):
             # Expect: 1 (original), 0 (zeroed), 1 (restored), 64 (last byte)
             self.assertIn(1, vals)   # first byte = 1
             self.assertIn(0, vals)   # zeroed
+            self.assertIn(64, vals)  # last byte = 64 restored
         finally:
             import os
             os.unlink(img)

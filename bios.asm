@@ -13970,12 +13970,18 @@ w_quote_close:
     ldi64 r11, quit_keep_stack
     call.l r11                ; ends the line; never returns
 w_quote_close_ok:
+    ; Guard: must be inside a [: ... ;] quotation before popping its sentinel
+    ldi64 r11, var_quot_depth
+    ldn r1, r11
+    cmpi r1, 0
+    breq w_quote_close_mismatch
     ; Pop sentinel and validate
     ldn r1, r14
     addi r14, 8
     ldi64 r11, 0xDEAD0071
     cmp r1, r11
     breq w_quote_close_sentinel_ok
+w_quote_close_mismatch:
     ldi64 r10, str_quot_mismatch
     ldi64 r11, print_str
     call.l r11
