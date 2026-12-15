@@ -597,26 +597,19 @@ quit_keep_stack:
     ldn r0, r11
     cmpi r0, 0
     breq .qks_quit              ; core 0's foreground
-    ; Install foreground bounds before moving R14 back into foreground space.
+    ; Install foreground data-stack bounds before moving R14 back into
+    ; foreground space.  forth_quit resets return-stack bounds and R15.
     ldi64 r11, var_fg_ds_floor
     ldn r0, r11
     csrw 0x27, r0
     ldi64 r11, var_fg_ds_top
     ldn r0, r11
     csrw 0x28, r0
-    ldi64 r11, var_fg_rs_floor
-    ldn r0, r11
-    csrw 0x29, r0
-    ldi64 r11, var_fg_rs_top
-    ldn r0, r11
-    csrw 0x2A, r0
     ldi64 r11, var_task0_rsp
     ldn r11, r11
     ldn r14, r11                ; the foreground's DSP, as PAUSE saved it
 .qks_quit:
-    ldi64 r11, forth_quit
-    call.l r11
-    halt
+    br forth_quit
 
 forth_quit:
     ; The outer interpreter and the terminal are core 0's: QUIT on a worker
@@ -625,7 +618,7 @@ forth_quit:
     cmpi r0, 0
     breq .forth_quit_core0
     ldi64 r11, worker_quit
-    call.l r11
+    mov r3, r11
 .forth_quit_core0:
     ; Reset foreground RS_FLOOR to layout base (in case FSLOAD exited by
     ; exception) and install foreground bounds before moving RSP.
@@ -15700,8 +15693,7 @@ fault_recover:
     ldi64 r11, var_def_entry
     str r11, r1                       ; an unfinished definition stays unpublished
     ldi64 r11, w_abort                ; stacks, EVALUATE depth, QUIT
-    call.l r11
-    halt
+    mov r3, r11
 
 ; A worker's job ends here when it faults, aborts or quits: ABORT, ABORT"
 ; and QUIT on a worker come here in place of core 0's prompt, and the
