@@ -79,7 +79,7 @@ class TestKDOSTLSGenericALPN(_KDOSNetworkTestBase):
             '." SHORT-IOR=" . ." SHORT-LEN=" .',
             '." SHORT-FIRST=" short-out C@ .',
             '." SHORT-LAST=" short-out 14 + C@ .',
-            "test-ctx @ TLS-CTX.ALPN-NAME 32 TLS-ALPN-BUILD-OFFER",
+            "test-ctx @ DUP TLS-CTX.ALPN-NAME 32 TLS-ALPN-BUILD-OFFER",
             '." ALIAS-IOR=" . ." ALIAS-LEN=" .',
             '." ALIAS-CONFIG=" test-ctx @ TLS-ALPN-CONFIGURED TYPE CR',
             "CREATE max-name TLS-ALPN-NAME-MAX ALLOT",
