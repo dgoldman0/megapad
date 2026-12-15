@@ -74,6 +74,17 @@
 
 ; === Entry point (address 0x0000) ===
 boot:
+    ; Open hardware stack bounds and select R14 as data stack before moving
+    ; any pointer; a trap through an empty IVT slot re-enters address 0 with
+    ; the previous bounds still installed.  Microcores ignore these writes.
+    ldi r0, 0
+    csrw 0x27, r0                       ; DS_FLOOR = 0
+    csrw 0x29, r0                       ; RS_FLOOR = 0
+    ldi64 r0, 0xFFFF_FFFF_FFFF_FFFF
+    csrw 0x28, r0                       ; DS_TOP = UINT64_MAX
+    csrw 0x2A, r0                       ; RS_TOP = UINT64_MAX
+    ldi r0, 14
+    csrw 0x2C, r0                       ; DSSEL = 14
     csrr r0, 0x20                       ; R0 = COREID (CSR 0x20)
 
     ; ---- This full core's zone top in R2 (see the stack layout above) ----
@@ -109,9 +120,10 @@ boot:
     ; R15 = RSP = zone top
     mov r15, r2
 
-    ; DSP = zone top / 2  (data stack grows down from here)
-    mov r14, r2
-    lsri r14, 1
+    ; DSP = zone top / 2  (compute in scratch so R14 moves straight in bounds)
+    mov r11, r2
+    lsri r11, 1
+    mov r14, r11
 
     ; UART base in R8
     ldi64 r8, 0xFFFF_FF00_0000_0000
@@ -315,28 +327,112 @@ boot:
 
     ldi64 r11, var_crc_owner_base
     str r11, r1
-    ldi64 r11, var_kernel_data_end
-    str r11, r7
 
     ; Each record is {owner-core, owner-task}.  Publish the unowned sentinel
     ; first and keep the task field zero.  Warm resets therefore cannot retain
     ; an interrupted transaction's software ownership.
     mov r11, r1
     ldi64 r0, 0xFFFF_FFFF_FFFF_FFFF
-    ldi r7, 0
+    ldi r13, 0
 .boot_crc_owner_clear:
     str r11, r0
     addi r11, 8
-    str r11, r7
+    str r11, r13
     addi r11, 8
     dec r12
     cmpi r12, 0
     brne .boot_crc_owner_clear
 
+    ; Reserve the per-full-core stack-fault record table right after the CRC
+    ; owner records: 8-byte header (num_full) + NUM_FULL * 32-byte entries
+    ; {count, first_code, first_addr, first_pc}.
+    ldi64 r11, 0xFFFF_FF00_0000_0348  ; SysInfo NUM_FULL
+    ldn r12, r11
+    cmpi r12, 0
+    lbreq boot_bad_core_topology
+    mov r13, r12
+    lsli r13, 5                       ; NUM_FULL * 32
+    mov r0, r13
+    lsri r0, 5
+    cmp r0, r12
+    lbrne boot_bad_core_topology
+    addi r13, 8                       ; + 8-byte num_full header
+    cmpi r13, 8
+    lbrcc boot_bad_core_topology
+    mov r1, r7                        ; stack-fault table base
+    add r7, r13                       ; new exclusive dynamic arena end
+    cmp r7, r1
+    lbrcc boot_bad_core_topology
+    ; Require room for at least STACK_RESERVE (128 bytes) below initial R14.
+    mov r0, r7
+    addi r0, 64
+    addi r0, 64
+    cmp r0, r7
+    lbrcc boot_bad_core_topology
+    cmp r0, r14
+    lbrcs boot_bad_core_topology
+
+    ldi64 r11, var_stack_fault_base
+    str r11, r1
+    ldi64 r11, var_kernel_data_end
+    str r11, r7
+    str r1, r12                       ; [base + 0] = NUM_FULL
+    mov r11, r1
+    addi r11, 8
+    mov r13, r12
+    lsli r13, 2                       ; NUM_FULL * 4 cells
+    ldi r0, 0
+.boot_stk_fault_clear:
+    str r11, r0
+    addi r11, 8
+    dec r13
+    cmpi r13, 0
+    brne .boot_stk_fault_clear
+
     ldi64 r11, var_kernel_data_end
     ldn r1, r11
     ldi64 r11, var_here
     str r11, r1               ; HERE = first byte after private kernel data
+
+    ; Install core 0 foreground stack bounds (record + live CSRs):
+    ;   DS_FLOOR = HERE + 128 (STACK_RESERVE), DS_TOP = R2/2
+    ;   RS_FLOOR = R2/2 + 128 (1 full core) or R2 - 64 KiB + 128 (>1 full core)
+    ;   RS_TOP   = R2
+    mov r0, r1
+    addi r0, 64
+    addi r0, 64
+    ldi64 r11, var_fg_ds_floor
+    str r11, r0
+    csrw 0x27, r0                     ; DS_FLOOR
+    mov r0, r2
+    lsri r0, 1
+    ldi64 r11, var_fg_ds_top
+    str r11, r0
+    csrw 0x28, r0                     ; DS_TOP
+    ; Compute layout RS_FLOOR in R0
+    ldi64 r11, 0xFFFF_FF00_0000_0348  ; SysInfo NUM_FULL
+    ldn r1, r11
+    cmpi r1, 1
+    brle .boot_rs_floor_single
+    mov r0, r2
+    ldi64 r11, 0x10000
+    sub r0, r11                       ; R2 - 64 KiB
+    br .boot_rs_floor_add_reserve
+.boot_rs_floor_single:
+    mov r0, r2
+    lsri r0, 1                        ; R2 / 2
+.boot_rs_floor_add_reserve:
+    addi r0, 64
+    addi r0, 64                       ; + 128 (STACK_RESERVE)
+    ldi64 r11, var_fg_rs_floor_base
+    str r11, r0
+    ldi64 r11, var_fg_rs_floor
+    str r11, r0
+    csrw 0x29, r0                     ; RS_FLOOR
+    mov r0, r2
+    ldi64 r11, var_fg_rs_top
+    str r11, r0
+    csrw 0x2A, r0                     ; RS_TOP
 
     ldi64 r1, latest_entry
     ldi64 r11, var_latest
@@ -501,6 +597,19 @@ quit_keep_stack:
     ldn r0, r11
     cmpi r0, 0
     breq .qks_quit              ; core 0's foreground
+    ; Install foreground bounds before moving R14 back into foreground space.
+    ldi64 r11, var_fg_ds_floor
+    ldn r0, r11
+    csrw 0x27, r0
+    ldi64 r11, var_fg_ds_top
+    ldn r0, r11
+    csrw 0x28, r0
+    ldi64 r11, var_fg_rs_floor
+    ldn r0, r11
+    csrw 0x29, r0
+    ldi64 r11, var_fg_rs_top
+    ldn r0, r11
+    csrw 0x2A, r0
     ldi64 r11, var_task0_rsp
     ldn r11, r11
     ldn r14, r11                ; the foreground's DSP, as PAUSE saved it
@@ -518,6 +627,22 @@ forth_quit:
     ldi64 r11, worker_quit
     call.l r11
 .forth_quit_core0:
+    ; Reset foreground RS_FLOOR to layout base (in case FSLOAD exited by
+    ; exception) and install foreground bounds before moving RSP.
+    ldi64 r11, var_fg_rs_floor_base
+    ldn r0, r11
+    ldi64 r11, var_fg_rs_floor
+    str r11, r0
+    csrw 0x29, r0
+    ldi64 r11, var_fg_ds_floor
+    ldn r0, r11
+    csrw 0x27, r0
+    ldi64 r11, var_fg_ds_top
+    ldn r0, r11
+    csrw 0x28, r0
+    ldi64 r11, var_fg_rs_top
+    ldn r0, r11
+    csrw 0x2A, r0
     ; Reset RSP to top of RAM each time
     mov r15, r2
     ; Every EVALUATE the line nested ends with it, whichever way the line
@@ -668,49 +793,8 @@ interp_undef_no_restore:
     lbr quit_loop
 
 interp_line_done:
-    ; Check for stack underflow: R14 should be <= R2/2 (initial DSP)
-    mov r11, r2
-    lsri r11, 1               ; dsp_init = R2/2
-    cmp r14, r11
-    brle interp_no_underflow
-    ; Stack underflow detected — reset DSP and warn
-    mov r14, r11
-    ldi64 r10, str_stack_underflow
-    ldi64 r11, print_str
-    call.l r11
-    lbr quit_loop
-interp_no_underflow:
-    ; Check for DSP overflow: R14 should be >= HERE (not into dictionary)
-    ; Skip when HERE is in external memory (ULAND); DSP stays in bank 0
-    ; so no collision is possible and the comparison would always trip.
-    ldi64 r11, var_here
-    ldn r11, r11               ; R11 = HERE
-    cmp r2, r11                ; ram_size vs HERE
-    brle interp_no_dsp_overflow ; HERE >= ram_size → ext mem, skip
-    cmp r11, r14               ; HERE <= R14 means no overflow
-    brle interp_no_dsp_overflow
-    ; DSP overflow detected — reset DSP and warn
-    mov r11, r2
-    lsri r11, 1               ; dsp_init = R2/2
-    mov r14, r11
-    ldi64 r10, str_stack_overflow
-    ldi64 r11, print_str
-    call.l r11
-    lbr quit_loop
-interp_no_dsp_overflow:
-    ; Check for RSP overflow: R15 should be >= R2/2 (not into DSP zone)
-    mov r11, r2
-    lsri r11, 1               ; rsp_floor = R2/2
-    cmp r11, r15               ; floor <= R15 means no overflow
-    brle interp_no_rsp_overflow
-    ; RSP overflow detected — reset RSP and warn
-    mov r15, r2               ; RSP = ram top
-    ldi64 r10, str_rstack_overflow
-    ldi64 r11, print_str
-    call.l r11
-    lbr quit_loop
-interp_no_rsp_overflow:
-    ; Only print " ok" in interpret mode (STATE=0)
+    ; Hardware stack bounds check every push and pop; only print " ok"
+    ; in interpret mode (STATE=0).
     ldi64 r11, var_state
     ldn r11, r11
     cmpi r11, 0
@@ -2445,8 +2529,7 @@ w_2drop:
 
 ; DEPTH ( -- n )
 w_depth:
-    mov r1, r2
-    lsri r1, 1
+    csrr r1, 0x28                 ; DS_TOP = empty DSP for this context
     sub r1, r14
     lsri r1, 3
     subi r14, 8
@@ -3069,6 +3152,34 @@ dict_preflight:
     sub r11, r0
     cmp r11, r7
     lbrcc dict_fault           ; margin remaining < requested
+    ; Raise core 0 foreground DS_FLOOR to at least start + size + STACK_RESERVE
+    ; (128 bytes).  Only raises, so late Bank-0 writes never lower KDOS's heap
+    ; floor.  Preserves all caller registers except R11.
+    mov r11, r0
+    add r11, r7
+    addi r11, 64
+    addi r11, 64
+.dict_pf_raise_floor:
+    subi r15, 8
+    str r15, r0
+    ldi64 r0, var_fg_ds_floor
+    ldn r0, r0
+    cmp r11, r0
+    brle .dict_pf_floor_done
+    ldi64 r0, var_fg_ds_floor
+    str r0, r11
+    csrr r0, 0x20
+    cmpi r0, 0
+    brne .dict_pf_floor_done
+    ldi64 r0, var_task_active
+    ldn r0, r0
+    cmpi r0, 0
+    brne .dict_pf_floor_done
+    mov r0, r11
+    csrw 0x27, r0
+.dict_pf_floor_done:
+    ldn r0, r15
+    addi r15, 8
     ret.l
 
 ; Validate an ALLOT target.  R0 is the proposed new HERE.  Active external
@@ -3102,7 +3213,10 @@ dict_target_preflight:
     subi r11, 2
     cmp r11, r0
     lbrcc dict_fault           ; target above guarded Bank-0 ceiling
-    ret.l
+    mov r11, r0
+    addi r11, 64
+    addi r11, 64
+    lbr .dict_pf_raise_floor
 
 ; A configured KDOS callback may THROW through a surrounding CATCH.  If no
 ; callback is installed, or if a broken callback returns, preserve the BIOS
@@ -3799,8 +3913,7 @@ w_dotS:
     ldi r1, 0x3C
     sep  r4
     ; depth
-    mov r1, r2
-    lsri r1, 1
+    csrr r1, 0x28                 ; DS_TOP = empty DSP for this context
     sub r1, r14
     lsri r1, 3
     mov r13, r1
@@ -3812,8 +3925,8 @@ w_dotS:
     ; Print bottom → top
     cmpi r13, 0
     breq ds_done
-    mov r11, r2
-    lsri r11, 1               ; dsp_init
+    csrr r0, 0x28
+    mov r11, r0                   ; dsp_init = DS_TOP
 ds_loop:
     subi r11, 8
     cmp r11, r14
@@ -7731,16 +7844,19 @@ w_to_r:
     ret.l
 
 ; R> (IMMEDIATE) — compile inline: pop return stack, push data stack
-;   Emits:  ldn r1, r15  (50 1F)
+;   Increment R15 before reading the old slot so popping at RS_TOP raises
+;   IVEC_STACK_FAULT (-6) before accessing unmapped memory at Bank 0's end.
+;   Emits:  mov r11, r15 (78 BF)
 ;           addi r15, 8  (62 F0 08)
+;           ldn r1, r11  (50 1B)
 ;           subi r14, 8  (67 E0 08)
 ;           str r14, r1  (54 E1)
-;   Total = 10 bytes
+;   Total = 12 bytes
 w_r_from:
-    ldi r1, 0x50
+    ldi r1, 0x78
     ldi64 r11, compile_byte
     call.l r11
-    ldi r1, 0x1F
+    ldi r1, 0xBF
     ldi64 r11, compile_byte
     call.l r11
     ldi r1, 0x62
@@ -7750,6 +7866,12 @@ w_r_from:
     ldi64 r11, compile_byte
     call.l r11
     ldi r1, 0x08
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x50
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x1B
     ldi64 r11, compile_byte
     call.l r11
     ldi r1, 0x67
@@ -11041,18 +11163,59 @@ w_fsload_found:
     addi r15, 24
 
     ; The two extents are read contiguously from R2/2.  Bound the complete
-    ; sector-rounded DMA footprint below the two FSLOAD state cells and the
-    ; deepest checked-I/O command frame before issuing either transfer.  This
-    ; prevents valid large media from wrapping Bank 0 or overwriting control
-    ; state.
+    ; sector-rounded DMA footprint below R15 - 256 (128B FSLOAD frame headroom
+    ; plus 128B STACK_RESERVE), below Core 0's RS zone when workers exist, and
+    ; below every active worker core's live stack zone before issuing either
+    ; transfer.
     ldi64 r10, var_mp64fs_primary_count
     ld.h r12, r10
     ldi64 r10, var_mp64fs_secondary_count
     ld.h r7, r10
     add r12, r7
     mov r7, r15
-    subi r7, 64
-    subi r7, 64
+    subi r7, 127
+    subi r7, 127
+    subi r7, 2
+    ldi64 r10, 0xFFFF_FF00_0000_0348  ; SysInfo NUM_FULL
+    ldn r0, r10
+    cmpi r0, 1
+    brle .fsload_cap_ready
+    mov r11, r2
+    ldi64 r10, 0x10000
+    sub r11, r10                      ; R2 - 64 KiB (Core 0 RS zone floor)
+    cmp r7, r11
+    brle .fsload_check_workers
+    mov r7, r11
+.fsload_check_workers:
+    ldi r9, 1
+.fsload_worker_loop:
+    cmp r9, r0
+    brcs .fsload_cap_ready
+    mov r11, r9
+    lsli r11, 3
+    ldi64 r10, worker_xt_table
+    add r10, r11
+    ldn r11, r10
+    cmpi r11, 0
+    breq .fsload_worker_next
+    mov r11, r9
+    addi r11, 1                       ; c + 1
+    lsli r11, 8
+    lsli r11, 8                       ; (c + 1) * 64 KiB
+    mov r10, r2
+    cmp r10, r11
+    brcc .fsload_worker_zero
+    sub r10, r11                      ; worker c zone bottom
+    cmp r7, r10
+    brle .fsload_worker_next
+    mov r7, r10
+    br .fsload_worker_next
+.fsload_worker_zero:
+    ldi r7, 0
+.fsload_worker_next:
+    inc r9
+    br .fsload_worker_loop
+.fsload_cap_ready:
     mov r9, r2
     lsri r9, 1
     cmp r7, r9
@@ -11061,6 +11224,31 @@ w_fsload_found:
     lsri r7, 9
     cmp r12, r7
     lbrgt w_fsload_too_large
+
+    ; Raise foreground RS_FLOOR to at least buffer_end + STACK_RESERVE before
+    ; DMA and save the previous floor on RSP so nested loads unwind in order.
+    mov r7, r12
+    lsli r7, 9                        ; total_sectors * 512
+    add r7, r9                        ; buffer_end
+    addi r7, 64
+    addi r7, 64                       ; buffer_end + 128
+    ldi64 r10, var_fg_rs_floor
+    ldn r0, r10                       ; old_floor
+    subi r15, 8
+    str r15, r0                       ; [RSP] = old_floor
+    cmp r7, r0
+    brle .fsload_rs_floor_set
+    str r10, r7
+    csrr r0, 0x20
+    cmpi r0, 0
+    brne .fsload_rs_floor_set
+    ldi64 r10, var_task_active
+    ldn r0, r10
+    cmpi r0, 0
+    brne .fsload_rs_floor_set
+    mov r0, r7
+    csrw 0x29, r0
+.fsload_rs_floor_set:
 
     ; ---- Read file data into buffer at R2/2 ----
     ; R1 = start_sector, R12 = sector_count, R13 = used_bytes
@@ -11242,8 +11430,21 @@ w_fsload_done:
     ldi r1, 0
     ldi64 r11, var_fsload_line
     str r11, r1
-    ; Clean up RSP (cur_ptr + remaining)
+    ; Clean up RSP (cur_ptr + remaining) and restore foreground RS_FLOOR
     addi r15, 16
+    ldn r0, r15
+    addi r15, 8
+    ldi64 r11, var_fg_rs_floor
+    str r11, r0
+    csrr r7, 0x20
+    cmpi r7, 0
+    brne .fsload_done_ret
+    ldi64 r11, var_task_active
+    ldn r7, r11
+    cmpi r7, 0
+    brne .fsload_done_ret
+    csrw 0x29, r0
+.fsload_done_ret:
     ret.l
 
 w_fsload_no_name:
@@ -11284,8 +11485,21 @@ w_fsload_too_large:
     ret.l
 
 w_fsload_data_io_error:
-    ; cur_ptr + remaining are the only live FSLOAD state cells here.
+    ; cur_ptr, remaining, and saved old_floor are the live FSLOAD RSP cells.
     addi r15, 16
+    ldn r0, r15
+    addi r15, 8
+    ldi64 r11, var_fg_rs_floor
+    str r11, r0
+    csrr r7, 0x20
+    cmpi r7, 0
+    brne .fsload_io_err_msg
+    ldi64 r11, var_task_active
+    ldn r7, r11
+    cmpi r7, 0
+    brne .fsload_io_err_msg
+    csrw 0x29, r0
+.fsload_io_err_msg:
     ldi64 r10, str_fsload_io_error
     ldi64 r11, print_str
     call.l r11
@@ -11924,8 +12138,25 @@ w_abort:
     ldi64 r11, worker_quit
     call.l r11                ; never returns
 .w_abort_core0:
-    mov r14, r2               ; reset DSP to ram_size
-    lsri r14, 1               ; DSP = ram_size / 2
+    ; Reset foreground RS_FLOOR to layout base and install foreground bounds
+    ; before moving R14 and R15.
+    ldi64 r11, var_fg_rs_floor_base
+    ldn r0, r11
+    ldi64 r11, var_fg_rs_floor
+    str r11, r0
+    csrw 0x29, r0
+    ldi64 r11, var_fg_ds_floor
+    ldn r0, r11
+    csrw 0x27, r0
+    ldi64 r11, var_fg_ds_top
+    ldn r0, r11
+    csrw 0x28, r0
+    ldi64 r11, var_fg_rs_top
+    ldn r0, r11
+    csrw 0x2A, r0
+    mov r11, r2               ; compute DSP in scratch so R14 moves in bounds
+    lsri r11, 1               ; DSP = ram_size / 2
+    mov r14, r11
     mov r15, r2               ; reset RSP to ram_size
     ldi64 r11, forth_quit     ; QUIT resets the EVALUATE depth
     call.l r11                ; jump to QUIT (never returns)
@@ -15279,6 +15510,95 @@ align_fault_handler:
     lbr fault_report
 div_zero_handler:
     ldi r9, 2
+    lbr fault_report
+
+; Stack-bounds fault handler (IVT slot 11).  Reads STK_STATUS (CSR 0x2B),
+; takes the return stack's cause first when both crossed, clamps R14 into
+; [max(DS_FLOOR - 8, 0), DS_TOP], records the fault in the per-core boot
+; arena table before invoking FAULT-XT!, and joins fault_report.
+stack_fault_handler:
+    ldi64 r3, .stack_fault_body
+    sep r3
+.stack_fault_body:
+    csrr r0, 0x2B                     ; STK_STATUS
+    mov r1, r0
+    andi r1, 0x08                     ; RS > RS_TOP (-6)
+    cmpi r1, 0
+    brne .sf_kind_rs_under
+    mov r1, r0
+    andi r1, 0x04                     ; RS < RS_FLOOR (-5)
+    cmpi r1, 0
+    brne .sf_kind_rs_over
+    mov r1, r0
+    andi r1, 0x02                     ; DS > DS_TOP (-4)
+    cmpi r1, 0
+    brne .sf_kind_ds_under
+    ldi r9, 4                         ; DS < DS_FLOOR (-3)
+    br .sf_clamp_ds
+.sf_kind_ds_under:
+    ldi r9, 5
+    br .sf_clamp_ds
+.sf_kind_rs_over:
+    ldi r9, 6
+    br .sf_clamp_ds
+.sf_kind_rs_under:
+    ldi r9, 7
+.sf_clamp_ds:
+    ; Clamp R14 into [max(DS_FLOOR - 8, 0), DS_TOP]
+    csrr r1, 0x28                     ; DS_TOP
+    cmp r14, r1
+    brle .sf_clamp_ds_lo
+    mov r14, r1
+.sf_clamp_ds_lo:
+    csrr r1, 0x27                     ; DS_FLOOR
+    cmpi r1, 8
+    brcc .sf_ds_lo_zero
+    subi r1, 8
+    br .sf_ds_lo_chk
+.sf_ds_lo_zero:
+    ldi r1, 0
+.sf_ds_lo_chk:
+    cmp r14, r1
+    brcs .sf_record
+    mov r14, r1
+.sf_record:
+    ; Record this stack fault in the boot arena before calling FAULT-XT!
+    ; Layout at var_stack_fault_base:
+    ;   +0: num_full
+    ;   +8 + COREID*32: {count, first_code, first_addr, first_pc}
+    ldi64 r11, var_stack_fault_base
+    ldn r11, r11
+    cmpi r11, 0
+    breq .sf_join
+    csrr r0, 0x20                     ; COREID
+    ldn r1, r11                       ; num_full
+    cmp r0, r1
+    brcs .sf_join                     ; COREID >= num_full
+    lsli r0, 5                        ; COREID * 32
+    addi r11, 8
+    add r11, r0                       ; entry ptr
+    ldn r1, r11                       ; count
+    cmpi r1, 0
+    brne .sf_rec_inc
+    ; First stack fault on this core: record code, TRAP_ADDR, saved PC
+    mov r0, r9
+    lsli r0, 3
+    ldi64 r7, fault_codes
+    add r7, r0
+    ldn r0, r7                        ; throw code
+    mov r7, r11
+    addi r7, 8
+    str r7, r0                        ; first_code
+    csrr r0, 0x25                     ; TRAP_ADDR
+    addi r7, 8
+    str r7, r0                        ; first_addr
+    ldn r0, r15                       ; saved PC from trap frame
+    addi r7, 8
+    str r7, r0                        ; first_pc
+.sf_rec_inc:
+    inc r1
+    str r11, r1                       ; count++
+.sf_join:
 
 fault_report:
     ; The fault may have hit inside a SEP routine, so move to R3 as the
@@ -15342,8 +15662,11 @@ fault_report:
     ldn r10, r7
     ldi64 r11, print_str
     call.l r11                        ; the fault name
-    cmpi r9, 1                        ; an alignment fault names TRAP_ADDR
-    brne .fault_pc
+    cmpi r9, 1                        ; alignment (1) and stack faults (4..7) name TRAP_ADDR
+    breq .fault_print_addr
+    cmpi r9, 4
+    brcc .fault_pc
+.fault_print_addr:
     mov r1, r13
     ldi64 r11, print_fault_hex64
     call.l r11
@@ -15390,9 +15713,10 @@ fault_recover:
 ; and returns to its idle loop.
 worker_quit:
     mov r15, r2                       ; RSP = zone top
-    mov r14, r2
-    ldi64 r11, 0x8000
-    sub r14, r11                      ; DSP = zone top - 0x8000
+    mov r11, r2
+    ldi64 r12, 0x8000
+    sub r11, r12
+    mov r14, r11                      ; DSP = zone top - 0x8000 (via scratch)
     ldi64 r11, var_quit_xt
     ldn r11, r11
     cmpi r11, 0
@@ -15413,11 +15737,60 @@ fault_names:
     .dq str_fault_align
     .dq str_fault_divzero
     .dq str_fault_task_refused
+    .dq str_fault_ds_overflow
+    .dq str_fault_ds_underflow
+    .dq str_fault_rs_overflow
+    .dq str_fault_rs_underflow
 fault_codes:
     .dq 0xFFFFFFFFFFFFFFEB            ; -21 unsupported operation
     .dq 0xFFFFFFFFFFFFFFE9            ; -23 address alignment exception
     .dq 0xFFFFFFFFFFFFFFF6            ; -10 division by zero
     .dq 0xFFFFFFFFFFFFFFEB            ; -21: PAUSE or TASK-YIELD refused
+    .dq 0xFFFFFFFFFFFFFFFD            ; -3 data stack overflow
+    .dq 0xFFFFFFFFFFFFFFFC            ; -4 data stack underflow
+    .dq 0xFFFFFFFFFFFFFFFB            ; -5 return stack overflow
+    .dq 0xFFFFFFFFFFFFFFFA            ; -6 return stack underflow
+
+; STACK-FLOOR! ( addr -- )  set core 0 foreground DS_FLOOR (record + live CSR)
+w_stack_floor_store:
+    ldn r1, r14
+    addi r14, 8
+    ldi64 r11, var_fg_ds_floor
+    str r11, r1
+    csrr r0, 0x20
+    cmpi r0, 0
+    brne .sfs_done
+    ldi64 r11, var_task_active
+    ldn r0, r11
+    cmpi r0, 0
+    brne .sfs_done
+    csrw 0x27, r1
+.sfs_done:
+    ret.l
+
+; STACK-BOUNDS@ ( -- ds-floor ds-top rs-floor rs-top )
+w_stack_bounds_fetch:
+    csrr r0, 0x27
+    subi r14, 8
+    str r14, r0
+    csrr r0, 0x28
+    subi r14, 8
+    str r14, r0
+    csrr r0, 0x29
+    subi r14, 8
+    str r14, r0
+    csrr r0, 0x2A
+    subi r14, 8
+    str r14, r0
+    ret.l
+
+; STACK-FAULT-BASE ( -- addr )  boot-arena per-full-core stack-fault record table
+w_stack_fault_base:
+    ldi64 r11, var_stack_fault_base
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1
+    ret.l
 
 ; print_fault_hex64: R1 -> 16 hex chars.  Clobbers R0, R1, R7, and R11;
 ;   the value waits on the return stack while the high half prints.
@@ -15884,6 +16257,27 @@ w_pause:
     ldi64 r11, var_task0_rsp
     str r11, r15
 
+    ; ---- Install target slot's stack bounds before moving R14 and R15 ----
+    mov r1, r7
+    subi r1, 1
+    lsli r1, 3
+    ldi64 r11, task_slot_dstack_floors
+    add r11, r1
+    ldn r0, r11
+    csrw 0x27, r0
+    ldi64 r11, task_slot_dstack_tops
+    add r11, r1
+    ldn r0, r11
+    csrw 0x28, r0
+    ldi64 r11, task_slot_rstack_floors
+    add r11, r1
+    ldn r0, r11
+    csrw 0x29, r0
+    ldi64 r11, task_slot_rstack_tops
+    add r11, r1
+    ldn r0, r11
+    csrw 0x2A, r0
+
     ; ---- Load target task context ----
     ; DSP: var_task_dsps[r7]
     ldi64 r11, var_task_dsps
@@ -15949,6 +16343,20 @@ pause_yield_handler:
     str r11, r15                ; var_task_rsps[r7] = R15
 .pause_task_done:
 
+    ; ---- Install foreground stack bounds before restoring Task 0 pointers ----
+    ldi64 r11, var_fg_ds_floor
+    ldn r0, r11
+    csrw 0x27, r0
+    ldi64 r11, var_fg_ds_top
+    ldn r0, r11
+    csrw 0x28, r0
+    ldi64 r11, var_fg_rs_floor
+    ldn r0, r11
+    csrw 0x29, r0
+    ldi64 r11, var_fg_rs_top
+    ldn r0, r11
+    csrw 0x2A, r0
+
     ; ---- Restore Task 0 ----
     ldi64 r11, var_task0_rsp
     ldn r15, r11
@@ -15961,7 +16369,7 @@ pause_yield_handler:
     ldn r3, r15
     addi r15, 8
     sep r3                    ; PSEL←3, R20 freezes, Task 0 resumes
-    br pause_yield_handler    ; re-entry trampoline
+    lbr pause_yield_handler   ; re-entry trampoline
 
 ; TASK-YIELD ( -- )  yield from any background task back to Task 0
 ;   Called by Tasks 1–3 via call.l (dictionary dispatch).  The SEP R20
@@ -16042,11 +16450,19 @@ task_setup_slot:
     str r11, r12
     ret.l
 
-; Stack top address tables for slots 1–3
+; Stack floor and top address tables for slots 1–3
+task_slot_dstack_floors:
+    .dq task1_dstack_floor
+    .dq task2_dstack_floor
+    .dq task3_dstack_floor
 task_slot_dstack_tops:
     .dq task1_dstack_top
     .dq task2_dstack_top
     .dq task3_dstack_top
+task_slot_rstack_floors:
+    .dq task1_rstack_floor
+    .dq task2_rstack_floor
+    .dq task3_rstack_floor
 task_slot_rstack_tops:
     .dq task1_rstack_top
     .dq task2_rstack_top
@@ -16354,14 +16770,27 @@ secondary_core_entry:
     ldi64 r3, .secondary_core_body
     sep r3
 .secondary_core_body:
-    ; ---- Set per-core stacks ----
-    ; Boot left this core's zone top in R2.
-    ; RSP = R2 (return stack at top of zone)
-    mov r15, r2
-    ; DSP = R2 - 0x8000 (data stack in lower half of zone)
-    mov r14, r2
+    ; ---- Set per-core stack bounds and stacks ----
+    ; Boot left this worker's 64 KiB zone top Z in R2:
+    ;   DS = [Z - 64 KiB + 128, Z - 32 KiB], RS = [Z - 32 KiB + 128, Z].
+    ; Write bounds before moving R15 and R14 (R14 via scratch).
+    mov r1, r2
+    ldi64 r11, 0x10000
+    sub r1, r11                       ; Z - 64 KiB
+    ldi r7, 128
+    add r1, r7                        ; DS_FLOOR = Z - 64 KiB + 128
+    csrw 0x27, r1
+    mov r1, r2
     ldi64 r11, 0x8000
-    sub r14, r11
+    sub r1, r11                       ; DS_TOP = Z - 32 KiB
+    csrw 0x28, r1
+    mov r11, r1                       ; keep Z - 32 KiB for R14
+    add r1, r7                        ; RS_FLOOR = Z - 32 KiB + 128
+    csrw 0x29, r1
+    mov r1, r2                        ; RS_TOP = Z
+    csrw 0x2A, r1
+    mov r15, r2
+    mov r14, r11
 
     ; ---- Set up UART base and subroutine pointers (for any I/O) ----
     ; [Phase 5] R4/R5/R6 point to SEP-dispatched routines. Each core
@@ -16416,11 +16845,12 @@ secondary_idle_loop:
     ; R11 points to our worker_xt slot — save it on return stack
     ; (push BEFORE reset so we can place it at the very bottom of RSP)
 
-    ; Reset stacks before executing worker XT
+    ; Reset stacks before executing worker XT (compute DSP in scratch)
     mov r15, r2                         ; RSP = zone top
-    mov r14, r2
-    ldi64 r11, 0x8000
-    sub r14, r11                        ; DSP = zone top - 0x8000
+    mov r11, r2
+    ldi64 r12, 0x8000
+    sub r11, r12
+    mov r14, r11                        ; DSP = zone top - 0x8000
 
     ; Re-compute our worker_xt slot address (R11 was clobbered above)
     csrr r1, 0x20                       ; core ID
@@ -26538,12 +26968,39 @@ d_reloc_cap:
 
 ; The whole pending signal mask appends after it.
 ; === IPI-PENDING ===
-latest_entry:
 d_ipi_pending:
     .dq d_reloc_cap
     .db 11
     .ascii "IPI-PENDING"
     ldi64 r11, w_ipi_pending
+    call.l r11
+    ret.l
+
+; === STACK-FLOOR! ===
+d_stack_floor_store:
+    .dq d_ipi_pending
+    .db 12
+    .ascii "STACK-FLOOR!"
+    ldi64 r11, w_stack_floor_store
+    call.l r11
+    ret.l
+
+; === STACK-BOUNDS@ ===
+d_stack_bounds_fetch:
+    .dq d_stack_floor_store
+    .db 13
+    .ascii "STACK-BOUNDS@"
+    ldi64 r11, w_stack_bounds_fetch
+    call.l r11
+    ret.l
+
+; === STACK-FAULT-BASE ===
+latest_entry:
+d_stack_fault_base:
+    .dq d_stack_bounds_fetch
+    .db 16
+    .ascii "STACK-FAULT-BASE"
+    ldi64 r11, w_stack_fault_base
     call.l r11
     ret.l
 
@@ -26594,6 +27051,18 @@ var_dict_index_notify_xt:
     .dq 0
 var_crc_owner_base:
     .dq 0                         ; topology-sized records begin at dict_free
+var_stack_fault_base:
+    .dq 0                         ; topology-sized stack-fault records in boot arena
+var_fg_ds_floor:
+    .dq 0                         ; core 0 foreground DS_FLOOR
+var_fg_ds_top:
+    .dq 0                         ; core 0 foreground DS_TOP
+var_fg_rs_floor:
+    .dq 0                         ; core 0 foreground active RS_FLOOR
+var_fg_rs_top:
+    .dq 0                         ; core 0 foreground RS_TOP
+var_fg_rs_floor_base:
+    .dq 0                         ; core 0 foreground layout RS_FLOOR
 var_crypto_owner_core:
     .dq 0xFFFFFFFFFFFFFFFF        ; UINT64_MAX means unowned
 var_crypto_owner_task:
@@ -26807,8 +27276,11 @@ var_task_rsps:
 var_task0_rsp:
     .dq 0                             ; Task 0 saved RSP (during PAUSE)
 
-; Task 1 dedicated stacks — 256 bytes each (32 cells)
+; Task 1 dedicated stacks — 384 bytes each (16-cell reserve + 32 usable cells)
 task1_dstack:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+task1_dstack_floor:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
@@ -26817,12 +27289,18 @@ task1_dstack_top:
 task1_rstack:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
+task1_rstack_floor:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
 task1_rstack_top:
 
-; Task 2 dedicated stacks — 256 bytes each (32 cells)
+; Task 2 dedicated stacks — 384 bytes each (16-cell reserve + 32 usable cells)
 task2_dstack:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+task2_dstack_floor:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
@@ -26831,18 +27309,27 @@ task2_dstack_top:
 task2_rstack:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
+task2_rstack_floor:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
 task2_rstack_top:
 
-; Task 3 dedicated stacks — 256 bytes each (32 cells)
+; Task 3 dedicated stacks — 384 bytes each (16-cell reserve + 32 usable cells)
 task3_dstack:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+task3_dstack_floor:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
 task3_dstack_top:
 task3_rstack:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+    .dq 0, 0, 0, 0, 0, 0, 0, 0
+task3_rstack_floor:
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
     .dq 0, 0, 0, 0, 0, 0, 0, 0
@@ -26889,12 +27376,6 @@ str_colon_space:
     .asciiz ": "
 str_compile_only:
     .asciiz "compile-only word\n"
-str_stack_underflow:
-    .asciiz "Stack underflow\n"
-str_stack_overflow:
-    .asciiz "Stack overflow\n"
-str_rstack_overflow:
-    .asciiz "Return stack overflow\n"
 str_eval_depth:
     .asciiz "EVALUATE depth limit exceeded\n"
 str_eval_length:
@@ -26946,6 +27427,14 @@ str_fault_align:
     .asciiz "\n*** ALIGNMENT FAULT @ "
 str_fault_divzero:
     .asciiz "\n*** DIVIDE BY ZERO"
+str_fault_ds_overflow:
+    .asciiz "\n*** DATA STACK OVERFLOW @ "
+str_fault_ds_underflow:
+    .asciiz "\n*** DATA STACK UNDERFLOW @ "
+str_fault_rs_overflow:
+    .asciiz "\n*** RETURN STACK OVERFLOW @ "
+str_fault_rs_underflow:
+    .asciiz "\n*** RETURN STACK UNDERFLOW @ "
 str_fault_pc:
     .asciiz " PC="
 str_fault_core:
@@ -26987,7 +27476,7 @@ ivt_table:
     .dq ipi_handler                  ; [8] IPI — inter-processor interrupt
     .dq 0                            ; [9] reserved
     .dq 0                            ; [10] reserved
-    .dq 0                            ; [11] reserved
+    .dq stack_fault_handler          ; [11] STACK FAULT
     .dq 0                            ; [12] reserved
     .dq 0                            ; [13] reserved
     .dq 0                            ; [14] reserved

@@ -199,13 +199,38 @@ VARIABLE A-PREV       \ previous free-list node (0 = update HEAP-FREE)
 VARIABLE A-CURR       \ current free-list node being examined
 VARIABLE A-SIZE       \ requested allocation size (rounded)
 
-\ -- Stack-proximity guard constant --
-4096 CONSTANT HEAP-GUARD   \ minimum gap between heap top and stack bottom
+\ -- Stack-proximity guard constants and BIOS stack-fault record --
+4096 CONSTANT HEAP-GUARD     \ minimum gap between heap top and stack bottom
+128  CONSTANT STACK-RESERVE  \ 16-cell reserve below every hardware stack floor
+STACK-FAULT-BASE CONSTANT STACK-FAULT-RECORD
+VARIABLE HEAP-END            \ exclusive top of Bank-0 heap (MEM-SIZE/2 - HEAP-GUARD)
 
 \ Late Bank-0 source compilation grows the dictionary after the system heap
 \ is initialised.  Keep that dictionary reserve ahead of every persistent heap
 \ allocation; graphics.f currently uses a little over 18 KiB of it.
 32768 CONSTANT LATE-DICT-RESERVE
+
+\ (_HEAP-FLOOR-ADDR) ( -- floor )
+\   Compute core 0 foreground DS_FLOOR from the Bank-0 heap state:
+\   if the last free block reaches HEAP-END, its start + /ALLOC-HDR + STACK-RESERVE;
+\   otherwise HEAP-END + STACK-RESERVE.
+: (_HEAP-FLOOR-ADDR)  ( -- floor )
+    HEAP-END @ STACK-RESERVE +
+    HEAP-FREE @
+    BEGIN DUP WHILE
+        DUP @ 0= IF
+            DUP DUP 8 + @ + /ALLOC-HDR +
+            HEAP-END @ = IF
+                NIP /ALLOC-HDR + STACK-RESERVE + EXIT
+            THEN
+            DROP EXIT
+        THEN
+        @
+    REPEAT
+    DROP ;
+
+: (_HEAP-SYNC-FLOOR)  ( -- )
+    (_HEAP-FLOOR-ADDR) STACK-FLOOR! ;
 
 \ HEAP-SETUP ( -- )  initialise the heap above HERE
 \   Leaves LATE-DICT-RESERVE bytes above HERE for late Bank-0 dictionary growth,
@@ -215,7 +240,7 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
     TALIGN
     HERE LATE-DICT-RESERVE + HEAP-BASE !
     \ Heap end = data-stack bottom - 4096 guard
-    MEM-SIZE 2 / 4096 -   ( heap-end )
+    MEM-SIZE 2 / HEAP-GUARD - DUP HEAP-END !  ( heap-end )
     HEAP-BASE @ -          ( available-bytes )
     /ALLOC-HDR -           ( usable size for first block )
     DUP 64 < ABORT" Heap too small"
@@ -224,7 +249,8 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
     HEAP-BASE @ 8 + !            \ size = available
     0 HEAP-BASE @ 16 + !         \ magic = 0 (free)
     HEAP-BASE @ HEAP-FREE !      \ free list head
-    1 HEAP-INIT ! ;
+    1 HEAP-INIT !
+    (_HEAP-SYNC-FLOOR) ;
 
 \ (LINK-PREV!) ( addr -- )
 \   Set previous node's next field (or HEAP-FREE) to addr.
@@ -239,6 +265,19 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
 \   own scratch on HEAP-LOCK (§1.12a).  See §8.1 for the contract.
 : ?CORE0  ( -- )
     COREID 0<> ABORT" core-0 only: use ARENA-ALLOT on secondary cores" ;
+
+\ (_ALLOC-NEXT-FLOOR) ( -- floor )
+\   Foreground DS_FLOOR that would follow granting A-SIZE from A-CURR.
+: (_ALLOC-NEXT-FLOOR)  ( -- floor )
+    A-CURR @ DUP 8 + @ + /ALLOC-HDR + HEAP-END @ = IF
+        A-CURR @ 8 + @ A-SIZE @ - /ALLOC-HDR 16 + >= IF
+            A-CURR @ /ALLOC-HDR + A-SIZE @ + /ALLOC-HDR + STACK-RESERVE +
+        ELSE
+            HEAP-END @ STACK-RESERVE +
+        THEN
+    ELSE
+        A-CURR @ /ALLOC-HDR + A-SIZE @ + STACK-RESERVE +
+    THEN ;
 
 \ (BANK0-ALLOCATE) ( u -- addr ior )
 \   Allocate u bytes from Bank 0 heap.  Returns address and 0 on success,
@@ -260,10 +299,9 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
         A-CURR @ 0= IF  0 -1 EXIT  THEN      \ OOM
         A-CURR @ 8 + @                         ( block-size )
         A-SIZE @ >= IF
-            \ Stack-proximity guard: block-end must stay below SP
-            A-CURR @ /ALLOC-HDR + A-SIZE @ +  ( blk-end )
-            SP@ >= IF
-                \ This block would collide with the stack — reject
+            \ Stack-proximity guard: proposed floor must stay below SP
+            (_ALLOC-NEXT-FLOOR) SP@ 16 - > IF
+                \ Granting this block would push DS_FLOOR past SP — reject
                 0 -1 EXIT
             THEN
             \ Found a big enough block
@@ -282,6 +320,7 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
                 A-CURR @ @  (LINK-PREV!)            \ prev → curr.next
             THEN
             ALLOC-MAGIC A-CURR @ 16 + !              \ stamp allocated canary
+            (_HEAP-SYNC-FLOOR)
             A-CURR @ /ALLOC-HDR +  0  EXIT          \ return user addr + success
         THEN
         \ Block too small — advance
@@ -339,7 +378,7 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
             0 A-CURR @ !                            \ block.next = 0
             A-PREV @ 0= IF  A-CURR @ HEAP-FREE !
             ELSE  A-CURR @ A-PREV @ !  THEN
-            (COALESCE) EXIT
+            (COALESCE) (_HEAP-SYNC-FLOOR) EXIT
         THEN
         A-CURR @ OVER > IF
             \ Insert before curr
@@ -347,7 +386,7 @@ VARIABLE A-SIZE       \ requested allocation size (rounded)
             A-CURR !                                \ A-CURR = block
             A-PREV @ 0= IF  A-CURR @ HEAP-FREE !
             ELSE  A-CURR @ A-PREV @ !  THEN
-            (COALESCE) EXIT
+            (COALESCE) (_HEAP-SYNC-FLOOR) EXIT
         THEN
         \ Advance
         A-CURR @ A-PREV !
@@ -380,8 +419,17 @@ VARIABLE R-NEW     \ new requested size (rounded)
             A-CURR @ 8 + @  /ALLOC-HDR +   ( avail )
             R-NEW @ R-OLD @ -              ( avail need )
             2DUP >= IF
-                \ Enough — absorb the free block
+                \ Enough — guard proposed floor before absorbing top free block
                 2DROP
+                A-CURR @ DUP 8 + @ + /ALLOC-HDR + HEAP-END @ = IF
+                    R-OLD @ /ALLOC-HDR + A-CURR @ 8 + @ + R-NEW @ -
+                    /ALLOC-HDR 16 + >= IF
+                        R-BLK @ /ALLOC-HDR + R-NEW @ + /ALLOC-HDR + STACK-RESERVE +
+                    ELSE
+                        HEAP-END @ STACK-RESERVE +
+                    THEN
+                    SP@ 32 - > IF FALSE EXIT THEN
+                THEN
                 A-CURR @ @  (LINK-PREV!)
                 \ block.size = old + header + free.size
                 R-OLD @ /ALLOC-HDR + A-CURR @ 8 + @ +
@@ -397,6 +445,7 @@ VARIABLE R-NEW     \ new requested size (rounded)
                     /ALLOC-HDR + (BANK0-FREE)  \ free the remnant
                 ELSE DROP
                 THEN
+                (_HEAP-SYNC-FLOOR)
                 TRUE EXIT
             ELSE  2DROP FALSE EXIT
             THEN
@@ -480,36 +529,14 @@ VARIABLE R-NEW     \ new requested size (rounded)
     REPEAT
     DROP ;
 
-\ (HEAP-TOP) ( -- addr )  highest occupied byte + 1 across all alloc'd blocks
-\   Walk free list to find the block whose end is closest to the stack.
-\   The real top = address of the last allocated region's end.
-\   Approximation: HEAP-BASE + total-heap-size (MEM-SIZE/2 - 4096 gap).
-\   For the guard check we use a simpler metric: the candidate block's
-\   end address must not intrude into SP@ - HEAP-GUARD.
-
-\ HEAP-CHECK ( -- flag )  true if heap is safely below data stack
-: HEAP-CHECK  ( -- flag )
-    HEAP-INIT @ 0= IF HEAP-SETUP THEN
-    \ Walk all free blocks, find the highest block-end address
-    \ Heap top = max(each-free-block + header + size) or HEAP-BASE if empty
-    HEAP-BASE @   HEAP-FREE @
-    BEGIN
-        DUP 0<> WHILE
-        DUP DUP 8 + @ + /ALLOC-HDR +   ( best curr blk-end )
-        ROT MAX SWAP                    ( best' curr )
-        @                               ( best' next )
-    REPEAT
-    DROP                                ( heap-top-estimate )
-    SP@ < ;                              ( flag: heap below stack )
-
-\ .HEAP ( -- ) show heap summary
+\ .HEAP ( -- ) show heap summary and active foreground data-stack floor
 : .HEAP  ( -- )
     HEAP-INIT @ 0= IF HEAP-SETUP THEN
     ."  Heap: base=" HEAP-BASE @ .
     ."   free=" HEAP-FREE-BYTES . ."  bytes"
     ."   blocks=" HEAP-FRAG .
     ."   largest=" HEAP-LARGEST .
-    ."   safe=" HEAP-CHECK IF ." yes" ELSE ." NO" THEN CR ;
+    ."   floor=" STACK-BOUNDS@ DROP DROP DROP . CR ;
 
 \ HEAP-VERIFY ( -- flag )
 \   Walk the free list and verify structural integrity:
@@ -701,11 +728,15 @@ _TASK-HANDLERS 4 CELLS 0 FILL
 
 ' _KDOS-DICT-FAULT DICT-FAULT-XT!
 
-\ BIOS instruction-fault handlers call this hook with a standard throw code:
-\ -21 illegal instruction, -23 alignment fault, -10 divide by zero.  Inside a
-\ CATCH the fault unwinds like any THROW.  Outside one, return so BIOS reports
-\ the fault and recovers the prompt or worker core.
+\ BIOS fault handlers call this hook with a standard throw code:
+\ -21 illegal instruction, -23 alignment fault, -10 divide by zero,
+\ -3 data stack overflow, -4 data stack underflow, -5 return stack overflow,
+\ -6 return stack underflow.  Inside a CATCH, -3/-4/-5/-10/-21/-23 unwind
+\ like any THROW.  Return stack underflow (-6) returns without throwing
+\ because the CATCH frames above RS_TOP have already been popped; BIOS
+\ reports the fault and recovers the prompt or worker core.
 : _KDOS-FAULT  ( code -- )
+    DUP -6 = IF DROP EXIT THEN
     HANDLER @ IF THROW THEN DROP ;
 
 ' _KDOS-FAULT FAULT-XT!
@@ -2696,9 +2727,10 @@ _DICT-INDEX-INIT
 \
 \    System RAM (Bank 0, 1 MiB):
 \      0x00000 .. dict_free   BIOS code + dictionary
-\      dict_free .. kernel-data-end  topology-sized CRC owner records
+\      dict_free .. kernel-data-end  topology-sized CRC owner and stack-fault records
 \      kernel-data-end .. ~0x7F000   KDOS dictionary + system heap
-\      0x80000 .. 0xFFFFF     Stacks (data + return)
+\      0x80000 downward       Data stack (grows down toward heap floor)
+\      0x100000 downward      Return stack (0xF0000..0x100000 with workers)
 \
 \    External RAM (capacity reported by hardware, at EXT-MEM-BASE):
 \      EXT-MEM-BASE .. U-DICT-BASE           kernel/loader objects made earlier

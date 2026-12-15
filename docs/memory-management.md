@@ -153,7 +153,7 @@ FREE                        \ return to free list
 | `HEAP-FREE-BYTES` | `( -- u )` | Total free bytes across all fragments |
 | `HEAP-FRAG` | `( -- n )` | Number of free-list nodes (fragmentation = n−1) |
 | `HEAP-LARGEST` | `( -- u )` | Size of the largest contiguous free block |
-| `HEAP-CHECK` | `( -- flag )` | True if heap hasn't collided with the data stack |
+| `.HEAP` | `( -- )` | Print heap summary including the active foreground `DS_FLOOR` |
 
 **When to use:** objects with independent lifetimes, growable buffers
 (via `RESIZE`), anything that doesn't fit the arena or dictionary model.
@@ -804,7 +804,7 @@ atomicity gap rather than an implied rollback guarantee.
 | `.XMEM` | XMEM base, size, used, free |
 | `.ARENA` | Per-arena: base, size, used, free, source name |
 | `.USERLAND` | Userland mode, base, used, free |
-| `HEAP-CHECK` | True if heap hasn't collided with data stack |
+| `STACK-BOUNDS@` | Read the active context's four hardware stack bounds (`ds-floor ds-top rs-floor rs-top`) |
 | `HEAP-FRAG` | Number of free-list fragments |
 
 ---
@@ -1005,16 +1005,19 @@ When debugging memory issues, use this sequence:
 
 ```forth
 .MEM                   \ overview: dict, heap, HBW, XMEM, buffers, stack
-.HEAP                  \ heap detail: fragmentation, largest block, safety
-HEAP-CHECK .           \ 1 = safe, 0 = heap/stack collision
+.HEAP                  \ heap detail: fragmentation, largest block, active DS_FLOOR
+STACK-BOUNDS@ . . . .  \ active rs-top, rs-floor, ds-top, ds-floor
 HEAP-FRAG .            \ 1 = perfect, higher = fragmented
 my-arena .ARENA        \ per-arena utilisation
 .USERLAND              \ userland dict usage
 ```
 
-If `HEAP-CHECK` returns false, the heap has grown into the data stack.
-This is unrecoverable — reboot, allocate less, or use arenas in XMEM/
-HBW to move pressure off Bank 0.
+Hardware stack bounds enforce the heap/stack boundary on every push:
+`HEAP-SETUP`, `(BANK0-ALLOCATE)`, `(BANK0-FREE)`, and `(BANK0-RESIZE)` update
+core 0 foreground `DS_FLOOR` via `STACK-FLOOR!` to the live Bank-0 heap top
+plus `/ALLOC-HDR` plus `STACK-RESERVE` (128 bytes), and `(BANK0-ALLOCATE)`
+refuses any allocation whose new floor would pass `SP@`. Crossing `DS_FLOOR`
+traps immediately with `-3` before reaching live heap memory.
 
 If `HEAP-FRAG` is growing over time, you have a fragmentation problem.
 Switch the affected workload to arenas — arenas cannot fragment.

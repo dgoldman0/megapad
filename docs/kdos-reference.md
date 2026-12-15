@@ -172,11 +172,17 @@ foreground's stack while `TASK-ID` still reports the task, also after
 
 KDOS installs `_KDOS-FAULT` with the BIOS `FAULT-XT!`, so machine faults are
 exceptions too. An illegal instruction throws -21, an alignment fault -23,
-and a divide by zero -10, to the innermost `CATCH` of the faulting context,
-and `'` or `[']` of a name the dictionary does not hold throws -13 after
-printing an undefined word's message.
-A checked load that hits one returns `EVAL-S-THROW` with the code in
-`EVAL-THROW`. Outside any `CATCH` the hook returns, and the BIOS prints its
+a divide by zero -10, a data stack overflow -3, a data stack underflow -4,
+and a return stack overflow -5 to the innermost `CATCH` of the faulting
+context; `'` or `[']` of a name the dictionary does not hold throws -13 after
+printing an undefined word's message. Return stack underflow (-6) returns
+without throwing because every `CATCH` frame of that context has already been
+popped, so the BIOS prints its one-line fault report and recovers. The BIOS
+also records every stack fault per full core in the boot-arena table named by
+the KDOS constant `STACK-FAULT-RECORD` (`STACK-FAULT-BASE`) before invoking
+`_KDOS-FAULT`, so caught faults remain observable.
+A checked load that hits a catchable fault returns `EVAL-S-THROW` with the code
+in `EVAL-THROW`. Outside any `CATCH` the hook returns, and the BIOS prints its
 one-line fault report and recovers the prompt or the worker core
 ([bios-forth.md](bios-forth.md#instruction-faults)).
 
@@ -1018,9 +1024,10 @@ userland zone.  System words remain accessible.
 
 | Region | Address Range | Contents |
 |--------|--------------|----------|
-| System RAM | `0x00000 .. HERE` | BIOS + KDOS core dictionary |
-| System heap | cold aligned `HERE+32 KiB .. 0x7F000` | Explicit Bank 0 `DMA-ALLOCATE` / `DMA-FREE` blocks |
-| Stacks | `0x80000 .. 0xFFFFF` | Data stack + return stack |
+| System RAM | `0x00000 .. HERE` | BIOS + boot arena (CRC owners, stack-fault records) + KDOS core dictionary |
+| System heap | cold aligned `HERE+32 KiB .. 0x7F000` | Explicit Bank 0 `DMA-ALLOCATE` / `DMA-FREE` blocks; live top + `/ALLOC-HDR` + `STACK-RESERVE` sets foreground `DS_FLOOR` via `STACK-FLOOR!` |
+| Data stack | `0x80000` downward | Grows down toward foreground `DS_FLOOR` (hardware-checked) |
+| Return stack | `0x100000` downward | `0x80080..0x100000` on 1 core; `0xF0080..0x100000` with workers (worker zones sit at `0xC0000..0xF0000`) |
 | BIOS dictionary index | `EXT-MEM-BASE .. index-end` | First capacity-derived open-addressed table; 1 MiB/65,536 slots in the canonical 128 MiB arrangement. Larger tables come from general XMEM as the dictionary grows. |
 | Other pre-init XMEM | `index-end .. U-DICT-BASE` | Persistent kernel objects and reclaimable loader buffers allocated before the partition |
 | Userland dict | `U-DICT-BASE .. U-DICT-LIMIT` | User word definitions + data; inclusive base, exclusive limit |

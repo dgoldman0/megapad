@@ -54,7 +54,10 @@ essential first step.
 | `2ROT` | `( a b c d e f -- c d e f a b )` | Rotate the third pair to the top. |
 | `PICK` | `( xn ... x0 n -- xn ... x0 xn )` | Copy the *n*-th item (0 = top) to the top. |
 | `ROLL` | `( xu xu-1 ... x0 u -- xu-1 ... x0 xu )` | Remove the *u*-th item and move it to the top. `0 ROLL` is a no-op, `1 ROLL` is `SWAP`, and `2 ROLL` is `ROT`. |
-| `DEPTH` | `( -- n )` | Number of items currently on the stack. |
+| `DEPTH` | `( -- n )` | Number of items currently on the data stack (derived from `DS_TOP`, accurate in core 0 foreground, background slots, and worker cores). |
+| `STACK-FLOOR!` | `( addr -- )` | Set core 0 foreground `DS_FLOOR` in the BIOS foreground record and, when core 0 foreground is executing, in CSR `0x27`. Used by KDOS to track the Bank-0 heap top. |
+| `STACK-BOUNDS@` | `( -- ds-floor ds-top rs-floor rs-top )` | Read the running context's active hardware stack-bound CSRs (`0x27`–`0x2A`). |
+| `STACK-FAULT-BASE` | `( -- addr )` | Address of the boot-arena per-full-core stack-fault record table (`+0`: `num_full`; `+8 + core * 32`: `{count, first_code, first_addr, first_pc}`). |
 
 **Example — swapping and duplicating:**
 ```forth
@@ -678,10 +681,15 @@ line and recovers instead of restarting the machine:
 *** ALIGNMENT FAULT @ 0000000000000001 PC=000000000000224C CORE=00
 *** DIVIDE BY ZERO PC=0000000000001330 CORE=00
 *** PAUSE OR TASK-YIELD REFUSED PC=000000000000F3A1 CORE=01
+*** DATA STACK OVERFLOW @ 000000000006B078 PC=0000000000014200 CORE=00
+*** DATA STACK UNDERFLOW @ 0000000000080008 PC=000000000000155C CORE=00
+*** RETURN STACK OVERFLOW @ 0000000000080078 PC=0000000000014210 CORE=00
+*** RETURN STACK UNDERFLOW @ 0000000000100008 PC=0000000000063093 CORE=00
 ```
 
-`PC` is the address after the faulting instruction; the alignment fault
-also gives the misaligned address. Illegal instructions include reserved
+`PC` is the address after the faulting instruction; alignment faults and the
+four hardware stack faults also give `TRAP_ADDR` (the misaligned address or
+the stack pointer that crossed its bound). Illegal instructions include reserved
 `FC` encodings, a floating-point operation that uses a reserved `FPCSR.RM`,
 the unassigned prefixes F7, FD and FE, the permanently illegal FF, and tile
 operations a format does not admit (`docs/floating-point.md`). The BIOS
@@ -689,7 +697,8 @@ executes FF on purpose where `PAUSE` or `TASK-YIELD` cannot run (see
 Cooperative Multitasking), and the report names that refusal; it is an
 illegal instruction all the same, with the same code.
 
-Before reporting, the BIOS calls the callback installed with `FAULT-XT!`
+Before reporting (and after recording a stack fault in the boot-arena table at
+`STACK-FAULT-BASE`), the BIOS calls the callback installed with `FAULT-XT!`
 `( xt -- )`, if any, with the fault's standard throw code on the data
 stack:
 
@@ -698,6 +707,10 @@ stack:
 | Illegal instruction | -21 (unsupported operation) |
 | Alignment fault | -23 (address alignment exception) |
 | Divide by zero, or signed division overflow | -10 (division by zero) |
+| Data stack overflow (`R[DSSEL] < DS_FLOOR`) | -3 (stack overflow) |
+| Data stack underflow (`R[DSSEL] > DS_TOP`) | -4 (stack underflow) |
+| Return stack overflow (`R[SPSEL] < RS_FLOOR`) | -5 (return stack overflow) |
+| Return stack underflow (`R[SPSEL] > RS_TOP`) | -6 (return stack underflow) |
 | `'` or `[']` of a name the dictionary does not hold, or of no name | -13 (undefined word) |
 
 The last is not a machine trap. `'` and `[']` print an undefined word's
@@ -1893,8 +1906,9 @@ this service to protect host secrets.
 
 Lightweight four-task cooperative multitasker.  R20 (REX-extended) holds
 the task trampoline PC; `SEP R20` round-robin yields across active task
-slots, `SEP R3` returns to Task 0.  Each task has independent data and
-return stacks.
+slots, `SEP R3` returns to Task 0.  Each task has independent 48-cell data and
+return stack areas (16-cell hardware reserve below the floor plus 32 usable
+cells), whose bounds `PAUSE` installs before loading the slot's pointers.
 
 | Word | Stack Effect | Description |
 |------|-------------|-------------|
