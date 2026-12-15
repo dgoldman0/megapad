@@ -117,8 +117,9 @@ MMIO devices live at the top of the address space.
 | `0x0000_0000` | **Bank 0** — generated BIOS image (size is build-specific) |
 | `dict_free`+ | Forth dictionary grows upward from HERE |
 | *(varies)* | KDOS core code, buffer data, FS caches, task stacks |
-| *(varies)* | Free space between HERE and SP |
-| ← SP | Data stack grows downward from top of Bank 0 |
+| *(varies)* | Free space between Bank 0 heap and data stack |
+| ← DSP (`R14`) | Data stack grows downward from `T/2` (`0x0008_0000` on 1 MiB Bank 0) |
+| ← RSP (`R15`) | Return stack grows downward from `T` (`RAM_SIZE`); worker zones sit below `T` on multi-core builds |
 | `RAM_SIZE` | Top of Bank 0 (default 0x0010_0000 = 1 MiB) |
 | `0x0010_0000`+ | **External Memory** — up to ~4 GiB (userland dictionary + XMEM allocator; emulator default 128 MiB via `--extmem`) |
 | `0xFF00_0000`–`0xFF3F_FFFF` | **VRAM** — 4 MiB dedicated framebuffer (double-buffered 1280×720 RGBA) |
@@ -137,8 +138,9 @@ The BIOS sets `HERE` just past its own code.  As `kdos.f` loads through
 `FSLOAD`, it compiles the KDOS core and allocates its Bank 0 data, advancing
 HERE.  Standard autoexec then redirects `HERE` to the XMEM userland zone
 before loading `networking.f` and `tools.f`; those modules do not consume the
-Bank 0 dictionary.  The data stack lives at the top of RAM and grows
-downward.  The return stack sits below the data stack.
+Bank 0 dictionary.  On core 0, the return stack grows downward from the top of
+Bank 0 (`T`, or `0x0010_0000` on a 1 MiB bank) and the data stack grows
+downward from `T/2` (`0x0008_0000`) toward the Bank 0 heap and dictionary.
 
 The emulator/CLI explicitly loads the generated BIOS image into Bank 0. The
 current integrated-RTL FPGA measurement wrappers do not provision that Bank 0
@@ -1086,6 +1088,7 @@ fault remains on the diagnostic path.
 
 | Feature | CSR Range | Description |
 |---------|-----------|-------------|
+| Stack bounds | 0x27–0x2C | Per-full-core data/return stack bounds (`DS_FLOOR`, `DS_TOP`, `RS_FLOOR`, `RS_TOP`), status (`STK_STATUS`), and data-stack selector (`DSSEL`) |
 | Tile DMA | 0x50–0x55 | Descriptor-ring DMA engine for async tile copies |
 | QoS | 0x58–0x59 | Per-core CSR storage; not currently routed to the main-arbiter QoS sideband |
 | BIST | 0x60–0x63 | Memory self-test (March C−, checkerboard, addr-as-data) |
@@ -1517,6 +1520,7 @@ interrupt or trap fires:
 |--------|---------|---------|
 | `IVEC_BUS_FAULT` (5) | BIOS | Catches accesses beyond memory bounds or unmapped MMIO offsets (bus timeout); prints fault address and aborts |
 | `IVEC_TIMER` (7) | Intended KDOS scheduler | Architectural timer vector; the currently qualified KDOS source does not install the flag-setting ISR |
+| `IVEC_STACK_FAULT` (11) | BIOS / KDOS | Full-core hardware stack-bounds fault (`R[DSSEL]` or `R[SPSEL]` moved outside `[FLOOR, TOP]`); throws -3/-4/-5 or reports -6 |
 | `IVEC_DIV_ZERO` (4) | Hardware | Traps on division by zero |
 | `IVEC_RTC` (16) | Application | Fires on alarm match; cleared by writing 0x01 to STATUS (+0x19) |
 

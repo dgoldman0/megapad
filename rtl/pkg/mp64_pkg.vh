@@ -344,7 +344,13 @@ localparam [7:0] CSR_MBOX      = 8'h22;  // IPI mask / send
 localparam [7:0] CSR_IPIACK    = 8'h23;  // Acknowledge IPI
 localparam [7:0] CSR_IVEC_ID   = 8'h24;  // Current IRQ vector ID
 localparam [7:0] CSR_TRAP_ADDR = 8'h25;  // Faulting address
-localparam [7:0] CSR_WAKE_MS   = 8'h26;  // RTC uptime (ms) at which IDL ends
+localparam [7:0] CSR_WAKE_MS    = 8'h26;  // RTC uptime (ms) at which IDL ends
+localparam [7:0] CSR_DS_FLOOR   = 8'h27;  // Data-stack lower bound (inclusive)
+localparam [7:0] CSR_DS_TOP     = 8'h28;  // Data-stack upper bound (inclusive)
+localparam [7:0] CSR_RS_FLOOR   = 8'h29;  // Return-stack lower bound (inclusive)
+localparam [7:0] CSR_RS_TOP     = 8'h2A;  // Return-stack upper bound (inclusive)
+localparam [7:0] CSR_STK_STATUS = 8'h2B;  // RO: [4]=ACTIVE, [3:0]=last cause
+localparam [7:0] CSR_DSSEL      = 8'h2C;  // Data-stack register selector (5-bit, reset 14)
 
 // Memory size / CPU ID
 localparam [7:0] CSR_MEGAPAD_SZ = 8'h30;
@@ -601,9 +607,9 @@ localparam [7:0] IRQX_SW_TRAP    = 8'd6;
 
 localparam [3:0] IRQX_IPI   = 4'd8;
 localparam [3:0] IRQX_UART  = 4'd9;
-localparam [3:0] IRQX_NIC   = 4'd10;
-localparam [3:0] IRQX_DISK  = 4'd11;
-localparam [3:0] IRQX_AES   = 4'd12;
+localparam [3:0] IRQX_NIC         = 4'd10;
+localparam [7:0] IRQX_STACK_FAULT = 8'd11;
+localparam [3:0] IRQX_AES         = 4'd12;
 localparam [3:0] IRQX_SHA   = 4'd13;
 localparam [3:0] IRQX_DMA   = 4'd14;
 localparam [7:0] IRQX_PRIV  = 8'd15;

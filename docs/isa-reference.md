@@ -24,17 +24,19 @@ every register, every encoding.
 | Endianness | Little-endian |
 | PC | `R[PSEL]` — default PSEL=3, so PC = R3 |
 | Data pointer | `R[XSEL]` — default XSEL=2, so R(X) = R2 |
-| Stack pointer | `R[SPSEL]` — default SPSEL=15, so SP = R15 |
-| PSEL / XSEL / SPSEL | 5-bit selectors (0–31) |
+| Return stack pointer | `R[SPSEL]` — default SPSEL=15, so SP = R15 |
+| Data stack pointer | `R[DSSEL]` — full cores, default DSSEL=14, so DS = R14 |
+| PSEL / XSEL / SPSEL / DSSEL | 5-bit selectors (0–31) |
 | D accumulator | 8-bit legacy accumulator (1802 heritage) |
 | Q flip-flop | 1-bit output latch |
 | T register | 16-bit saved `{0,XSEL[4:0],0,PSEL[4:0]}` (for MARK/RET) |
 | Flags | 8-bit packed `[S I G P V N C Z]` |
 | Tile engine | 64-byte tiles, 256-bit legacy ACC, 2,048-bit TACC, SIMD lanes, FP16/BF16 |
 
-The indirection through `PSEL`, `XSEL`, and `SPSEL` means any GPR can
-serve as the program counter, data pointer, or stack pointer.  In practice,
-the BIOS sets PSEL=3, XSEL=2, SPSEL=15 and never changes them.
+The indirection through `PSEL`, `XSEL`, `SPSEL`, and `DSSEL` means any GPR can
+serve as the program counter, data pointer, return stack pointer, or data stack
+pointer.  In practice, the BIOS sets PSEL=3, XSEL=2, SPSEL=15, DSSEL=14 and
+never changes them.
 
 ### Instruction fetch and selector aliases
 
@@ -1268,8 +1270,14 @@ when the operands are unordered; test VS first or use `FLE`.
 | `0x22` | **MBOX** | 64 | RW | Read: pending IPI mask; Write: send IPI to core N |
 | `0x23` | **IPIACK** | 64 | W | Acknowledge IPI from core N |
 | `0x24` | **IVEC_ID** | 8 | RW | Last interrupt/trap vector ID |
-| `0x25` | **TRAP_ADDR** | 64 | R | Faulting address (bus fault) |
+| `0x25` | **TRAP_ADDR** | 64 | R | Faulting address (bus fault, MPU fault, or out-of-bounds stack pointer) |
 | `0x26` | **WAKE_MS** | 64 | RW | Full cores: RTC uptime in ms at which `IDL` ends; 0 disables. Micro-cores read 0 and ignore writes. |
+| `0x27` | **DS_FLOOR** | 64 | RW | Full cores: lowest value `R[DSSEL]` may take (inclusive, reset 0). Write is **supervisor-only**. Micro-cores read 0 and ignore writes. |
+| `0x28` | **DS_TOP** | 64 | RW | Full cores: highest value `R[DSSEL]` may take (inclusive, reset `0xFFFF_FFFF_FFFF_FFFF`). Write is **supervisor-only**. Micro-cores read 0 and ignore writes. |
+| `0x29` | **RS_FLOOR** | 64 | RW | Full cores: lowest value `R[SPSEL]` may take (inclusive, reset 0). Write is **supervisor-only**. Micro-cores read 0 and ignore writes. |
+| `0x2A` | **RS_TOP** | 64 | RW | Full cores: highest value `R[SPSEL]` may take (inclusive, reset `0xFFFF_FFFF_FFFF_FFFF`). Write is **supervisor-only**. Micro-cores read 0 and ignore writes. |
+| `0x2B` | **STK_STATUS** | 5 | R | Full cores: last stack-fault cause `[3:0]` (`[0]` DS<floor, `[1]` DS>top, `[2]` RS<floor, `[3]` RS>top) and `[4]` ACTIVE. Micro-cores read 0. |
+| `0x2C` | **DSSEL** | 5 | RW | Full cores: data-stack register selector (0–31, reset 14). Write is **supervisor-only**. Micro-cores read 0 and ignore writes. |
 | | | | | |
 | `0x30` | **MEGAPAD_SZ** | 64 | R | Memory size (returns 0) |
 | `0x31` | **CPUID** | 64 | R | CPU ID: `0x4D503634_00010000` ("MP64" v1.0) |
@@ -1327,7 +1335,8 @@ The IVT is an array of 64-bit handler addresses in memory, starting at
 | 8 | `IVEC_IPI` | IPI | Inter-processor interrupt (when IE=1) |
 | 9 | `IVEC_UART` | UART | Core 0 only: UART RX data available (when IE=1 and the UART RX IRQ is enabled) |
 | 10 | `IVEC_NIC` | NIC | Core 0 only: NIC RX frame pending (when IE=1 and the NIC RX IRQ is enabled) |
-| … | | | *(vectors 11–14 reserved)* |
+| 11 | `IVEC_STACK_FAULT` | Stack Fault | Full cores: `R[DSSEL]` or `R[SPSEL]` changed and lies outside `[FLOOR, TOP]` |
+| … | | | *(vectors 12–14 reserved)* |
 | 15 | `IVEC_PRIV_FAULT` | Privilege Fault | User-mode code executed a supervisor-only instruction, wrote a protected CSR, or triggered an MPU violation (access outside [MPU_BASE, MPU_LIMIT) or to HBW) |
 
 ### Memory Protection Unit (MPU)
@@ -1366,6 +1375,54 @@ and Python paths do not enforce the documented supervisor-only restriction on
 cluster-state writes. These are implementation discrepancies, not additional
 portable privilege guarantees.
 
+### Stack Bounds
+
+A full core checks two stack pointers: `R[DSSEL]`, the data stack (`DSSEL`
+resets to 14), and `R[SPSEL]`, the return stack that `CALL.L`, `RET.L`, traps
+and `RTI` use. A pointer lies inside its bounds when `FLOOR <= pointer <= TOP`,
+compared unsigned. Both bounds are inclusive, so an empty stack (at `TOP`) and
+a full one (at `FLOOR`) are both inside.
+
+At each instruction boundary, after an instruction retires (and after any trap
+or interrupt entry, before the handler's first instruction) and before the next
+instruction or any interrupt, the core compares `R[DSSEL]` and `R[SPSEL]` with
+their values at the previous boundary. A pointer that changed and lies outside
+its bounds raises `IVEC_STACK_FAULT` (vector 11) ahead of any interrupt.
+Writing `DS_FLOOR`, `DS_TOP`, `RS_FLOOR`, `RS_TOP`, `DSSEL`, or `SPSEL` moves
+no general register and raises nothing by itself (writing `DSSEL` or `SPSEL`
+refreshes that selector's previous-boundary snapshot from the newly selected
+register): the next change to the selected register is checked against the
+active bounds.
+
+The instruction that moved the pointer has retired when the fault is taken,
+its store included (for example `CALL.L` has already written the return address
+at `RS_FLOOR - 8`), so software keeps a reserve of memory below each floor for
+that store, the trap frame, and its handler.
+
+At the fault the core:
+
+1. sets `STK_STATUS` bits `[3:0]` to the cause (`[0]` `R[DSSEL] < DS_FLOOR`,
+   `[1]` `R[DSSEL] > DS_TOP`, `[2]` `R[SPSEL] < RS_FLOOR`, `[3]`
+   `R[SPSEL] > RS_TOP`) and sets bit `[4]` (`ACTIVE`);
+2. puts the out-of-bounds pointer in `TRAP_ADDR` (`R[SPSEL]` when both
+   crossed);
+3. clamps `R[SPSEL]` into `[max(RS_FLOOR - 8, 0), RS_TOP]` before pushing the
+   trap frame, so a crossing `CALL.L` preserves its pushed return address at
+   `RS_FLOOR - 8` and an underflowed return stack places the trap frame at the
+   top of its own region;
+4. enters `IVEC_STACK_FAULT` as usual, with the saved PC equal to the address
+   after the instruction that moved the pointer.
+
+While `ACTIVE` is set the core takes no stack fault and no interrupt. `ACTIVE`
+clears at the first instruction boundary at which both `R[DSSEL]` and
+`R[SPSEL]` lie inside their bounds (including the boundary after trap entry if
+clamping and pushing the trap frame restored `R[SPSEL]` inside bounds while
+`R[DSSEL]` was already inside). The cause bits `[3:0]` remain readable in
+`STK_STATUS` until the next stack fault. The reset bounds (`FLOOR = 0`,
+`TOP = 0xFFFF_FFFF_FFFF_FFFF`) admit every address. Micro-cores have no stack
+bounds: reads of `0x27`–`0x2C` return 0, writes are ignored, and vector 11 is
+never raised.
+
 ### Waiting with IDL
 
 `IDL` stops fetching until the core has an interrupt request from an enabled
@@ -1393,6 +1450,9 @@ compare-match and IPIs reach every core.
 
 When an interrupt or trap fires:
 
+0. *(Vector 11 `IVEC_STACK_FAULT` only)* Clamp `R[SPSEL]` into
+   `[max(RS_FLOOR - 8, 0), RS_TOP]` after recording the un-clamped faulting
+   pointer in `TRAP_ADDR`
 1. `push64(FLAGS | (PRIV << 8))` — save flags with privilege level in bit 8
 2. `push64(PC)` — save program counter
 3. `IVEC_ID ← vector_number`
@@ -1435,8 +1495,9 @@ The RTL's two cores, the emulator and its native engine follow these rules;
 On CPU reset:
 
 1. All 32 GPRs set to 0
-2. `PSEL ← 3` (PC = R3), `XSEL ← 2`, `SPSEL ← 15`
-3. All flags cleared
+2. `PSEL ← 3` (PC = R3), `XSEL ← 2`, `SPSEL ← 15`, `DSSEL ← 14` (full cores)
+3. Full cores: `DS_FLOOR ← 0`, `DS_TOP ← 0xFFFF_FFFF_FFFF_FFFF`, `RS_FLOOR ← 0`, `RS_TOP ← 0xFFFF_FFFF_FFFF_FFFF`, `STK_STATUS ← 0`
+4. All flags cleared (RTL sets `I = 1`)
 4. D = 0, Q = 0, T = 0 (16-bit)
 5. Tile CSRs reset (SB=SR=SC=0, SW=1, TMODE=TCTRL=0)
 6. ACC[0–3] = 0

@@ -399,7 +399,13 @@ parameter [7:0] CSR_MBOX     = 8'h22;   // Read: pending IPI mask, Write: send I
 parameter [7:0] CSR_IPIACK   = 8'h23;   // Write: acknowledge IPI from core N
 parameter [7:0] CSR_IVEC_ID  = 8'h24;   // Current interrupt vector ID
 parameter [7:0] CSR_TRAP_ADDR= 8'h25;   // Faulting address
-parameter [7:0] CSR_WAKE_MS  = 8'h26;   // RTC uptime (ms) at which IDL ends
+parameter [7:0] CSR_WAKE_MS    = 8'h26;   // RTC uptime (ms) at which IDL ends
+parameter [7:0] CSR_DS_FLOOR   = 8'h27;   // Data-stack lower bound (inclusive)
+parameter [7:0] CSR_DS_TOP     = 8'h28;   // Data-stack upper bound (inclusive)
+parameter [7:0] CSR_RS_FLOOR   = 8'h29;   // Return-stack lower bound (inclusive)
+parameter [7:0] CSR_RS_TOP     = 8'h2A;   // Return-stack upper bound (inclusive)
+parameter [7:0] CSR_STK_STATUS = 8'h2B;   // RO: [4]=ACTIVE, [3:0]=last cause
+parameter [7:0] CSR_DSSEL      = 8'h2C;   // Data-stack register selector (5-bit, reset 14)
 
 // Strided / 2D tile addressing CSRs (§2.5)
 parameter [7:0] CSR_TSTRIDE_R = 8'h40;  // Row stride in bytes
@@ -488,9 +494,9 @@ parameter [7:0] IRQX_SW_TRAP    = 8'd6;  // Software TRAP instruction
 // Extended interrupt sources (active on per-core irq_ext lines)
 parameter [3:0] IRQX_IPI     = 4'd8;     // Inter-processor interrupt
 parameter [3:0] IRQX_UART    = 4'd9;
-parameter [3:0] IRQX_NIC     = 4'd10;
-parameter [3:0] IRQX_DISK    = 4'd11;
-parameter [3:0] IRQX_AES     = 4'd12;
+parameter [3:0] IRQX_NIC         = 4'd10;
+parameter [7:0] IRQX_STACK_FAULT = 8'd11;    // Stack-bounds fault
+parameter [3:0] IRQX_AES         = 4'd12;
 parameter [3:0] IRQX_SHA     = 4'd13;
 parameter [3:0] IRQX_DMA     = 4'd14;
 parameter [7:0] IRQX_PRIV    = 8'd15;    // Privilege violation

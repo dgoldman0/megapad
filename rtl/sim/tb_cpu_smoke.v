@@ -1641,6 +1641,331 @@ module tb_cpu_smoke;
         check_reg("SKIP retry reaches the marker", 7, 64'd1);
 
         // =================================================================
+        // Test 19: Hardware stack bounds (CSRs 0x27-0x2C, vector 11).
+        // =================================================================
+
+        // 19a: Reset defaults admit every address; CSRs read expected defaults,
+        // STK_STATUS is read-only, and moving R14/R15 never faults under reset bounds.
+        clear_mem;
+        mem[0]  = 8'hD0; mem[1]  = CSR_DS_FLOOR;    // CSRR R0, DS_FLOOR (0)
+        mem[2]  = 8'hD1; mem[3]  = CSR_DS_TOP;      // CSRR R1, DS_TOP (~0)
+        mem[4]  = 8'hD2; mem[5]  = CSR_RS_FLOOR;    // CSRR R2, RS_FLOOR (0)
+        mem[6]  = 8'hD4; mem[7]  = CSR_RS_TOP;      // CSRR R4, RS_TOP (~0)
+        mem[8]  = 8'hD5; mem[9]  = CSR_STK_STATUS;  // CSRR R5, STK_STATUS (0)
+        mem[10] = 8'hD6; mem[11] = CSR_DSSEL;       // CSRR R6, DSSEL (14)
+        mem[12] = 8'h60; mem[13] = 8'h70; mem[14] = 8'h1F; // LDI R7, 0x1F
+        mem[15] = 8'hDF; mem[16] = CSR_STK_STATUS;  // CSRW STK_STATUS, R7 (RO, ignored)
+        mem[17] = 8'hD7; mem[18] = CSR_STK_STATUS;  // CSRR R7, STK_STATUS (still 0)
+        mem[19] = 8'h67; mem[20] = 8'hE0; mem[21] = 8'h08; // SUBI R14, 8 (wraps under reset bounds)
+        mem[22] = 8'h67; mem[23] = 8'hF0; mem[24] = 8'h08; // SUBI R15, 8
+        mem[25] = 8'h02;                            // HALT
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'h17;                         // INC R7 (must not run)
+        mem[8'hA1] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        check_reg("reset DS_FLOOR=0", 0, 64'd0);
+        check_reg("reset DS_TOP=~0", 1, 64'hFFFF_FFFF_FFFF_FFFF);
+        check_reg("reset RS_FLOOR=0", 2, 64'd0);
+        check_reg("reset RS_TOP=~0", 4, 64'hFFFF_FFFF_FFFF_FFFF);
+        check_reg("reset STK_STATUS=0", 5, 64'd0);
+        check_reg("reset DSSEL=14", 6, 64'd14);
+        check_reg("STK_STATUS write ignored & no reset fault", 7, 64'd0);
+        check64("reset bounds trap on nothing", {56'd0, uut.ivec_id}, 64'd0);
+
+        // 19b: DS underflow below DS_FLOOR (subi r14, 8 at DS_FLOOR=0x200).
+        // Following STR [R14], R5 must NOT execute (nothing written below DS_FLOOR).
+        // Also verifies writing bounds does not fault even when R14 is initially below floor.
+        clear_mem;
+        // Set R15=0x400, RS_FLOOR=0x300, RS_TOP=0x400
+        // Set DS_FLOOR=0x200, DS_TOP=0x280 while R14=0 (writing bound must NOT trap!)
+        // Then LDI R14=0x200 (in bounds), SUBI R14,8 (crosses -> trap), STR [R14],R5 (must not run).
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h20; // LDI R1, 0x20
+        mem[3]  = 8'h68; mem[4]  = 8'h14;                  // LSLI R1, 4 -> 0x200
+        mem[5]  = 8'hD9; mem[6]  = CSR_DS_FLOOR;           // CSRW DS_FLOOR, R1 (R14=0 < 0x200: must not trap!)
+        mem[7]  = 8'h60; mem[8]  = 8'h10; mem[9]  = 8'h28; // LDI R1, 0x28
+        mem[10] = 8'h68; mem[11] = 8'h14;                  // LSLI R1, 4 -> 0x280
+        mem[12] = 8'hD9; mem[13] = CSR_DS_TOP;             // CSRW DS_TOP, R1
+        mem[14] = 8'h60; mem[15] = 8'h10; mem[16] = 8'h30; // LDI R1, 0x30
+        mem[17] = 8'h68; mem[18] = 8'h14;                  // LSLI R1, 4 -> 0x300
+        mem[19] = 8'hD9; mem[20] = CSR_RS_FLOOR;           // CSRW RS_FLOOR, R1
+        mem[21] = 8'h60; mem[22] = 8'h10; mem[23] = 8'h40; // LDI R1, 0x40
+        mem[24] = 8'h68; mem[25] = 8'h14;                  // LSLI R1, 4 -> 0x400
+        mem[26] = 8'hD9; mem[27] = CSR_RS_TOP;             // CSRW RS_TOP, R1
+        mem[28] = 8'h78; mem[29] = 8'hF1;                  // MOV R15, R1 (0x400, in bounds)
+        mem[30] = 8'hD0; mem[31] = CSR_DS_FLOOR;           // CSRR R0, DS_FLOOR (0x200)
+        mem[32] = 8'h78; mem[33] = 8'hE0;                  // MOV R14, R0 (0x200, in bounds)
+        mem[34] = 8'h60; mem[35] = 8'h50; mem[36] = 8'h99; // LDI R5, 0x99
+        mem[37] = 8'h67; mem[38] = 8'hE0; mem[39] = 8'h08; // SUBI R14, 8 -> 0x1F8 (FAULTS!)
+        mem[40] = 8'h54; mem[41] = 8'hE5;                  // STR [R14], R5 (must NOT execute)
+        mem[42] = 8'h02;                                   // HALT
+        // Sentinel at 0x1F8 (must remain untouched)
+        mem[12'h1F8] = 8'hAA; mem[12'h1F9] = 8'hAA; mem[12'h1FA] = 8'hAA; mem[12'h1FB] = 8'hAA;
+        mem[12'h1FC] = 8'hAA; mem[12'h1FD] = 8'hAA; mem[12'h1FE] = 8'hAA; mem[12'h1FF] = 8'hAA;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;   // CSRR R6, STK_STATUS
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;    // CSRR R7, TRAP_ADDR
+        mem[8'hA4] = 8'h02;                                // HALT
+        reset_cpu;
+        run_to_halt;
+        check64("DS<FLOOR vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("DS<FLOOR STK_STATUS=ACTIVE|bit0", 6, 64'h11);
+        check_reg("DS<FLOOR TRAP_ADDR=0x1F8", 7, 64'h1F8);
+        check_mem_qword_be("DS<FLOOR saved PC=40", 12'h3F0, 64'd40);
+        check_mem_qword_be("DS<FLOOR store did not execute", 12'h1F8, 64'hAAAA_AAAA_AAAA_AAAA);
+
+        // 19c: DS above DS_TOP (addi r14, 8 at DS_TOP=0x280).
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h20; // LDI R1, 0x20
+        mem[3]  = 8'h68; mem[4]  = 8'h14;                  // LSLI R1, 4 -> 0x200
+        mem[5]  = 8'hD9; mem[6]  = CSR_DS_FLOOR;
+        mem[7]  = 8'h60; mem[8]  = 8'h10; mem[9]  = 8'h28; // 0x280
+        mem[10] = 8'h68; mem[11] = 8'h14;
+        mem[12] = 8'hD9; mem[13] = CSR_DS_TOP;
+        mem[14] = 8'h78; mem[15] = 8'hE1;                  // MOV R14, R1 (0x280)
+        mem[16] = 8'h60; mem[17] = 8'h10; mem[18] = 8'h40; // 0x400
+        mem[19] = 8'h68; mem[20] = 8'h14;
+        mem[21] = 8'h78; mem[22] = 8'hF1;                  // MOV R15, R1 (0x400)
+        mem[23] = 8'h62; mem[24] = 8'hE0; mem[25] = 8'h08; // ADDI R14, 8 -> 0x288 (FAULTS!)
+        mem[26] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;
+        mem[8'hA4] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        check64("DS>TOP vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("DS>TOP STK_STATUS=ACTIVE|bit1", 6, 64'h12);
+        check_reg("DS>TOP TRAP_ADDR=0x288", 7, 64'h288);
+        check_mem_qword_be("DS>TOP saved PC=26", 12'h3F0, 64'd26);
+
+        // 19d: CALL.L at RS_FLOOR=0x300 crosses to 0x2F8.
+        // Return address stays at 0x2F8; trap frame sits at 0x2F0 (FLAGS) and 0x2E8 (PC=callee).
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h30; // 0x300
+        mem[3]  = 8'h68; mem[4]  = 8'h14;
+        mem[5]  = 8'hD9; mem[6]  = CSR_RS_FLOOR;
+        mem[7]  = 8'h78; mem[8]  = 8'hF1;                  // MOV R15, 0x300 (at floor)
+        mem[9]  = 8'h60; mem[10] = 8'h10; mem[11] = 8'h40; // 0x400
+        mem[12] = 8'h68; mem[13] = 8'h14;
+        mem[14] = 8'hD9; mem[15] = CSR_RS_TOP;
+        mem[16] = 8'h60; mem[17] = 8'h40; mem[18] = 8'hC0; // LDI R4, 0xC0 (callee)
+        mem[19] = 8'h0D; mem[20] = 8'h04;                  // CALL.L R4 -> return addr=21 at 0x2F8
+        mem[21] = 8'h02;
+        mem[8'hC0] = 8'h15;                                // callee: INC R5 (must NOT execute)
+        mem[8'hC1] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;
+        mem[8'hA4] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        check64("CALL.L RS<FLOOR vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("CALL.L RS<FLOOR STK_STATUS=ACTIVE|bit2", 6, 64'h14);
+        check_reg("CALL.L RS<FLOOR TRAP_ADDR=0x2F8", 7, 64'h2F8);
+        check_reg("CALL.L callee did not run", 5, 64'd0);
+        check_mem_qword_be("CALL.L retaddr kept at RS_FLOOR-8", 12'h2F8, 64'd21);
+        check_mem_qword_be("CALL.L trap frame saved PC=0xC0", 12'h2E8, 64'hC0);
+        check_reg("CALL.L trap SP=0x2E8", 15, 64'h2E8);
+
+        // 19e: RET.L at RS_TOP=0x400 crosses to 0x408.
+        // Hardware clamps SP to RS_TOP=0x400 before trap push -> frame at 0x3F8 and 0x3F0.
+        clear_mem;
+        // Put return address 0xC0 at mem[0x400] (what RET.L pops before advancing R15 to 0x408)
+        mem[12'h407] = 8'hC0;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h30; // 0x300
+        mem[3]  = 8'h68; mem[4]  = 8'h14;
+        mem[5]  = 8'hD9; mem[6]  = CSR_RS_FLOOR;
+        mem[7]  = 8'h60; mem[8]  = 8'h10; mem[9]  = 8'h40; // 0x400
+        mem[10] = 8'h68; mem[11] = 8'h14;
+        mem[12] = 8'hD9; mem[13] = CSR_RS_TOP;
+        mem[14] = 8'h78; mem[15] = 8'hF1;                  // MOV R15, 0x400 (at RS_TOP)
+        mem[16] = 8'h0E;                                   // RET.L -> pops 0xC0, R15=0x408 (FAULTS!)
+        mem[8'hC0] = 8'h15;                                // INC R5 (must NOT run)
+        mem[8'hC1] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;
+        mem[8'hA4] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        // Clamping to RS_TOP and pushing the 16-byte trap frame leaves R15=0x3F0
+        // inside [0x300, 0x400] (with R14 inside its reset bounds), so ACTIVE
+        // clears at the post-trap boundary before the handler's first instruction,
+        // leaving cause bit 3 (0x08) intact.
+        check64("RET.L RS>TOP vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("RET.L RS>TOP STK_STATUS=bit3 (ACTIVE cleared)", 6, 64'h08);
+        check_reg("RET.L RS>TOP TRAP_ADDR=0x408", 7, 64'h408);
+        check_reg("RET.L target did not run", 5, 64'd0);
+        check_mem_qword_be("RET.L clamped frame PC at RS_TOP-16", 12'h3F0, 64'hC0);
+        check_reg("RET.L clamped SP=0x3F0", 15, 64'h3F0);
+
+        // 19f: Deep overshoot below RS_FLOOR (subi r15, 0x40 from 0x300 -> 0x2C0)
+        // still clamps frame base to RS_FLOOR-8 (0x2F8) -> frame at 0x2F0 / 0x2E8.
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h30; // 0x300
+        mem[3]  = 8'h68; mem[4]  = 8'h14;
+        mem[5]  = 8'hD9; mem[6]  = CSR_RS_FLOOR;
+        mem[7]  = 8'h78; mem[8]  = 8'hF1;                  // MOV R15, 0x300
+        mem[9]  = 8'h60; mem[10] = 8'h10; mem[11] = 8'h40; // 0x400
+        mem[12] = 8'h68; mem[13] = 8'h14;
+        mem[14] = 8'hD9; mem[15] = CSR_RS_TOP;
+        mem[16] = 8'h67; mem[17] = 8'hF0; mem[18] = 8'h40; // SUBI R15, 0x40 -> 0x2C0
+        mem[19] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD7; mem[8'hA1] = CSR_TRAP_ADDR;
+        mem[8'hA2] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        check_reg("deep RS overshoot TRAP_ADDR=0x2C0", 7, 64'h2C0);
+        check_mem_qword_be("deep RS overshoot clamped frame PC=19", 12'h2E8, 64'd19);
+        check_reg("deep RS overshoot clamped SP=0x2E8", 15, 64'h2E8);
+
+        // 19g: ACTIVE suppresses nested stack faults AND holds interrupts (even
+        // with EI) until BOTH pointers are back inside bounds; then ACTIVE clears
+        // and the held IPI fires.
+        clear_mem;
+        mem[0]  = 8'h0C;                                   // DI
+        mem[1]  = 8'h60; mem[2]  = 8'h10; mem[3]  = 8'h20; // 0x200
+        mem[4]  = 8'h68; mem[5]  = 8'h14;
+        mem[6]  = 8'hD9; mem[7]  = CSR_DS_FLOOR;
+        mem[8]  = 8'h78; mem[9]  = 8'hE1;                  // R14=0x200
+        mem[10] = 8'h60; mem[11] = 8'h10; mem[12] = 8'h28; // 0x280
+        mem[13] = 8'h68; mem[14] = 8'h14;
+        mem[15] = 8'hD9; mem[16] = CSR_DS_TOP;
+        mem[17] = 8'h60; mem[18] = 8'h10; mem[19] = 8'h30; // 0x300
+        mem[20] = 8'h68; mem[21] = 8'h14;
+        mem[22] = 8'hD9; mem[23] = CSR_RS_FLOOR;
+        mem[24] = 8'h60; mem[25] = 8'h10; mem[26] = 8'h40; // 0x400
+        mem[27] = 8'h68; mem[28] = 8'h14;
+        mem[29] = 8'hD9; mem[30] = CSR_RS_TOP;
+        mem[31] = 8'h78; mem[32] = 8'hF1;                  // R15=0x400
+        mem[33] = 8'h67; mem[34] = 8'hE0; mem[35] = 8'h08; // SUBI R14, 8 -> FAULTS!
+        mem[36] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        install_vector({4'd0, IRQX_IPI}, 8'hC0);
+        mem[8'hA0] = 8'h14;                                // INC R4 (stack-fault count)
+        mem[8'hA1] = 8'h0B;                                // EI (IPI asserted, must wait on ACTIVE)
+        mem[8'hA2] = 8'h67; mem[8'hA3] = 8'hE0; mem[8'hA4] = 8'h08; // SUBI R14, 8 (must not re-fault)
+        mem[8'hA5] = 8'h15;                                // INC R5 (must execute before IPI!)
+        mem[8'hA6] = 8'h60; mem[8'hA7] = 8'h10; mem[8'hA8] = 8'h24; // LDI R1, 0x24
+        mem[8'hA9] = 8'h68; mem[8'hAA] = 8'h14;            // LSLI R1, 4 -> 0x240
+        mem[8'hAB] = 8'h78; mem[8'hAC] = 8'hE1;            // MOV R14, R1 (both inside -> ACTIVE clears!)
+        mem[8'hAD] = 8'h02;                                // HALT (IPI fires before this!)
+        mem[8'hC0] = 8'h78; mem[8'hC1] = 8'h65;            // MOV R6, R5
+        mem[8'hC2] = 8'hD7; mem[8'hC3] = CSR_STK_STATUS;   // CSRR R7, STK_STATUS
+        mem[8'hC4] = 8'h02;                                // HALT
+        reset_cpu;
+        @(negedge clk);
+        uut.flags = 8'h00;                                 // start masked
+        irq_ipi = 1'b1;
+        run_to_halt;
+        irq_ipi = 1'b0;
+        check_reg("ACTIVE prevented nested stack fault", 4, 64'd1);
+        check_reg("ACTIVE held IPI until R14 restored", 6, 64'd1);
+        check_reg("ACTIVE cleared in STK_STATUS, cause kept", 7, 64'h01);
+        check64("held IPI fired once ACTIVE cleared", {56'd0, uut.ivec_id}, 64'd8);
+
+        // 19h: DSSEL selector (CSR 0x2C): switching DSSEL to R12 refreshes the
+        // previous-boundary latch without faulting, ignores moves to R14, and
+        // traps when R12 crosses DS_FLOOR.
+        clear_mem;
+        mem[0]  = 8'h60; mem[1]  = 8'h10; mem[2]  = 8'h20; // 0x200
+        mem[3]  = 8'h68; mem[4]  = 8'h14;
+        mem[5]  = 8'hD9; mem[6]  = CSR_DS_FLOOR;
+        mem[7]  = 8'h60; mem[8]  = 8'h10; mem[9]  = 8'h28; // 0x280
+        mem[10] = 8'h68; mem[11] = 8'h14;
+        mem[12] = 8'hD9; mem[13] = CSR_DS_TOP;
+        mem[14] = 8'h60; mem[15] = 8'h10; mem[16] = 8'h40; // 0x400
+        mem[17] = 8'h68; mem[18] = 8'h14;
+        mem[19] = 8'h78; mem[20] = 8'hF1;                  // R15=0x400
+        // Switch DSSEL to 12 while R12=0 (< 0x200): must NOT fault!
+        mem[21] = 8'h60; mem[22] = 8'h10; mem[23] = 8'h0C; // LDI R1, 12
+        mem[24] = 8'hD9; mem[25] = CSR_DSSEL;              // CSRW DSSEL, R1
+        mem[26] = 8'hD5; mem[27] = CSR_DSSEL;              // CSRR R5, DSSEL (12)
+        // Move R14 to 0x100 (< 0x200): must NOT fault since DSSEL=12!
+        mem[28] = 8'h60; mem[29] = 8'hE0; mem[30] = 8'h80; // LDI R14, 0x80
+        mem[31] = 8'h14;                                   // INC R4 (proves R14 did not fault)
+        // Put R12=0x200 (in bounds), then SUBI R12, 8 -> 0x1F8 (FAULTS!)
+        mem[32] = 8'hD0; mem[33] = CSR_DS_FLOOR;           // CSRR R0, DS_FLOOR (0x200)
+        mem[34] = 8'h78; mem[35] = 8'hC0;                  // MOV R12, R0 (0x200)
+        mem[36] = 8'h67; mem[37] = 8'hC0; mem[38] = 8'h08; // SUBI R12, 8 -> 0x1F8 (FAULTS!)
+        mem[39] = 8'h02;
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;
+        mem[8'hA4] = 8'h02;
+        reset_cpu;
+        run_to_halt;
+        check_reg("DSSEL reads back 12", 5, 64'd12);
+        check_reg("R14 move ignored when DSSEL=12", 4, 64'd1);
+        check64("DSSEL=12 fault vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("DSSEL=12 STK_STATUS=0x11", 6, 64'h11);
+        check_reg("DSSEL=12 TRAP_ADDR=0x1F8", 7, 64'h1F8);
+
+        // 19i: An interrupt frame that crosses RS_FLOOR traps to vector 11
+        // before the interrupt handler's first instruction executes.
+        clear_mem;
+        mem[0]  = 8'h0C;                                   // DI
+        mem[1]  = 8'h60; mem[2]  = 8'h10; mem[3]  = 8'h30; // 0x300
+        mem[4]  = 8'h68; mem[5]  = 8'h14;
+        mem[6]  = 8'hD9; mem[7]  = CSR_RS_FLOOR;
+        mem[8]  = 8'h60; mem[9]  = 8'h10; mem[10] = 8'h40; // 0x400
+        mem[11] = 8'h68; mem[12] = 8'h14;
+        mem[13] = 8'hD9; mem[14] = CSR_RS_TOP;
+        // Set R15 = 0x308 (RS_FLOOR + 8): pushing 16-byte IRQ frame reaches 0x2F8 (< RS_FLOOR)
+        mem[15] = 8'hD0; mem[16] = CSR_RS_FLOOR;           // R0 = 0x300
+        mem[17] = 8'h62; mem[18] = 8'h00; mem[19] = 8'h08; // ADDI R0, 8 -> 0x308
+        mem[20] = 8'h78; mem[21] = 8'hF0;                  // MOV R15, R0 (0x308, in bounds)
+        mem[22] = 8'h0B;                                   // EI -> IPI fires right after!
+        mem[23] = 8'h01;                                   // NOP
+        mem[24] = 8'h02;                                   // HALT
+        install_vector({4'd0, IRQX_IPI}, 8'hC0);
+        install_vector(IRQX_STACK_FAULT, 8'hA0);
+        mem[8'hC0] = 8'h15;                                // IPI handler: INC R5 (must NOT execute!)
+        mem[8'hC1] = 8'h02;
+        mem[8'hA0] = 8'hD6; mem[8'hA1] = CSR_STK_STATUS;
+        mem[8'hA2] = 8'hD7; mem[8'hA3] = CSR_TRAP_ADDR;
+        mem[8'hA4] = 8'h02;
+        reset_cpu;
+        @(negedge clk);
+        uut.flags = 8'h00;
+        irq_ipi = 1'b1;
+        run_to_halt;
+        irq_ipi = 1'b0;
+        check_reg("IRQ crossing RS_FLOOR preempted IPI handler", 5, 64'd0);
+        check64("IRQ crossing RS_FLOOR vector=11", {56'd0, uut.ivec_id}, 64'd11);
+        check_reg("IRQ crossing RS_FLOOR STK_STATUS=0x14", 6, 64'h14);
+        check_reg("IRQ crossing RS_FLOOR TRAP_ADDR=0x2F8", 7, 64'h2F8);
+        check_mem_qword_be("IRQ crossing saved PC=IPI handler 0xC0", 12'h2E8, 64'hC0);
+
+        // 19j: RESET instruction resets DSSEL, bounds, and STK_STATUS.
+        clear_mem;
+        mem[0]  = 8'h01;                                   // NOP (replaced by HALT once setup runs)
+        mem[1]  = 8'h60; mem[2]  = 8'h10; mem[3]  = 8'h0C; // LDI R1, 12
+        mem[4]  = 8'hD9; mem[5]  = CSR_DSSEL;              // CSRW DSSEL, 12
+        mem[6]  = 8'h60; mem[7]  = 8'h10; mem[8]  = 8'h40; // LDI R1, 0x40
+        mem[9]  = 8'hD9; mem[10] = CSR_DS_FLOOR;           // CSRW DS_FLOOR, 0x40
+        mem[11] = 8'hD9; mem[12] = CSR_DS_TOP;             // CSRW DS_TOP, 0x40
+        mem[13] = 8'hD9; mem[14] = CSR_RS_FLOOR;           // CSRW RS_FLOOR, 0x40
+        mem[15] = 8'hD9; mem[16] = CSR_RS_TOP;             // CSRW RS_TOP, 0x40
+        mem[17] = 8'h03;                                   // RESET -> PC=0
+        reset_cpu;
+        begin : wait_reset_setup
+            integer wr;
+            for (wr = 0; wr < 500 && uut.R[3] < 64'd13; wr = wr + 1)
+                @(posedge clk);
+        end
+        mem[0] = 8'h02;                                    // HALT after RESET jumps to 0
+        run_to_halt;
+        check64("RESET restored DSSEL=14", {59'd0, uut.dssel}, 64'd14);
+        check64("RESET restored DS_FLOOR=0", uut.ds_floor, 64'd0);
+        check64("RESET restored DS_TOP=~0", uut.ds_top, 64'hFFFF_FFFF_FFFF_FFFF);
+        check64("RESET restored RS_FLOOR=0", uut.rs_floor, 64'd0);
+        check64("RESET restored RS_TOP=~0", uut.rs_top, 64'hFFFF_FFFF_FFFF_FFFF);
+        check64("RESET restored STK_STATUS=0", {59'd0, uut.stk_status}, 64'd0);
+
+        // =================================================================
         $display("===========================================");
         if (fail_count == 0)
             $display("tb_cpu_smoke: ALL %0d TESTS PASSED", pass_count);

@@ -139,11 +139,20 @@ module mp64_cpu #(
     // ====================================================================
     reg [63:0] R [0:31];
     reg [4:0]  psel, xsel, spsel;     // PC / X / SP selectors (5-bit for 32 regs)
+    reg [4:0]  dssel;                 // Data-stack register selector (5-bit, reset 14)
     reg [7:0]  flags;                 // [S I G P V N C Z]
 
     wire [63:0] PC = R[psel];
     wire [63:0] SP = R[spsel];
     wire [63:0] RX = R[xsel];
+    wire [63:0] DS = R[dssel];
+
+    // Hardware stack bounds (CSRs 0x27-0x2C)
+    reg [63:0] ds_floor, ds_top;
+    reg [63:0] rs_floor, rs_top;
+    reg [4:0]  stk_status;            // [4]=ACTIVE, [3]=RS>TOP, [2]=RS<FLOOR, [1]=DS>TOP, [0]=DS<FLOOR
+    reg [63:0] prev_ds, prev_rs;
+    reg        ds_sel_reloaded, rs_sel_reloaded;
 
     // 1802 heritage
     reg [7:0]  D;                     // 8-bit accumulator
@@ -262,15 +271,39 @@ module mp64_cpu #(
     endfunction
 
     // ====================================================================
-    // Interrupt pending
+    // Stack bounds & interrupt pending
     // ====================================================================
+    wire ds_under_floor = (DS < ds_floor);
+    wire ds_over_top    = (DS > ds_top);
+    wire rs_under_floor = (SP < rs_floor);
+    wire rs_over_top    = (SP > rs_top);
+    wire ds_oob         = ds_under_floor | ds_over_top;
+    wire rs_oob         = rs_under_floor | rs_over_top;
+    wire ds_changed     = (DS != prev_ds) && !ds_sel_reloaded;
+    wire rs_changed     = (SP != prev_rs) && !rs_sel_reloaded;
+    wire stk_active     = stk_status[4];
+    // ACTIVE clears at the first instruction boundary where both pointers lie
+    // inside their bounds, so a waiting interrupt can fire on that boundary.
+    wire stk_active_eff = stk_active && (ds_oob || rs_oob);
+    wire [3:0] stk_fault_cause = {
+        rs_changed & rs_over_top,
+        rs_changed & rs_under_floor,
+        ds_changed & ds_over_top,
+        ds_changed & ds_under_floor
+    };
+    wire stk_fault_pending = !stk_active && (stk_fault_cause != 4'd0);
+    wire [63:0] rs_clamp_lo = (rs_floor >= 64'd8) ? (rs_floor - 64'd8) : 64'd0;
+    wire [63:0] sp_clamped  = (SP > rs_top)      ? rs_top
+                            : (SP < rs_clamp_lo) ? rs_clamp_lo
+                            :                      SP;
+
     reg        irq_pending;
     reg [3:0]  irq_vector;
 
     always @(*) begin
         irq_pending = 1'b0;
         irq_vector  = 4'd0;
-        if (flags[6]) begin           // I flag
+        if (flags[6] && !stk_active_eff) begin  // I flag, held while ACTIVE
             if      (irq_ipi)   begin irq_pending = 1'b1; irq_vector = IRQX_IPI;             end
             else if (irq_timer) begin irq_pending = 1'b1; irq_vector = {1'b0, IRQ_TIMER};    end
             else if (irq_uart)  begin irq_pending = 1'b1; irq_vector = IRQX_UART;            end
@@ -610,7 +643,18 @@ module mp64_cpu #(
             psel   <= 5'd3;
             xsel   <= 5'd2;
             spsel  <= 5'd15;
+            dssel  <= 5'd14;
             flags  <= 8'h40;          // I=1
+
+            ds_floor        <= 64'd0;
+            ds_top          <= 64'hFFFF_FFFF_FFFF_FFFF;
+            rs_floor        <= 64'd0;
+            rs_top          <= 64'hFFFF_FFFF_FFFF_FFFF;
+            stk_status      <= 5'd0;
+            prev_ds         <= 64'd0;
+            prev_rs         <= 64'd0;
+            ds_sel_reloaded <= 1'b0;
+            rs_sel_reloaded <= 1'b0;
 
             ivt_base   <= 64'd0;
             ivec_id    <= 8'd0;
@@ -828,9 +872,31 @@ module mp64_cpu #(
             // FETCH: fill ibuf from I-cache
             // ============================================================
             CPU_FETCH: begin
-                // A modifier prefix and its body are one instruction: an
-                // interrupt waits until the body has run.
-                if (irq_pending && ibuf_len == 5'd0 && !ext_active) begin
+                // Instruction boundary: maintain previous-boundary stack
+                // snapshots and clear ACTIVE once both pointers are inside.
+                if (ibuf_len == 5'd0 && !ext_active) begin
+                    ds_sel_reloaded <= 1'b0;
+                    rs_sel_reloaded <= 1'b0;
+                    if (stk_active && !ds_oob && !rs_oob)
+                        stk_status[4] <= 1'b0;
+                    if (!stk_fault_pending) begin
+                        prev_ds <= DS;
+                        prev_rs <= SP;
+                    end
+                end
+                // A modifier prefix and its body are one instruction: stack
+                // faults and interrupts wait until the body has run.
+                // Stack faults take priority ahead of interrupts.
+                if (stk_fault_pending && ibuf_len == 5'd0 && !ext_active) begin
+                    stk_status <= {1'b1, stk_fault_cause};
+                    trap_addr  <= (stk_fault_cause[3:2] != 2'd0) ? SP : DS;
+                    R[spsel]   <= sp_clamped;
+                    prev_ds    <= (dssel == spsel) ? sp_clamped : DS;
+                    prev_rs    <= sp_clamped;
+                    ivec_id    <= IRQX_STACK_FAULT;
+                    icache_req <= 1'b0;
+                    cpu_state  <= CPU_IRQ;
+                end else if (irq_pending && ibuf_len == 5'd0 && !ext_active) begin
                     ivec_id  <= {4'd0, irq_vector};
                     // Abandon the CPU-side fetch request while the cache
                     // independently drains any bus request it already owns.
@@ -1095,6 +1161,16 @@ module mp64_cpu #(
 
                         4'h3: begin // RESET
                             psel <= 5'd3; xsel <= 5'd2; spsel <= 5'd15;
+                            dssel <= 5'd14;
+                            ds_floor <= 64'd0;
+                            ds_top <= 64'hFFFF_FFFF_FFFF_FFFF;
+                            rs_floor <= 64'd0;
+                            rs_top <= 64'hFFFF_FFFF_FFFF_FFFF;
+                            stk_status <= 5'd0;
+                            prev_ds <= 64'd0;
+                            prev_rs <= 64'd0;
+                            ds_sel_reloaded <= 1'b0;
+                            rs_sel_reloaded <= 1'b0;
                             flags <= 8'h40; priv_level <= 1'b0;
                             D <= 8'd0; Q <= 1'b0; T <= 16'd0;
                             ivt_base <= 64'd0; ivec_id <= 8'd0;
@@ -1618,7 +1694,10 @@ module mp64_cpu #(
                             CSR_FLAGS:    flags    <= R[nib[2:0]][7:0];
                             CSR_PSEL:     psel     <= R[nib[2:0]][4:0];
                             CSR_XSEL:     xsel     <= R[nib[2:0]][4:0];
-                            CSR_SPSEL:    spsel    <= R[nib[2:0]][4:0];
+                            CSR_SPSEL: begin
+                                spsel           <= R[nib[2:0]][4:0];
+                                rs_sel_reloaded <= 1'b1;
+                            end
                             CSR_IVTBASE:  ivt_base <= R[nib[2:0]];
                             CSR_D:        D        <= R[nib[2:0]][7:0];
                             CSR_DF:       flags[1] <= R[nib[2:0]][0];
@@ -1632,6 +1711,31 @@ module mp64_cpu #(
                                                          R[nib[2:0]][2:0]};
                             CSR_IVEC_ID:  ivec_id  <= R[nib[2:0]][7:0];
                             CSR_WAKE_MS:  wake_ms  <= R[nib[2:0]];
+                            CSR_DS_FLOOR: begin
+                                ds_floor <= R[nib[2:0]];
+                                csr_wen  <= 1'b0;
+                            end
+                            CSR_DS_TOP: begin
+                                ds_top   <= R[nib[2:0]];
+                                csr_wen  <= 1'b0;
+                            end
+                            CSR_RS_FLOOR: begin
+                                rs_floor <= R[nib[2:0]];
+                                csr_wen  <= 1'b0;
+                            end
+                            CSR_RS_TOP: begin
+                                rs_top   <= R[nib[2:0]];
+                                csr_wen  <= 1'b0;
+                            end
+                            CSR_STK_STATUS: begin
+                                // Read-only; ignore writes cleanly.
+                                csr_wen  <= 1'b0;
+                            end
+                            CSR_DSSEL: begin
+                                dssel           <= R[nib[2:0]][4:0];
+                                ds_sel_reloaded <= 1'b1;
+                                csr_wen         <= 1'b0;
+                            end
                             CSR_PERF_CTRL: begin
                                 perf_enable <= R[nib[2:0]][0];
                                 if (R[nib[2:0]][1]) begin
@@ -1708,6 +1812,12 @@ module mp64_cpu #(
                             CSR_IVEC_ID:     R[nib[2:0]] <= {56'd0, ivec_id};
                             CSR_TRAP_ADDR:   R[nib[2:0]] <= trap_addr;
                             CSR_WAKE_MS:     R[nib[2:0]] <= wake_ms;
+                            CSR_DS_FLOOR:    R[nib[2:0]] <= ds_floor;
+                            CSR_DS_TOP:      R[nib[2:0]] <= ds_top;
+                            CSR_RS_FLOOR:    R[nib[2:0]] <= rs_floor;
+                            CSR_RS_TOP:      R[nib[2:0]] <= rs_top;
+                            CSR_STK_STATUS:  R[nib[2:0]] <= {59'd0, stk_status};
+                            CSR_DSSEL:       R[nib[2:0]] <= {59'd0, dssel};
                             CSR_MEGAPAD_SZ:  R[nib[2:0]] <= mem_size_bytes;
                             CSR_CPUID:       R[nib[2:0]] <= 64'h4D50_3634_0001_4350; // "MP64" v1 "CP"
                             CSR_PERF_CYCLES: R[nib[2:0]] <= perf_cycles;
