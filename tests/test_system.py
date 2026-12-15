@@ -17419,11 +17419,13 @@ class TestBIOSSHA2(unittest.TestCase):
         self._bios_harness.setUp()
         self._bios_labels = self._bios_harness._bios_labels
 
-    def _run_sha2(self, lines, *, ext_mem_mib=0):
+    def _run_sha2(self, lines, *, ext_mem_mib=0, max_steps=3_000_000):
         sys_obj, buf = self._bios_harness._boot_bios(
             ext_mem_mib=ext_mem_mib,
         )
-        return self._bios_harness._run_forth(sys_obj, buf, lines)
+        return self._bios_harness._run_forth(
+            sys_obj, buf, lines, max_steps=max_steps,
+        )
 
     def test_accelerated_sha_release_is_full_core_noop(self):
         """SHA.RELEASE is encoded at FB16 and changes no full-core state."""
