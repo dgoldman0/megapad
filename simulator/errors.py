@@ -96,6 +96,52 @@ class AlignmentFault(InstructionFault):
         super().__init__(message)
 
 
+class StackFault(InstructionFault):
+    """The machine raises ``IVEC_STACK_FAULT`` (vector 11) at ``address``."""
+
+    kind_title = ""
+
+    def __init__(
+        self,
+        address: int,
+        message: str,
+        *,
+        pc: int = 0,
+    ) -> None:
+        self.address = address & 0xFFFF_FFFF_FFFF_FFFF
+        self.pc = pc & 0xFFFF_FFFF_FFFF_FFFF
+        self.title = f"{self.kind_title} @ {self.address:016X}"
+        super().__init__(message)
+
+
+class DataStackOverflowFault(StackFault):
+    """Data-stack pointer crossed below ``DS_FLOOR`` (Forth -3)."""
+
+    kind_title = "DATA STACK OVERFLOW"
+    throw_code = -3
+
+
+class DataStackUnderflowFault(StackFault):
+    """Data-stack pointer crossed above ``DS_TOP`` (Forth -4)."""
+
+    kind_title = "DATA STACK UNDERFLOW"
+    throw_code = -4
+
+
+class ReturnStackOverflowFault(StackFault):
+    """Return-stack pointer crossed below ``RS_FLOOR`` (Forth -5)."""
+
+    kind_title = "RETURN STACK OVERFLOW"
+    throw_code = -5
+
+
+class ReturnStackUnderflowFault(StackFault):
+    """Return-stack pointer crossed above ``RS_TOP`` (Forth -6)."""
+
+    kind_title = "RETURN STACK UNDERFLOW"
+    throw_code = -6
+
+
 class ForthAbort(ExecutionError):
     """The nonreturning BIOS ``ABORT`` word cleared one active task."""
 
@@ -146,14 +192,19 @@ class StepBudgetExceeded(ExecutionError):
 
 __all__ = [
     "AlignmentFault",
+    "DataStackOverflowFault",
+    "DataStackUnderflowFault",
     "DivideByZeroFault",
     "ExecutionError",
     "ExecutionBlocked",
     "ForthAbort",
     "IllegalInstructionFault",
     "InstructionFault",
+    "ReturnStackOverflowFault",
+    "ReturnStackUnderflowFault",
     "SimulatorError",
     "SourceError",
+    "StackFault",
     "StepBudgetExceeded",
     "TaskWordRefused",
 ]

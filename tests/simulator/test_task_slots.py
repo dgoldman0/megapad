@@ -20,8 +20,8 @@ import pytest
 from simulator.errors import ExecutionError, ForthAbort
 from simulator.platform import Topology, create_address_space
 from simulator.runtime import MegaForthRuntime
-from simulator.stacks import StackOverflow
-from simulator.tasks import SLOT_CELLS
+from simulator.stacks import STACK_RESERVE
+from simulator.tasks import SLOT_AREA_CELLS, SLOT_CELLS
 
 EXECUTORS = ("python", "native")
 
@@ -68,15 +68,20 @@ def test_each_slot_runs_on_stacks_of_32_cells_below_the_dictionary(executor):
 : N1 ( -- ) 1 NOTE ;  : N2 ( -- ) 2 NOTE ;  : N3 ( -- ) 3 NOTE ;
 ' N1 BACKGROUND ' N2 BACKGROUND2 ' N3 BACKGROUND3 PAUSE PAUSE PAUSE""")
     base = runtime.tasks.base
-    assert base + 3 * 2 * SLOT_CELLS * 8 == runtime.dictionary.start_address
+    assert base + 3 * 2 * SLOT_AREA_CELLS * 8 == runtime.dictionary.start_address
     for slot in (1, 2, 3):
-        floor = base + (slot - 1) * 2 * SLOT_CELLS * 8
+        area = base + (slot - 1) * 2 * SLOT_AREA_CELLS * 8
         data = runtime.memory.read64(runtime.find("SPS").body_address + 8 * slot)
         returns = runtime.memory.read64(runtime.find("RPS").body_address + 8 * slot)
-        assert floor <= data < floor + SLOT_CELLS * 8
-        assert floor + SLOT_CELLS * 8 <= returns < floor + 2 * SLOT_CELLS * 8
+        assert area + STACK_RESERVE <= data < area + SLOT_AREA_CELLS * 8
+        assert (
+            area + SLOT_AREA_CELLS * 8 + STACK_RESERVE
+            <= returns
+            < area + 2 * SLOT_AREA_CELLS * 8
+        )
 
-    # A slot holds 32 cells; the 33rd overflows, which ends the slot. FULL's
+    # A slot holds 32 usable cells (above a 16-cell reserve); the 33rd
+    # overflows with a guest stack fault, which ends the slot. FULL's
     # stack peaks at WANT cells: WANT - 1 values and DEPTH's address.
     runtime.evaluate(b"""VARIABLE WANT  VARIABLE DEPTH
 : FULL ( -- ) WANT @ 1- 0 DO I LOOP DEPTH ! ;""")
@@ -86,8 +91,9 @@ def test_each_slot_runs_on_stacks_of_32_cells_below_the_dictionary(executor):
             runtime.evaluate(b"PAUSE")
             assert _cell(runtime, "DEPTH") == peak - 2
         else:
-            with pytest.raises(StackOverflow):
+            with pytest.raises(ForthAbort):
                 runtime.evaluate(b"PAUSE")
+            assert b"*** DATA STACK OVERFLOW @" in runtime.drain_uart_output()
             assert _cell(runtime, "DEPTH") == 0
         assert _said(runtime, b"1 TASK? . TASK-ID .") == b"0 0 "
         runtime.main_context.data.clear()

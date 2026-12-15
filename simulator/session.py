@@ -20,7 +20,11 @@ from simulator.rich_terminal_host import (
     SimulatorSessionBackend,
 )
 from simulator.memory import AddressClass
-from simulator.runtime import CreatedDefinition, MegaForthRuntime
+from simulator.runtime import (
+    ConstantDefinition,
+    CreatedDefinition,
+    MegaForthRuntime,
+)
 
 
 # Semantic steps between host owner boundaries, by the executor that runs,
@@ -577,6 +581,7 @@ class SimulatorSharedMachine(SharedSessionOwner):
                     "semantic_steps": session.semantic_steps_total,
                     "semantic_boundaries": self.total_batches,
                     "external_events_applied": self.total_external_events,
+                    "stack_peaks": session.runtime.stack_peak_depths(),
                 }
             return result
 
@@ -683,6 +688,15 @@ class SimulatorSharedMachine(SharedSessionOwner):
                 if isinstance(word.implementation, CreatedDefinition):
                     record["data_address"] = word.body_address
                     record["value"] = runtime.memory.read64(word.body_address)
+                elif isinstance(word.implementation, ConstantDefinition):
+                    constant_value = int(word.implementation.value)
+                    if any(
+                        spec.base <= constant_value
+                        and constant_value + 8 <= spec.limit
+                        for spec in runtime.memory.regions
+                    ):
+                        record["data_address"] = constant_value
+                        record["value"] = runtime.memory.read64(constant_value)
                 found[key] = record
             return {"here": runtime.dictionary.here, "words": found}
 

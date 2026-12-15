@@ -31,6 +31,7 @@ from shared.storage import (
     STORAGE_STATUS_WRITE_PROTECTED,
     STORAGE_UNIT_TABLE,
 )
+from simulator.errors import ForthAbort
 from simulator.memory import (
     EXTERNAL_BASE,
     HBW_BASE,
@@ -161,13 +162,21 @@ def test_generation_checked_stack_underflow_leaves_native_inputs_untouched() -> 
     runtime = MegaForthRuntime(
         storage=HostedStorageService(bytes(SECTOR_SIZE)),
     )
+    observed: list[tuple[int, ...]] = []
+    runtime.define_primitive(
+        "_PROBE",
+        lambda ctx: (ctx.data.pop(), observed.append(ctx.data.snapshot())) and None,
+    )
+    runtime.evaluate(b"' _PROBE FAULT-XT!")
     context = runtime.main_context
     context.data.push(99)
 
-    with pytest.raises(StackUnderflow, match="data stack underflow"):
+    with pytest.raises(ForthAbort, match="data stack underflow"):
         runtime.execute("DISK-READ-GEN-CHECKED")
 
-    assert context.data.snapshot() == (99,)
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
+    assert observed == [(99,)]
+    assert context.data.snapshot() == ()
     assert context.returns.snapshot() == ()
 
 
@@ -738,13 +747,21 @@ def test_a_runtime_takes_each_units_disk_by_name_and_claims_it() -> None:
 
 def test_unit_words_change_nothing_on_too_short_a_stack() -> None:
     runtime = MegaForthRuntime(storage=HostedStorageService(bytes(SECTOR_SIZE)))
+    observed: list[tuple[int, ...]] = []
+    runtime.define_primitive(
+        "_PROBE",
+        lambda ctx: (ctx.data.pop(), observed.append(ctx.data.snapshot())) and None,
+    )
+    runtime.evaluate(b"' _PROBE FAULT-XT!")
     context = runtime.main_context
     for name, depth in (("UNIT-DISK-READ-GEN-CHECKED", 4),
                         ("UNIT-DISK-WRITE-GEN-CHECKED", 4),
                         ("UNIT-DISK-FLUSH-GEN-CHECKED", 1)):
+        observed.clear()
         for value in range(depth):
             context.data.push(9 - value)
-        with pytest.raises(StackUnderflow, match="data stack underflow"):
+        with pytest.raises(ForthAbort, match="data stack underflow"):
             runtime.execute(name)
-        assert context.data.snapshot() == tuple(9 - value for value in range(depth))
-        context.data.clear()
+        assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
+        assert observed == [tuple(9 - value for value in range(depth))]
+        assert context.data.snapshot() == ()

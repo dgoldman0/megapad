@@ -13975,7 +13975,7 @@ private:
         if (prepared.reservation)
             reservation_ = std::move(prepared.reservation);
         entries_.push_back(std::move(entry));
-        initialize_entry(*entries_.back().image, entries_.back().root_slot, values);
+        initialize_entry(entries_.back(), values);
         return run(allowance, false);
     }
 
@@ -14213,14 +14213,17 @@ private:
         state_->ifetch_window_valid = false;
     }
 
-    void initialize_entry(const mp64_hybrid::Image& image, uint64_t root_slot,
+    void initialize_entry(const Entry& entry,
                           const std::vector<uint64_t>& arguments) noexcept {
+        const mp64_hybrid::Image& image = *entry.image;
         std::fill(std::begin(state_->regs), std::end(state_->regs), uint64_t{0});
         reset_controls();
+        state_->rs_floor = entry.floor;
+        state_->rs_top = entry.root_slot + 8;
         state_->flag_z = state_->flag_c = state_->flag_n = state_->flag_v = 0;
         state_->flag_p = state_->flag_g = state_->flag_i = state_->flag_s = 0;
         state_->regs[3] = image.code_base + image.entry_offset;
-        state_->regs[15] = root_slot;
+        state_->regs[15] = entry.root_slot;
         for (std::size_t index = 0; index < arguments.size(); ++index)
             state_->regs[4 + index] = arguments[index];
         state_->prev_ds = state_->regs[state_->dssel];
@@ -14229,6 +14232,8 @@ private:
 
     void restore_entry(const Entry& entry) noexcept {
         reset_controls();
+        state_->rs_floor = entry.floor;
+        state_->rs_top = entry.root_slot + 8;
         std::copy(entry.registers.begin(), entry.registers.end(), std::begin(state_->regs));
         flags_unpack(*state_, entry.flags);
         state_->prev_ds = state_->regs[state_->dssel];

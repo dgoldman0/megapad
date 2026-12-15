@@ -173,7 +173,7 @@ def test_missing_operands_keep_partial_pops_before_rounding_validation(
         runtime.scalar_float.write_fpcsr(rounding | DZ)
     observed = _compare(runtimes, inputs=inputs, native_steps=0)
     assert observed["error"] == (
-        StackUnderflow, "data stack underflow during pop: requires 1 entry, has 0"
+        ForthAbort, "data stack underflow during pop: requires 1 entry, has 0"
     )
     assert observed["data"] == ()
     assert observed["fpcsr"] == rounding | DZ
@@ -189,8 +189,9 @@ def test_fpcsr_fetch_overflow_preserves_the_existing_cell_and_flags():
                                  floor=empty - 8, empty_pointer=empty)
         runtime.scalar_float.write_fpcsr(NX | 4)
     observed = _compare(runtimes, native_steps=0)
-    assert observed["error"][0] is StackOverflow
-    assert observed["data"] == (17,)
+    assert observed["error"][0] is ForthAbort
+    assert observed["data"] == ()
+    assert runtimes[0].memory.read64(empty - 8) == 17
     assert observed["fpcsr"] == NX | 4
     assert observed["counted_steps"] == 2
 

@@ -16,11 +16,11 @@ KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 BASE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-39-69.f"
 PARSE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-71-117.f"
-ALLOCATOR_FIXTURE = FIXTURE_DIRECTORY / "kdos-allocator-118-547.f"
-SNAPSHOT_FIXTURE = FIXTURE_DIRECTORY / "kdos-snapshots-548-619.f"
+ALLOCATOR_FIXTURE = FIXTURE_DIRECTORY / "kdos-allocator-118-574.f"
+SNAPSHOT_FIXTURE = FIXTURE_DIRECTORY / "kdos-snapshots-575-646.f"
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "5b12428be9757b8cc0a5250ced9a46f9ae804ac2"
+KDOS_GIT_BLOB = "498740d64a3906fb2254b8f1af382201b28d7e3e"
 
 SLICES = (
     (
@@ -40,14 +40,14 @@ SLICES = (
     (
         ALLOCATOR_FIXTURE,
         118,
-        547,
-        "16d4285c41d82198c8a07a99537625a8499e19d778465544923ddf8c6157dc92",
-        "6a07a745b4db0f01dd7bd9739ba00e984bac462c",
+        574,
+        "59dbee3d64817b9f68d093adfc868a3a975d5a7ab6339880ff7aec62b087e605",
+        "08785816e46d4e2057fc690629ddcbff23f1c339",
     ),
     (
         SNAPSHOT_FIXTURE,
-        548,
-        619,
+        575,
+        646,
         "9380a7828dfaae383501cee5566f058b783c85ce450763e091d52e7d19c17d56",
         "3a78ac1da4d8df75dfa0d31bd3b49dee029592ea",
     ),

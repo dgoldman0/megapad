@@ -50,12 +50,17 @@ from simulator.dictionary_index import (
     HostedDictionaryIndex,
 )
 from simulator.errors import (
+    DataStackOverflowFault,
+    DataStackUnderflowFault,
     ExecutionBlocked,
     ExecutionError,
     ForthAbort,
     IllegalInstructionFault,
     InstructionFault,
+    ReturnStackOverflowFault,
+    ReturnStackUnderflowFault,
     SourceError,
+    StackFault,
     StepBudgetExceeded,
 )
 from simulator.field import HostedFieldALUService
@@ -115,12 +120,15 @@ from simulator.source import (
     SourceLocation,
 )
 from simulator.stacks import (
+    STACK_RESERVE,
     Continuation,
     DataStack,
     FaultAbort,
     MachineReturn,
     ReturnEntry,
     ReturnStack,
+    StackOverflow,
+    StackUnderflow,
 )
 from simulator.timer import HostedTimerService
 from simulator.terminal_geometry import HostedTerminalGeometryState
@@ -756,12 +764,15 @@ class _GuestFaultRequest(BaseException):
         reason: str,
         abort: FaultAbort,
         code: int | None = None,
+        *,
+        stack_fault: bool = False,
     ) -> None:
         self.xt = u64(xt)
         self.context = context
         self.reason = reason
         self.abort = abort
         self.code = code
+        self.stack_fault = stack_fault
         super().__init__(reason)
 
 
@@ -1000,9 +1011,10 @@ class MegaForthRuntime:
             ),
             None,
         )
+        self._num_full = int(num_full)
         data_empty = bank0.base + bank0.size // 2
         return_empty = bank0.limit
-        return_floor = data_empty
+        return_backing_floor = data_empty
         if num_full > 1:
             # The BIOS's layout: core n's 64 KiB zone ends at T - n * 64 KiB,
             # T Bank 0's size or 1 MiB, whichever is smaller. Core 0's data
@@ -1010,29 +1022,38 @@ class MegaForthRuntime:
             # zone, below which core 1's begins.
             return_empty = stack_zone_top(bank0, 0)
             data_empty = return_empty // 2
-            return_floor = return_empty - STACK_ZONE_BYTES
+            return_backing_floor = return_empty - STACK_ZONE_BYTES
+        return_floor = return_backing_floor + STACK_RESERVE
         if (
             data_empty <= bank0.base
             or return_empty <= data_empty
-            or return_floor < data_empty
+            or return_backing_floor < data_empty
+            or return_floor >= return_empty
             or data_empty % CELL_BYTES
             or return_empty % CELL_BYTES
         ):
             raise ValueError(
                 "Bank 0 must provide cell-aligned data and return stack halves"
             )
+        self._fg_ds_floor = u64(self.dictionary.here + STACK_RESERVE)
+        self._fg_rs_floor_base = return_floor
+        self._fg_rs_floor = return_floor
+        self._stack_fault_record_address = 0
         self.main_context = ExecutionContext(
             data=DataStack(
                 memory=self.memory,
                 floor=bank0.base,
                 empty_pointer=data_empty,
+                backing_floor=bank0.base,
             ),
             returns=ReturnStack(
                 memory=self.memory,
                 floor=return_floor,
                 empty_pointer=return_empty,
+                backing_floor=return_backing_floor,
             ),
         )
+        self.main_context.data.set_floor(self._fg_ds_floor)
         self._bootstrap_numeric_base = 10
         self._numeric_base_address: int | None = None
         self._numeric_base_cell: GuestCell | None = None
@@ -1107,6 +1128,22 @@ class MegaForthRuntime:
             _BIOS_SQUOTE_BUFFER_BYTES,
             0,
         )
+        # BIOS per-full-core stack-fault record table in Bank 0 boot arena:
+        # +0: num_full; +8 + core*32: {count, first_code, first_addr, first_pc}.
+        align_pad = (-self.dictionary.here) & (CELL_BYTES - 1)
+        record_bytes = 8 + 32 * self._num_full
+        self._preflight_dictionary_growth(
+            align_pad + record_bytes,
+            self.main_context,
+        )
+        if align_pad:
+            self.dictionary.allot(align_pad)
+        self._stack_fault_record_address = self.dictionary.here
+        self.dictionary.allot(record_bytes)
+        self.memory.fill(self._stack_fault_record_address, record_bytes, 0)
+        self.memory.write64(self._stack_fault_record_address, self._num_full)
+        self._fg_ds_floor = u64(self.dictionary.here + STACK_RESERVE)
+        self.main_context.data.set_floor(self._fg_ds_floor)
         self.dictionary.protect_current_prefix_from_numeric_rollback()
         if native_extension is not None:
             from simulator.native_execution import NativeExecutor
@@ -2519,6 +2556,12 @@ class MegaForthRuntime:
         closed, as before, when the aborted dispatch had observed ``RP@``.
         """
 
+        context.data.set_reserve_active(False)
+        context.returns.set_reserve_active(False)
+        if context is self.main_context:
+            self._fg_rs_floor = self._fg_rs_floor_base
+            if self.main_context.returns.backed:
+                self.main_context.returns.set_floor(self._fg_rs_floor_base)
         context.data.clear()
         context.returns.clear()
         raise ForthAbort(
@@ -2537,6 +2580,12 @@ class MegaForthRuntime:
         QUIT gives it back; a worker's job ends.
         """
 
+        context.data.set_reserve_active(False)
+        context.returns.set_reserve_active(False)
+        if context is self.main_context:
+            self._fg_rs_floor = self._fg_rs_floor_base
+            if self.main_context.returns.backed:
+                self.main_context.returns.set_floor(self._fg_rs_floor_base)
         context.returns.clear()
         raise ForthAbort(
             "Forth QUIT",
@@ -2795,6 +2844,166 @@ class MegaForthRuntime:
             -13,
         )
 
+    @property
+    def stack_fault_base(self) -> int:
+        """Guest Bank-0 address of the BIOS per-core stack-fault record table."""
+
+        return self._stack_fault_record_address
+
+    def set_stack_floor(self, address: int) -> None:
+        """Implement BIOS ``STACK-FLOOR! ( addr -- )`` on the foreground record."""
+
+        floor = u64(address)
+        self._fg_ds_floor = floor
+        if self.main_context.data.backed:
+            self.main_context.data.set_floor(floor)
+
+    def set_foreground_return_floor(self, address: int) -> int:
+        """Set core 0 foreground RS_FLOOR (used by FSLOAD); returns previous value."""
+
+        previous = self._fg_rs_floor
+        floor = u64(address)
+        self._fg_rs_floor = floor
+        if self.main_context.returns.backed:
+            self.main_context.returns.set_floor(floor)
+        return previous
+
+    def stack_bounds(self, context: ExecutionContext) -> tuple[int, int, int, int]:
+        """Implement BIOS ``STACK-BOUNDS@ ( -- ds-floor ds-top rs-floor rs-top )``."""
+
+        if context is self.main_context:
+            ds_floor = self._fg_ds_floor
+            rs_floor = self._fg_rs_floor
+        else:
+            ds_floor = context.data.reported_floor if context.data.backed else 0
+            rs_floor = context.returns.reported_floor if context.returns.backed else 0
+        ds_top = context.data.empty_pointer if context.data.backed else MASK64
+        rs_top = context.returns.empty_pointer if context.returns.backed else MASK64
+        return ds_floor, ds_top, rs_floor, rs_top
+
+    def stack_fault_records(self) -> tuple[dict[str, int], ...]:
+        """Read the guest Bank-0 per-full-core stack-fault record table."""
+
+        base = self._stack_fault_record_address
+        if not base:
+            return ()
+        num_full = self.memory.read64(base)
+        records: list[dict[str, int]] = []
+        for core in range(num_full):
+            entry = base + 8 + core * 32
+            records.append(
+                {
+                    "core": core,
+                    "count": int(self.memory.read64(entry)),
+                    "first_code": int(self.memory.read64(entry + 8)),
+                    "first_addr": int(self.memory.read64(entry + 16)),
+                    "first_pc": int(self.memory.read64(entry + 24)),
+                }
+            )
+        return tuple(records)
+
+    def stack_peak_depths(self) -> dict[str, object]:
+        """Host-only diagnostic: peak DS/RS cell depths per execution context."""
+
+        fg_ds = self.main_context.data
+        fg_rs = self.main_context.returns
+        fg_info: dict[str, int] = {
+            "ds_peak_cells": fg_ds.peak_depth,
+            "rs_peak_cells": fg_rs.peak_depth,
+        }
+        if fg_ds.backed:
+            fg_info["ds_min_pointer"] = fg_ds.min_pointer
+            fg_info["ds_floor"] = self._fg_ds_floor
+            fg_info["ds_top"] = fg_ds.empty_pointer
+            fg_info["ds_headroom_cells"] = max(
+                0, (fg_ds.min_pointer - fg_ds.floor) // CELL_BYTES
+            )
+        if fg_rs.backed:
+            fg_info["rs_min_pointer"] = fg_rs.min_pointer
+            fg_info["rs_floor"] = self._fg_rs_floor
+            fg_info["rs_top"] = fg_rs.empty_pointer
+            fg_info["rs_headroom_cells"] = max(
+                0, (fg_rs.min_pointer - fg_rs.floor) // CELL_BYTES
+            )
+        return {
+            "core0_foreground": fg_info,
+            "slots": self.tasks.peak_depths(),
+            "workers": {} if self._cores is None else self._cores.peak_depths(),
+        }
+
+    def _record_stack_fault(self, fault: StackFault) -> None:
+        base = self._stack_fault_record_address
+        core = self.active_core
+        if not base or core >= self._num_full:
+            return
+        entry = base + 8 + core * 32
+        count = self.memory.read64(entry)
+        self.memory.write64(entry, u64(count + 1))
+        if count == 0:
+            self.memory.write64(entry + 8, u64(fault.throw_code))
+            self.memory.write64(entry + 16, u64(fault.address))
+            self.memory.write64(entry + 24, u64(fault.pc))
+
+    def _instruction_fault_request(
+        self,
+        fault: InstructionFault,
+        context: ExecutionContext,
+    ) -> _GuestFaultRequest:
+        is_stack = isinstance(fault, StackFault)
+        if is_stack:
+            self._record_stack_fault(fault)
+        return _GuestFaultRequest(
+            self._fault_xt,
+            context,
+            str(fault),
+            FaultAbort(fault.report_for(self.active_core), str(fault)),
+            fault.throw_code,
+            stack_fault=is_stack,
+        )
+
+    def _stack_fault_request(
+        self,
+        exc: StackOverflow | StackUnderflow,
+        context: ExecutionContext,
+    ) -> _GuestFaultRequest:
+        if isinstance(exc, StackOverflow):
+            fault: StackFault = (
+                ReturnStackOverflowFault(exc.address, str(exc))
+                if exc.stack == "return"
+                else DataStackOverflowFault(exc.address, str(exc))
+            )
+        else:
+            fault = (
+                ReturnStackUnderflowFault(exc.address, str(exc))
+                if exc.stack == "return"
+                else DataStackUnderflowFault(exc.address, str(exc))
+            )
+        return self._instruction_fault_request(fault, context)
+
+    @staticmethod
+    def _enter_stack_fault_reserve(context: ExecutionContext) -> None:
+        context.data.set_reserve_active(True)
+        context.returns.set_reserve_active(True)
+
+    @staticmethod
+    def _maybe_clear_stack_fault_reserve(context: ExecutionContext) -> None:
+        if not (context.data._reserve_active or context.returns._reserve_active):
+            return
+        if (
+            context.data.in_bounds()
+            and context.returns.in_bounds()
+            and not context.returns.has_fault_abort_continuation()
+        ):
+            context.data.set_reserve_active(False)
+            context.returns.set_reserve_active(False)
+
+    def _raise_foreground_ds_floor(self, target: int) -> None:
+        proposed = u64(target + STACK_RESERVE)
+        if proposed > self._fg_ds_floor:
+            self._fg_ds_floor = proposed
+            if self.main_context.data.backed:
+                self.main_context.data.set_floor(proposed)
+
     def _invoke_primitive(
         self,
         implementation: PrimitiveDefinition,
@@ -2805,13 +3014,9 @@ class MegaForthRuntime:
         try:
             return implementation.callback(context)
         except InstructionFault as fault:
-            raise _GuestFaultRequest(
-                self._fault_xt,
-                context,
-                str(fault),
-                FaultAbort(fault.report_for(self.active_core), str(fault)),
-                fault.throw_code,
-            ) from None
+            raise self._instruction_fault_request(fault, context) from None
+        except (StackOverflow, StackUnderflow) as exc:
+            raise self._stack_fault_request(exc, context) from None
 
     def _preflight_dictionary_growth(
         self,
@@ -2823,6 +3028,8 @@ class MegaForthRuntime:
         rejection = self._dictionary_growth_rejection(width, context)
         if rejection is not None:
             self._request_dictionary_fault(context, rejection)
+        if self._dictionary_limit == 0:
+            self._raise_foreground_ds_floor(self.dictionary.here + width)
 
     def _dictionary_growth_rejection(
         self,
@@ -2882,6 +3089,7 @@ class MegaForthRuntime:
                 context,
                 "dictionary target is outside the guarded Bank-0 interval",
             )
+        self._raise_foreground_ds_floor(target)
 
     def _define_dictionary_word(
         self,
@@ -3390,7 +3598,10 @@ class MegaForthRuntime:
                     )
                 else:
                     state.cursor = cursor
-                self._evaluate_line(state)
+                try:
+                    self._evaluate_line(state)
+                except (StackOverflow, StackUnderflow) as exc:
+                    raise self._stack_fault_request(exc, active_context) from None
 
             if state is None:
                 return EvaluationResult(source_name, 0, 0, 0, ())
@@ -4796,6 +5007,7 @@ class MegaForthRuntime:
             active = self._active_dispatches.pop()
             if active is not frame:
                 raise AssertionError("active semantic dispatch stack is corrupted")
+            self._maybe_clear_stack_fault_reserve(context)
         return suspended
 
     def _resume_guarded(
@@ -4926,6 +5138,7 @@ class MegaForthRuntime:
             active = self._active_dispatches.pop()
             if active is not frame:
                 raise AssertionError("active semantic dispatch stack is corrupted")
+            self._maybe_clear_stack_fault_reserve(context)
         return cursor
 
     def _execute_guest_fault_guarded(
@@ -5014,43 +5227,48 @@ class MegaForthRuntime:
                 f"0x{request.xt:016x}"
             ) from None
 
-        if request.code is not None:
-            context.data.push(u64(request.code))
-        context.returns.push_continuation(
-            target.xt,
-            0,
-            fault_abort=abort,
-        )
-        entry_ip = 0
-        while True:
-            implementation = target.implementation
-            if isinstance(implementation, ConstantDefinition):
-                meter.tick()
-                context.data.push(implementation.value)
-                self._abort_guest_fault(abort, context)
-            if isinstance(implementation, ValueDefinition):
-                meter.tick()
-                context.data.push(self.memory.read64(target.body_address))
-                self._abort_guest_fault(abort, context)
-            if isinstance(implementation, CreatedDefinition):
-                meter.tick()
-                context.data.push(target.body_address)
-                if implementation.action is None:
+        if request.stack_fault:
+            self._enter_stack_fault_reserve(context)
+        try:
+            if request.code is not None:
+                context.data.push(u64(request.code))
+            context.returns.push_continuation(
+                target.xt,
+                0,
+                fault_abort=abort,
+            )
+            entry_ip = 0
+            while True:
+                implementation = target.implementation
+                if isinstance(implementation, ConstantDefinition):
+                    meter.tick()
+                    context.data.push(implementation.value)
                     self._abort_guest_fault(abort, context)
-                target, entry_ip = self._resolve_does_entry(implementation.action)
-                break
-            if not isinstance(implementation, PrimitiveDefinition):
-                break
-            meter.tick()
-            try:
-                invocation = self._invoke_primitive(implementation, context)
-            except _GuestFaultRequest as nested:
-                self._abort_guest_fault(nested.abort, context)
-            if invocation is None:
-                self._abort_guest_fault(abort, context)
-            if not isinstance(invocation, Invoke):
-                raise ExecutionError("primitive returned an invalid control result")
-            target = self._resolve_dispatch_word(invocation.xt)
+                if isinstance(implementation, ValueDefinition):
+                    meter.tick()
+                    context.data.push(self.memory.read64(target.body_address))
+                    self._abort_guest_fault(abort, context)
+                if isinstance(implementation, CreatedDefinition):
+                    meter.tick()
+                    context.data.push(target.body_address)
+                    if implementation.action is None:
+                        self._abort_guest_fault(abort, context)
+                    target, entry_ip = self._resolve_does_entry(implementation.action)
+                    break
+                if not isinstance(implementation, PrimitiveDefinition):
+                    break
+                meter.tick()
+                try:
+                    invocation = self._invoke_primitive(implementation, context)
+                except _GuestFaultRequest as nested:
+                    self._abort_guest_fault(nested.abort, context)
+                if invocation is None:
+                    self._abort_guest_fault(abort, context)
+                if not isinstance(invocation, Invoke):
+                    raise ExecutionError("primitive returned an invalid control result")
+                target = self._resolve_dispatch_word(invocation.xt)
+        except (StackOverflow, StackUnderflow):
+            self._abort_guest_fault(abort, context)
 
         if not isinstance(target.implementation, ColonDefinition):
             raise ExecutionError(
@@ -5130,69 +5348,90 @@ class MegaForthRuntime:
                 raise AssertionError("ordinary dispatch requires a target word")
             target = word
             entry_ip = 0
-            while True:
-                implementation = target.implementation
-                if type(implementation) is RoutineDefinition:
-                    meter.tick()
-                    flow = self._machine_call(target, context, meter, RoutineRoot(root_id),
-                                              root_id, machine_can_yield)
-                    if flow is _DISPATCH_DONE:
-                        return None
-                    if type(flow) is _MachineCursor:
-                        return flow
-                    target, entry_ip = flow
-                    fault_entry = True
-                    break
-                if isinstance(implementation, ConstantDefinition):
-                    meter.tick()
-                    context.data.push(implementation.value)
-                    return
-                if isinstance(implementation, ValueDefinition):
-                    meter.tick()
-                    context.data.push(self.memory.read64(target.body_address))
-                    return
-                if isinstance(implementation, CreatedDefinition):
-                    meter.tick()
-                    context.data.push(target.body_address)
-                    if implementation.action is None:
+            try:
+                while True:
+                    implementation = target.implementation
+                    if type(implementation) is RoutineDefinition:
+                        meter.tick()
+                        flow = self._machine_call(target, context, meter, RoutineRoot(root_id),
+                                                  root_id, machine_can_yield)
+                        if flow is _DISPATCH_DONE:
+                            return None
+                        if type(flow) is _MachineCursor:
+                            return flow
+                        target, entry_ip = flow
+                        fault_entry = True
+                        break
+                    if isinstance(implementation, ConstantDefinition):
+                        meter.tick()
+                        context.data.push(implementation.value)
                         return
-                    target, entry_ip = self._resolve_does_entry(
-                        implementation.action
-                    )
-                    break
-                if not isinstance(implementation, PrimitiveDefinition):
-                    break
-                meter.tick()
-                try:
-                    invocation = self._invoke_primitive(implementation, context)
-                except _GuestFaultRequest as request:
-                    if request.context is not context:
-                        raise
-                    if self._has_older_dispatch(context):
-                        raise
-                    target, entry_ip = self._begin_guest_fault(
-                        request,
-                        context,
-                        meter,
-                    )
-                    fault_entry = True
-                    break
-                if invocation is None:
-                    return
-                if not isinstance(invocation, Invoke):
-                    raise ExecutionError("primitive returned an invalid control result")
-                target = self._resolve_dispatch_word(invocation.xt)
+                    if isinstance(implementation, ValueDefinition):
+                        meter.tick()
+                        context.data.push(self.memory.read64(target.body_address))
+                        return
+                    if isinstance(implementation, CreatedDefinition):
+                        meter.tick()
+                        context.data.push(target.body_address)
+                        if implementation.action is None:
+                            return
+                        target, entry_ip = self._resolve_does_entry(
+                            implementation.action
+                        )
+                        break
+                    if not isinstance(implementation, PrimitiveDefinition):
+                        break
+                    meter.tick()
+                    try:
+                        invocation = self._invoke_primitive(implementation, context)
+                    except _GuestFaultRequest as request:
+                        if request.context is not context:
+                            raise
+                        if self._has_older_dispatch(context):
+                            raise
+                        target, entry_ip = self._begin_guest_fault(
+                            request,
+                            context,
+                            meter,
+                        )
+                        fault_entry = True
+                        break
+                    if invocation is None:
+                        return
+                    if not isinstance(invocation, Invoke):
+                        raise ExecutionError("primitive returned an invalid control result")
+                    target = self._resolve_dispatch_word(invocation.xt)
+            except (StackOverflow, StackUnderflow) as exc:
+                request = self._stack_fault_request(exc, context)
+                if self._has_older_dispatch(context):
+                    raise request from None
+                target, entry_ip = self._begin_guest_fault(
+                    request,
+                    context,
+                    meter,
+                )
+                fault_entry = True
 
         if resume_cursor is None:
             if not isinstance(target.implementation, ColonDefinition):
                 raise ExecutionError(f"word {target.name!r} is not executable")
             if not fault_entry:
-                context.returns.push_continuation(
-                    target.xt,
-                    entry_ip,
-                    root=True,
-                    dispatch_id=root_id,
-                )
+                try:
+                    context.returns.push_continuation(
+                        target.xt,
+                        entry_ip,
+                        root=True,
+                        dispatch_id=root_id,
+                    )
+                except (StackOverflow, StackUnderflow) as exc:
+                    request = self._stack_fault_request(exc, context)
+                    if self._has_older_dispatch(context):
+                        raise request from None
+                    target, entry_ip = self._begin_guest_fault(
+                        request,
+                        context,
+                        meter,
+                    )
             current = target
             ip = entry_ip
 
@@ -5229,292 +5468,309 @@ class MegaForthRuntime:
                 self._task_yield_requested = False
                 return _DispatchCursor(current.xt, ip, host_yield=True)
 
-            if ip == 0 and self._try_colon_accelerator(
-                current,
-                context,
-                meter,
-            ):
-                # An accelerator represents the complete colon body, including
-                # its final Return.  Resume through the same continuation that
-                # the unchanged definition would have consumed.
-                flow = self._machine_return_flow(context, meter, root_id, machine_can_yield)
-                if flow is not None:
-                    if flow is _DISPATCH_DONE:
-                        return None
-                    if type(flow) is _MachineCursor:
-                        return flow
-                    current, ip = flow
-                    continue
-                continuation = context.returns.pop_continuation()
-                if continuation.fault_abort is not None:
-                    self._abort_guest_fault(continuation.fault_abort, context)
-                if continuation.root:
-                    if continuation.dispatch_id != root_id:
-                        raise _GuestControlTransfer(
-                            continuation.dispatch_id,
-                            context,
-                        )
-                    return
-                caller = self._resolve_dispatch_word(continuation.xt)
-                if not isinstance(caller.implementation, ColonDefinition):
-                    raise ExecutionError(
-                        "continuation does not name a colon word"
-                    )
-                current = caller
-                ip = int(continuation.ip)
-                continue
-
-            if self._native_execution is not None:
-                native_quantum = (
-                    quantum_limit if allow_idle
-                    and len(self._active_dispatches) == 1
-                    and self._input_allows_detach() else None
-                )
-                if native_quantum is None and inline_turns:
-                    native_quantum = cores.turn_deadline
-                owner = self._machine_owner
-                progressed = self._native_execution.run(
-                    current, ip, context, meter, native_quantum,
-                    0 if owner is None else owner.native_allowance(meter, machine_can_yield),
-                )
-                if progressed is not None:
-                    current, ip = progressed
-                    handoff = self._native_execution.machine_handoff
-                    if handoff is not None:
-                        flow = self._native_machine_handoff(
-                            handoff, current, ip, context, meter, root_id, machine_can_yield)
+            try:
+                if ip == 0 and self._try_colon_accelerator(
+                    current,
+                    context,
+                    meter,
+                ):
+                    # An accelerator represents the complete colon body, including
+                    # its final Return.  Resume through the same continuation that
+                    # the unchanged definition would have consumed.
+                    flow = self._machine_return_flow(context, meter, root_id, machine_can_yield)
+                    if flow is not None:
                         if flow is _DISPATCH_DONE:
                             return None
                         if type(flow) is _MachineCursor:
                             return flow
                         current, ip = flow
+                        continue
+                    continuation = context.returns.pop_continuation()
+                    if continuation.fault_abort is not None:
+                        self._abort_guest_fault(continuation.fault_abort, context)
+                    if continuation.root:
+                        if continuation.dispatch_id != root_id:
+                            raise _GuestControlTransfer(
+                                continuation.dispatch_id,
+                                context,
+                            )
+                        return
+                    caller = self._resolve_dispatch_word(continuation.xt)
+                    if not isinstance(caller.implementation, ColonDefinition):
+                        raise ExecutionError(
+                            "continuation does not name a colon word"
+                        )
+                    current = caller
+                    ip = int(continuation.ip)
                     continue
 
-            operation = definition.operations[ip]
-            meter.tick()
-
-            if isinstance(operation, Literal):
-                context.data.push(operation.value)
-                ip += 1
-            elif isinstance(operation, Call):
-                called = self._resolve_dispatch_word(operation.xt)
-                entered = self._call_from_colon(
-                    called,
-                    caller=current,
-                    return_ip=ip + 1,
-                    context=context,
-                    meter=meter,
-                    machine_can_yield=machine_can_yield,
-                    root_id=root_id,
-                    turn_can_end=turn_can_end,
-                )
-                if type(entered) is _MachineCursor:
-                    return entered
-                if entered is _DISPATCH_DONE:
-                    return None
-                if entered is None:
-                    ip += 1
-                elif entered is not _CALL_AGAIN:
-                    current, ip = entered
-            elif isinstance(operation, CallSelf):
-                entered = self._call_from_colon(
-                    current,
-                    caller=current,
-                    return_ip=ip + 1,
-                    context=context,
-                    meter=meter,
-                    machine_can_yield=machine_can_yield,
-                    root_id=root_id,
-                    turn_can_end=turn_can_end,
-                )
-                if type(entered) is _MachineCursor:
-                    return entered
-                if entered is _DISPATCH_DONE:
-                    return None
-                if entered is None:
-                    ip += 1
-                elif entered is not _CALL_AGAIN:
-                    current, ip = entered
-            elif isinstance(operation, StoreValue):
-                value = context.data.peek()
-                self.memory.write64(operation.address, value)
-                context.data.pop()
-                ip += 1
-            elif isinstance(operation, Branch):
-                ip = operation.target
-            elif isinstance(operation, BranchZero):
-                ip = operation.target if context.data.pop() == 0 else ip + 1
-            elif isinstance(operation, Idle):
-                if not allow_idle:
-                    raise ExecutionError(
-                        "IDL cannot suspend source evaluation or a nested host "
-                        "dispatch; use run_until_blocked on a compiled word"
+                if self._native_execution is not None:
+                    native_quantum = (
+                        quantum_limit if allow_idle
+                        and len(self._active_dispatches) == 1
+                        and self._input_allows_detach() else None
                     )
-                self._idle_deadline_ms = None
-                if self._signal_pending():
-                    # A pending IPI request ends IDL at once.
-                    self._end_sleep()
+                    if native_quantum is None and inline_turns:
+                        native_quantum = cores.turn_deadline
+                    owner = self._machine_owner
+                    progressed = self._native_execution.run(
+                        current, ip, context, meter, native_quantum,
+                        0 if owner is None else owner.native_allowance(meter, machine_can_yield),
+                    )
+                    if progressed is not None:
+                        current, ip = progressed
+                        handoff = self._native_execution.machine_handoff
+                        if handoff is not None:
+                            flow = self._native_machine_handoff(
+                                handoff, current, ip, context, meter, root_id, machine_can_yield)
+                            if flow is _DISPATCH_DONE:
+                                return None
+                            if type(flow) is _MachineCursor:
+                                return flow
+                            current, ip = flow
+                        continue
+
+                operation = definition.operations[ip]
+                meter.tick()
+
+                if isinstance(operation, Literal):
+                    context.data.push(operation.value)
                     ip += 1
-                    continue
-                return _DispatchCursor(current.xt, ip + 1)
-            elif isinstance(operation, IdleUntil):
-                deadline = context.data.pop()
-                ip += 1
-                if (
-                    allow_idle
-                    and deadline > self.rtc.uptime_ms
-                    and not self._signal_pending()
-                ):
-                    self._idle_deadline_ms = deadline
-                    return _DispatchCursor(current.xt, ip)
-                if deadline != 0:
+                elif isinstance(operation, Call):
+                    called = self._resolve_dispatch_word(operation.xt)
+                    entered = self._call_from_colon(
+                        called,
+                        caller=current,
+                        return_ip=ip + 1,
+                        context=context,
+                        meter=meter,
+                        machine_can_yield=machine_can_yield,
+                        root_id=root_id,
+                        turn_can_end=turn_can_end,
+                    )
+                    if type(entered) is _MachineCursor:
+                        return entered
+                    if entered is _DISPATCH_DONE:
+                        return None
+                    if entered is None:
+                        ip += 1
+                    elif entered is not _CALL_AGAIN:
+                        current, ip = entered
+                elif isinstance(operation, CallSelf):
+                    entered = self._call_from_colon(
+                        current,
+                        caller=current,
+                        return_ip=ip + 1,
+                        context=context,
+                        meter=meter,
+                        machine_can_yield=machine_can_yield,
+                        root_id=root_id,
+                        turn_can_end=turn_can_end,
+                    )
+                    if type(entered) is _MachineCursor:
+                        return entered
+                    if entered is _DISPATCH_DONE:
+                        return None
+                    if entered is None:
+                        ip += 1
+                    elif entered is not _CALL_AGAIN:
+                        current, ip = entered
+                elif isinstance(operation, StoreValue):
+                    value = context.data.peek()
+                    self.memory.write64(operation.address, value)
+                    context.data.pop()
+                    ip += 1
+                elif isinstance(operation, Branch):
+                    ip = operation.target
+                elif isinstance(operation, BranchZero):
+                    ip = operation.target if context.data.pop() == 0 else ip + 1
+                elif isinstance(operation, Idle):
+                    if not allow_idle:
+                        raise ExecutionError(
+                            "IDL cannot suspend source evaluation or a nested host "
+                            "dispatch; use run_until_blocked on a compiled word"
+                        )
+                    self._idle_deadline_ms = None
+                    if self._signal_pending():
+                        # A pending IPI request ends IDL at once.
+                        self._end_sleep()
+                        ip += 1
+                        continue
+                    return _DispatchCursor(current.xt, ip + 1)
+                elif isinstance(operation, IdleUntil):
+                    deadline = context.data.pop()
+                    ip += 1
                     if (
-                        inline_turns
+                        allow_idle
                         and deadline > self.rtc.uptime_ms
                         and not self._signal_pending()
                     ):
-                        # The sleep cannot suspend here: core 0's turn ends
-                        # in place, the other cores take theirs, and the
-                        # sleep ends early, as it may.
-                        cores.preempt_inline(meter)
-                    # The sleep ends at once, at its deadline or at a pending
-                    # IPI request, and takes what is pending, as the BIOS's
-                    # IDLE-UNTIL does; a zero deadline never sleeps.
-                    self._end_sleep()
-            elif isinstance(operation, UartReadAttempt):
-                if self.active_core != 0:
-                    request = self._core0_only_fault(context, "terminal input")
-                    if self._has_older_dispatch(context):
-                        raise request
-                    current, ip = self._begin_guest_fault(request, context, meter)
-                    continue
-                # Native KEY flushes its buffered TX stream before polling.
-                # Hosted UART output is published immediately, so that flush
-                # has no stateful counterpart here.
-                value = self._take_uart_input_byte()
-                if value is None:
-                    context.data.push(0)
-                else:
+                        self._idle_deadline_ms = deadline
+                        return _DispatchCursor(current.xt, ip)
+                    if deadline != 0:
+                        if (
+                            inline_turns
+                            and deadline > self.rtc.uptime_ms
+                            and not self._signal_pending()
+                        ):
+                            # The sleep cannot suspend here: core 0's turn ends
+                            # in place, the other cores take theirs, and the
+                            # sleep ends early, as it may.
+                            cores.preempt_inline(meter)
+                        # The sleep ends at once, at its deadline or at a pending
+                        # IPI request, and takes what is pending, as the BIOS's
+                        # IDLE-UNTIL does; a zero deadline never sleeps.
+                        self._end_sleep()
+                elif isinstance(operation, UartReadAttempt):
+                    if self.active_core != 0:
+                        request = self._core0_only_fault(context, "terminal input")
+                        if self._has_older_dispatch(context):
+                            raise request
+                        current, ip = self._begin_guest_fault(request, context, meter)
+                        continue
+                    # Native KEY flushes its buffered TX stream before polling.
+                    # Hosted UART output is published immediately, so that flush
+                    # has no stateful counterpart here.
+                    value = self._take_uart_input_byte()
+                    if value is None:
+                        context.data.push(0)
+                    else:
+                        context.data.push(value)
+                        context.data.push(MASK64)
+                    ip += 1
+                elif isinstance(operation, RPush):
+                    value = context.data.peek()
+                    context.returns.push(value)
+                    context.data.pop()
+                    ip += 1
+                elif isinstance(operation, RPop):
+                    value = context.returns.peek_for_pop()
+                    context.data.require_push_capacity(1)
+                    context.returns.pop()
                     context.data.push(value)
-                    context.data.push(MASK64)
-                ip += 1
-            elif isinstance(operation, RPush):
-                context.returns.push(context.data.pop())
-                ip += 1
-            elif isinstance(operation, RPop):
-                context.data.push(context.returns.pop())
-                ip += 1
-            elif isinstance(operation, RPeek):
-                context.data.push(context.returns.peek())
-                ip += 1
-            elif isinstance(operation, RPushPair):
-                # Preflight both stacks before consuming either source cell.
-                context.returns.require_push_capacity(2)
-                first, second = context.data.pop_pair("2>R")
-                context.returns.push_pair(first, second)
-                ip += 1
-            elif isinstance(operation, RPopPair):
-                # Shape and destination checks make the cross-stack transfer
-                # fail without partially consuming the ordered pair.
-                first, second = context.returns.peek_pair("2R>")
-                context.data.require_push_capacity(2)
-                context.returns.pop_pair("2R>")
-                context.data.push_pair(first, second)
-                ip += 1
-            elif isinstance(operation, RPeekPair):
-                first, second = context.returns.peek_pair("2R@")
-                context.data.require_push_capacity(2)
-                context.data.push_pair(first, second)
-                ip += 1
-            elif isinstance(operation, Do):
-                index = context.data.pop()
-                limit = context.data.pop()
-                context.returns.enter_do(limit, index)
-                ip += 1
-            elif isinstance(operation, QuestionDo):
-                index = context.data.pop()
-                limit = context.data.pop()
-                if index == limit:
-                    ip = operation.target
-                else:
+                    ip += 1
+                elif isinstance(operation, RPeek):
+                    context.data.push(context.returns.peek())
+                    ip += 1
+                elif isinstance(operation, RPushPair):
+                    # Preflight both stacks before consuming either source cell.
+                    context.returns.require_push_capacity(2)
+                    first, second = context.data.pop_pair("2>R")
+                    context.returns.push_pair(first, second)
+                    ip += 1
+                elif isinstance(operation, RPopPair):
+                    # Shape and destination checks make the cross-stack transfer
+                    # fail without partially consuming the ordered pair.
+                    first, second = context.returns.peek_pair("2R>")
+                    context.data.require_push_capacity(2)
+                    context.returns.pop_pair("2R>")
+                    context.data.push_pair(first, second)
+                    ip += 1
+                elif isinstance(operation, RPeekPair):
+                    first, second = context.returns.peek_pair("2R@")
+                    context.data.require_push_capacity(2)
+                    context.data.push_pair(first, second)
+                    ip += 1
+                elif isinstance(operation, Do):
+                    index = context.data.peek(0)
+                    limit = context.data.peek(1)
+                    context.returns.require_push_capacity(2)
+                    context.data.pop_pair("DO")
                     context.returns.enter_do(limit, index)
                     ip += 1
-            elif isinstance(operation, Loop):
-                ip = operation.target if context.returns.loop() else ip + 1
-            elif isinstance(operation, PlusLoop):
-                increment = context.data.pop()
-                ip = (
-                    operation.target
-                    if context.returns.plus_loop(increment)
-                    else ip + 1
-                )
-            elif isinstance(operation, Unloop):
-                context.returns.unloop()
-                ip += 1
-            elif isinstance(operation, InstallDoes):
-                latest = self.dictionary.latest_word
-                if latest is None or not isinstance(
-                    latest.implementation,
-                    CreatedDefinition,
-                ):
-                    raise ExecutionError(
-                        "DOES> requires the latest word to be CREATE-family"
-                    )
-                latest.implementation.action = DoesBodyRef(
-                    source_xt=current.xt,
-                    entry_ip=operation.entry_ip,
-                )
-                if self._native_execution is not None:
-                    self._native_execution.invalidate()
-                ip += 1
-            elif isinstance(operation, RestoreDataStackPointer):
-                context.data.restore_from_top()
-                ip += 1
-            elif isinstance(operation, RestoreReturnStackPointer):
-                pointer = context.data.peek()
-                context.returns.set_pointer(pointer)
-                context.data.pop()
-                ip += 1
-            elif isinstance(operation, PushStringLiteral):
-                context.data.push_pair(
-                    current.body_address + operation.offset,
-                    operation.length,
-                )
-                ip += 1
-            elif isinstance(operation, WriteOutput):
-                self.write_uart_bytes(operation.payload)
-                ip += 1
-            elif isinstance(operation, AbortIf):
-                if context.data.pop() != 0:
-                    self.write_uart_bytes(operation.payload)
-                    self.abort_task(context, 'Forth ABORT"')
-                ip += 1
-            elif isinstance(operation, Return):
-                flow = self._machine_return_flow(context, meter, root_id, machine_can_yield)
-                if flow is not None:
-                    if flow is _DISPATCH_DONE:
-                        return None
-                    if type(flow) is _MachineCursor:
-                        return flow
-                    current, ip = flow
-                    continue
-                continuation = context.returns.pop_continuation()
-                if continuation.fault_abort is not None:
-                    self._abort_guest_fault(continuation.fault_abort, context)
-                if continuation.root:
-                    if continuation.dispatch_id != root_id:
-                        raise _GuestControlTransfer(
-                            continuation.dispatch_id,
-                            context,
+                elif isinstance(operation, QuestionDo):
+                    index = context.data.peek(0)
+                    limit = context.data.peek(1)
+                    if index == limit:
+                        context.data.pop_pair("?DO")
+                        ip = operation.target
+                    else:
+                        context.returns.require_push_capacity(2)
+                        context.data.pop_pair("?DO")
+                        context.returns.enter_do(limit, index)
+                        ip += 1
+                elif isinstance(operation, Loop):
+                    ip = operation.target if context.returns.loop() else ip + 1
+                elif isinstance(operation, PlusLoop):
+                    increment = context.data.peek()
+                    repeat = context.returns.plus_loop(increment)
+                    context.data.pop()
+                    ip = operation.target if repeat else ip + 1
+                elif isinstance(operation, Unloop):
+                    context.returns.unloop()
+                    ip += 1
+                elif isinstance(operation, InstallDoes):
+                    latest = self.dictionary.latest_word
+                    if latest is None or not isinstance(
+                        latest.implementation,
+                        CreatedDefinition,
+                    ):
+                        raise ExecutionError(
+                            "DOES> requires the latest word to be CREATE-family"
                         )
-                    return
-                caller = self._resolve_dispatch_word(continuation.xt)
-                if not isinstance(caller.implementation, ColonDefinition):
-                    raise ExecutionError("continuation does not name a colon word")
-                current = caller
-                ip = int(continuation.ip)
-            else:
-                raise ExecutionError(f"unknown semantic operation {operation!r}")
+                    latest.implementation.action = DoesBodyRef(
+                        source_xt=current.xt,
+                        entry_ip=operation.entry_ip,
+                    )
+                    if self._native_execution is not None:
+                        self._native_execution.invalidate()
+                    ip += 1
+                elif isinstance(operation, RestoreDataStackPointer):
+                    context.data.restore_from_top()
+                    self._maybe_clear_stack_fault_reserve(context)
+                    ip += 1
+                elif isinstance(operation, RestoreReturnStackPointer):
+                    pointer = context.data.peek()
+                    context.returns.set_pointer(pointer)
+                    context.data.pop()
+                    self._maybe_clear_stack_fault_reserve(context)
+                    ip += 1
+                elif isinstance(operation, PushStringLiteral):
+                    context.data.push_pair(
+                        current.body_address + operation.offset,
+                        operation.length,
+                    )
+                    ip += 1
+                elif isinstance(operation, WriteOutput):
+                    self.write_uart_bytes(operation.payload)
+                    ip += 1
+                elif isinstance(operation, AbortIf):
+                    if context.data.pop() != 0:
+                        self.write_uart_bytes(operation.payload)
+                        self.abort_task(context, 'Forth ABORT"')
+                    ip += 1
+                elif isinstance(operation, Return):
+                    flow = self._machine_return_flow(context, meter, root_id, machine_can_yield)
+                    if flow is not None:
+                        if flow is _DISPATCH_DONE:
+                            return None
+                        if type(flow) is _MachineCursor:
+                            return flow
+                        current, ip = flow
+                        continue
+                    continuation = context.returns.pop_continuation()
+                    if continuation.fault_abort is not None:
+                        self._abort_guest_fault(continuation.fault_abort, context)
+                    if continuation.root:
+                        if continuation.dispatch_id != root_id:
+                            raise _GuestControlTransfer(
+                                continuation.dispatch_id,
+                                context,
+                            )
+                        return
+                    caller = self._resolve_dispatch_word(continuation.xt)
+                    if not isinstance(caller.implementation, ColonDefinition):
+                        raise ExecutionError("continuation does not name a colon word")
+                    current = caller
+                    ip = int(continuation.ip)
+                else:
+                    raise ExecutionError(f"unknown semantic operation {operation!r}")
+            except (StackOverflow, StackUnderflow) as exc:
+                request = self._stack_fault_request(exc, context)
+                if self._has_older_dispatch(context):
+                    raise request from None
+                current, ip = self._begin_guest_fault(request, context, meter)
+                continue
 
     def _try_colon_accelerator(
         self,
@@ -5680,13 +5936,12 @@ class MegaForthRuntime:
             try:
                 step = produce()
             except InstructionFault as fault:
-                request = _GuestFaultRequest(
-                    self._fault_xt,
-                    context,
-                    str(fault),
-                    FaultAbort(fault.report_for(self.active_core), str(fault)),
-                    fault.throw_code,
-                )
+                request = self._instruction_fault_request(fault, context)
+                if self._has_older_dispatch(context):
+                    raise request from None
+                return self._begin_guest_fault(request, context, meter)
+            except (StackOverflow, StackUnderflow) as exc:
+                request = self._stack_fault_request(exc, context)
                 if self._has_older_dispatch(context):
                     raise request from None
                 return self._begin_guest_fault(request, context, meter)

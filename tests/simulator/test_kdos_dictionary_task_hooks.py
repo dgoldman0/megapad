@@ -18,15 +18,15 @@ from tests.simulator.test_kdos_exceptions import _load_exceptions
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = Path(__file__).with_name("fixtures") / (
-    "kdos-dictionary-task-hooks-684-748.f"
+    "kdos-dictionary-task-hooks-711-779.f"
 )
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "5b12428be9757b8cc0a5250ced9a46f9ae804ac2"
-FIRST_LINE = 684
-LAST_LINE = 748
-SLICE_SHA256 = "c02e1659a51d072d5deb4ee57f619b505dfcbb725f0c10445d758988eb676d2f"
-SLICE_GIT_BLOB = "0a3a5f80a22d46b618ab15b3ce2dbeb813eedaa7"
+KDOS_GIT_BLOB = "498740d64a3906fb2254b8f1af382201b28d7e3e"
+FIRST_LINE = 711
+LAST_LINE = 779
+SLICE_SHA256 = "e74baef61299ad93fce49b02581872596623008eeb3d38cc68d1dfcceff20a46"
+SLICE_GIT_BLOB = "b89c918d9db481bd0d8a0165986b19047adf53a6"
 DEFINITIONS = (
     b"U-DICT-E-FULL",
     b"_KDOS-DICT-FAULT",

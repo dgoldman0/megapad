@@ -36,12 +36,12 @@ from tests.simulator.test_kdos_crc import _load_crc
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-diagnostics-885-931.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-diagnostics-916-962.f"
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "5b12428be9757b8cc0a5250ced9a46f9ae804ac2"
-FIRST_LINE = 885
-LAST_LINE = 931
+KDOS_GIT_BLOB = "498740d64a3906fb2254b8f1af382201b28d7e3e"
+FIRST_LINE = 916
+LAST_LINE = 962
 SLICE_SHA256 = "df3190d5a704349eb60b673be18cf386f12339f177bfcf6bcde6cb3bbb302e92"
 SLICE_GIT_BLOB = "e69def5bf86407a60359e2afc1acd85efeb6cd2f"
 DEFINITIONS = (

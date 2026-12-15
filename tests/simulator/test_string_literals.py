@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from simulator.errors import ExecutionError, SourceError
+from simulator.errors import ExecutionError, ForthAbort, SourceError
 from simulator.ir import PushStringLiteral, Return
 from simulator.memory import SparseAddressSpace
 from simulator.runtime import ColonDefinition, ExecutionContext, MegaForthRuntime
@@ -20,7 +20,7 @@ def test_s_quote_interpret_mode_reuses_one_protected_transient_buffer() -> None:
 
     address, length = context.data.snapshot()
     assert length == 5
-    assert address + 256 == here
+    assert address + 256 <= runtime._stack_fault_record_address < here
     assert runtime.memory.read_bytes(address, 6) == b"alpha\0"
     assert runtime.dictionary.here == here
     assert runtime.caller_span_status(context, address, 1) == 3
@@ -263,8 +263,9 @@ def test_s_quote_runtime_pair_push_preflights_a_bounded_data_stack() -> None:
         returns=ReturnStack(),
     )
 
-    with pytest.raises(StackOverflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("STRING", context=context)
 
+    assert b"*** DATA STACK OVERFLOW @" in runtime.drain_uart_output()
     assert context.data.snapshot() == ()
     assert context.returns.snapshot() == ()

@@ -412,7 +412,7 @@ def test_exact_boot_transcript_exposes_any_extra_diagnostic() -> None:
 
     damaged = raw.replace(
         " Running autoexec.f...",
-        "Stack overflow\r\n Running autoexec.f...",
+        "*** DATA STACK OVERFLOW @ 0000000000010000 PC=0000000000001000 CORE=00\r\n Running autoexec.f...",
     )
     assert benchmark._output_lines(damaged) != expected
 

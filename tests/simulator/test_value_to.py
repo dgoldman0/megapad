@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from shared.cells import CELL_BYTES, MASK64
-from simulator.errors import SourceError
+from simulator.errors import ForthAbort, SourceError
 from simulator.ir import StoreValue
 from simulator.runtime import ColonDefinition, MegaForthRuntime, ValueDefinition
 from simulator.stacks import StackUnderflow
@@ -131,12 +131,14 @@ def test_value_to_underflow_and_rollback_leave_a_coherent_live_binding() -> None
     assert original is not None
     assert isinstance(original.implementation, ValueDefinition)
 
-    with pytest.raises(StackUnderflow):
+    with pytest.raises(ForthAbort):
         runtime.evaluate(b"TO MODE", context=runtime.new_context())
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
     assert runtime.memory.read64(original.body_address) == 5
 
-    with pytest.raises(StackUnderflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("SET-MODE", context=runtime.new_context())
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
     assert runtime.memory.read64(original.body_address) == 5
 
     saved_here = runtime.dictionary.here

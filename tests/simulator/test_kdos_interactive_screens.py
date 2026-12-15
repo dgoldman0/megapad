@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from shared.cells import MASK64
+from simulator.errors import ForthAbort
 from simulator.runtime import (
     ColonDefinition,
     ConstantDefinition,
@@ -32,12 +33,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-interactive-screens-8371-8641.f"
+    / "kdos-interactive-screens-8403-8673.f"
 )
 
-FIRST_LINE = 8371
-FIXTURE_LAST_LINE = 8641
-LAST_LINE = 8640
+FIRST_LINE = 8403
+FIXTURE_LAST_LINE = 8673
+LAST_LINE = 8672
 FIXTURE_BYTES = 8_940
 FIXTURE_SHA256 = (
     "740ed36cafdb1b83489acfdd0f6c1e32cc24a17d4434aaa973aca136f910b59a"
@@ -354,12 +355,13 @@ def test_directory_lookup_exposes_the_source_matched_path_extra_drop() -> None:
 
     empty_caller = runtime.new_context()
     empty_caller.data.push(0)
-    with pytest.raises(StackUnderflow, match="data stack underflow"):
+    with pytest.raises(ForthAbort, match="data stack underflow"):
         runtime.execute(
             "FIND-NTH-ACTIVE",
             context=empty_caller,
             step_budget=5_000,
         )
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
     assert empty_caller.data.snapshot() == ()
     assert empty_caller.returns.snapshot() == ()
     assert _variable(runtime, "FNA-WANT") == 0

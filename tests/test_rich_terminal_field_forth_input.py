@@ -229,7 +229,8 @@ class TestFieldForthInput(_KDOSTestBase):
         self.assertTrue(system.cpu.halted, "field input source-load watchdog exceeded")
         for diagnostic in (
             " ? (not found)", "Dictionary full", "dictionary overflow",
-            "Stack underflow", "Stack overflow", "Return stack overflow",
+            "*** DATA STACK OVERFLOW", "*** DATA STACK UNDERFLOW",
+            "*** RETURN STACK OVERFLOW", "*** RETURN STACK UNDERFLOW",
             "nested definition", "branch out of range", "control-flow",
             "*** BUS FAULT", "*** PRIVILEGE FAULT",
         ):

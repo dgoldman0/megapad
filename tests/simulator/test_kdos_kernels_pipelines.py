@@ -9,7 +9,7 @@ import re
 import pytest
 
 from shared import ieee_fp
-from simulator.errors import ExecutionError, StepBudgetExceeded
+from simulator.errors import ExecutionError, ForthAbort, StepBudgetExceeded
 from simulator.runtime import MegaForthRuntime
 from simulator.stacks import StackUnderflow
 from tests.simulator.test_kdos_aes import (
@@ -36,11 +36,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-kernels-pipelines-3491-4028.f"
+    / "kdos-kernels-pipelines-3523-4060.f"
 )
 
-FIRST_LINE = 3491
-LAST_LINE = 4028
+FIRST_LINE = 3523
+LAST_LINE = 4060
 SLICE_SHA256 = (
     "ec724b8ca6f6887a2c4ce724edf9612726cf04a48416c29c2eb3ed9448949e40"
 )
@@ -322,7 +322,7 @@ def test_former_disk_status_seam_is_absorbed_into_the_storage_frontier(
 ) -> None:
     runtime = loaded_kernels_pipelines
     lines = KDOS_SOURCE.read_bytes().splitlines(keepends=True)
-    next_source = b"".join(lines[LAST_LINE:4045])
+    next_source = b"".join(lines[LAST_LINE:4077])
     assert len(next_source) == 698
     assert next_source.count(b"\n") == 17
     assert (
@@ -497,9 +497,10 @@ def test_short_kpeak_zeroes_destination_then_underflows_its_cleanup(
     for value in (4, source, destination):
         context.data.push(value)
 
-    with pytest.raises(StackUnderflow, match="data stack underflow"):
+    with pytest.raises(ForthAbort, match="data stack underflow"):
         runtime.execute("kpeak")
 
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
     assert runtime.memory.read_bytes(source_data, 2) == b"\x01\x05"
     assert runtime.memory.read_bytes(destination_data, 2) == bytes(2)
     assert context.data.snapshot() == ()

@@ -18,10 +18,10 @@ KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 BASE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-39-69.f"
 PARSE_FIXTURE = FIXTURE_DIRECTORY / "kdos-prefix-71-117.f"
-ALLOCATOR_FIXTURE = FIXTURE_DIRECTORY / "kdos-allocator-118-547.f"
+ALLOCATOR_FIXTURE = FIXTURE_DIRECTORY / "kdos-allocator-118-574.f"
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "5b12428be9757b8cc0a5250ced9a46f9ae804ac2"
+KDOS_GIT_BLOB = "498740d64a3906fb2254b8f1af382201b28d7e3e"
 
 BASE_FIRST_LINE = 39
 BASE_LAST_LINE = 69
@@ -34,9 +34,9 @@ PARSE_SHA256 = "903ce93dbfd4ab557960116c45209b6c73348b43ae88383eed9cd26a19b020fa
 PARSE_GIT_BLOB = "21d328b4ae34fb49e4f8d12e958a918ed7860d0a"
 
 ALLOCATOR_FIRST_LINE = 118
-ALLOCATOR_LAST_LINE = 547
-ALLOCATOR_SHA256 = "16d4285c41d82198c8a07a99537625a8499e19d778465544923ddf8c6157dc92"
-ALLOCATOR_GIT_BLOB = "6a07a745b4db0f01dd7bd9739ba00e984bac462c"
+ALLOCATOR_LAST_LINE = 574
+ALLOCATOR_SHA256 = "59dbee3d64817b9f68d093adfc868a3a975d5a7ab6339880ff7aec62b087e605"
+ALLOCATOR_GIT_BLOB = "08785816e46d4e2057fc690629ddcbff23f1c339"
 ALLOCATOR_DEFINITIONS = (
     b"/ALLOC-HDR",
     b"ALLOC-MAGIC",
@@ -52,10 +52,16 @@ ALLOCATOR_DEFINITIONS = (
     b"A-CURR",
     b"A-SIZE",
     b"HEAP-GUARD",
+    b"STACK-RESERVE",
+    b"STACK-FAULT-RECORD",
+    b"HEAP-END",
     b"LATE-DICT-RESERVE",
+    b"(_HEAP-FLOOR-ADDR)",
+    b"(_HEAP-SYNC-FLOOR)",
     b"HEAP-SETUP",
     b"(LINK-PREV!)",
     b"?CORE0",
+    b"(_ALLOC-NEXT-FLOOR)",
     b"(BANK0-ALLOCATE)",
     b"(COALESCE)",
     b"(BANK0-FREE)",
@@ -67,7 +73,6 @@ ALLOCATOR_DEFINITIONS = (
     b"HEAP-FREE-BYTES",
     b"HEAP-FRAG",
     b"HEAP-LARGEST",
-    b"HEAP-CHECK",
     b".HEAP",
     b"HEAP-VERIFY",
 )
@@ -578,13 +583,15 @@ def test_heap_statistics_verifier_and_summary_use_live_guest_list(
     assert _execute_cells(runtime, "HEAP-FREE-BYTES") == (initial_size,)
     assert _execute_cells(runtime, "HEAP-FRAG") == (1,)
     assert _execute_cells(runtime, "HEAP-LARGEST") == (initial_size,)
-    assert _execute_cells(runtime, "HEAP-CHECK") == (TRUE,)
+    assert runtime.find("HEAP-CHECK") is None
     assert _execute_cells(runtime, "HEAP-VERIFY") == (TRUE,)
 
+    expected_floor = heap_base + 24 + 128
+    assert _execute_cells(runtime, "STACK-BOUNDS@")[0] == expected_floor
     assert _execute_cells(runtime, ".HEAP") == ()
     assert runtime.drain_uart_output() == (
         f" Heap: base={heap_base}   free={initial_size}  bytes"
-        f"  blocks=1   largest={initial_size}   safe=yes\r\n"
+        f"  blocks=1   largest={initial_size}   floor={expected_floor} \r\n"
     ).encode("ascii")
 
     runtime.memory.write64(heap_base + 16, 1)

@@ -89,7 +89,7 @@ code. The waiting routine survives a suspension in its callback.
 |---|---|
 | Illegal instruction, jump outside published code, a stub reached without its callback, a bad return | The fault callback (`FAULT-XT!`) runs with throw code -21, as for an illegal instruction on the chip |
 | Load or store outside the routine's buffers | A memory access error, as for a Forth memory fault in the simulator |
-| CALL.L past the return stack floor | A return stack overflow |
+| CALL.L past the return stack floor | The fault callback (`FAULT-XT!`) runs with throw code -5 (return stack overflow), recorded in `STACK-FAULT-BASE` with the faulting PC |
 | A callback leaving the wrong number of cells | A hybrid execution error naming the word and the site |
 
 A session gives each host turn a machine quantum. A routine that uses it up

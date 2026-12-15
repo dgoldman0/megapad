@@ -879,9 +879,12 @@ running, and `TASK-ID` answers 0 again. After `QUIT` and after an error that
 the evaluator raises, such as a compile-only word met through `EVALUATE`,
 the foreground keeps the data stack it had when it paused, as the BIOS's
 `QUIT` and diagnostics give it back; after `ABORT`, `ABORT"` or a fault its
-data stack is empty, as after the BIOS's `ABORT`. A slot's stack overflow raises the
-simulator's stack error and ends the slot, where the BIOS's 32-cell stacks
-run into the next slot's.
+data stack is empty, as after the BIOS's `ABORT`. A slot's stack overflow or
+underflow raises the hardware-matching guest stack fault (-3 to -6), records
+it in the BIOS per-core stack-fault table (`STACK-FAULT-BASE`), and enters
+`FAULT-XT!` (or reports `*** DATA/RETURN STACK OVERFLOW/UNDERFLOW @ <addr> CORE=nn`
+and ends the slot when uncaught). Each slot has 16 cells of `STACK-RESERVE`
+below its floor plus 32 usable cells, matching `bios.asm`.
 
 ## 6. Platform services
 

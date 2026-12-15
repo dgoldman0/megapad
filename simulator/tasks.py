@@ -34,7 +34,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from simulator.errors import ExecutionError, ForthAbort, TaskWordRefused
-from simulator.stacks import DataStack, ReturnStack
+from simulator.stacks import STACK_RESERVE, STACK_RESERVE_CELLS, DataStack, ReturnStack
 
 if TYPE_CHECKING:
     from simulator.runtime import MegaForthRuntime
@@ -42,8 +42,9 @@ if TYPE_CHECKING:
 
 SLOTS = 3
 SLOT_CELLS = 32
-SLOT_STACK_BYTES = 8 * SLOT_CELLS
-# Each slot's data stack, then its return stack.
+SLOT_AREA_CELLS = SLOT_CELLS + STACK_RESERVE_CELLS
+SLOT_STACK_BYTES = 8 * SLOT_AREA_CELLS
+# Each slot's data stack (16-cell reserve + 32 usable cells), then its return stack.
 SLOT_BYTES = 2 * SLOT_STACK_BYTES
 SLOT_REGION_BYTES = SLOTS * SLOT_BYTES
 
@@ -60,6 +61,9 @@ class HostedTasks:
         self._contexts: list[object | None] = [None] * (SLOTS + 1)
         # Bumped at each start, so a slot replaced while it runs is known.
         self._generations = [0] * (SLOTS + 1)
+        # Host-only peak depths observed in each slot across restarts.
+        self._peak_ds = [0] * (SLOTS + 1)
+        self._peak_rs = [0] * (SLOTS + 1)
         # The round-robin cursor, the slot PAUSE last ran, as the BIOS's
         # var_task_index; and the slot running now, 0 for the foreground,
         # as its var_task_active.
@@ -98,6 +102,27 @@ class HostedTasks:
                     chain.append(entry.xt)
             yield slot, chain
 
+    def _record_slot_peaks(self, slot: int) -> None:
+        context = self._contexts[slot]
+        if context is None:
+            return
+        if context.data.peak_depth > self._peak_ds[slot]:
+            self._peak_ds[slot] = context.data.peak_depth
+        if context.returns.peak_depth > self._peak_rs[slot]:
+            self._peak_rs[slot] = context.returns.peak_depth
+
+    def peak_depths(self) -> dict[int, dict[str, int]]:
+        result: dict[int, dict[str, int]] = {}
+        for slot in range(1, SLOTS + 1):
+            self._record_slot_peaks(slot)
+            result[slot] = {
+                "ds_peak_cells": self._peak_ds[slot],
+                "rs_peak_cells": self._peak_rs[slot],
+                "ds_capacity_cells": SLOT_CELLS,
+                "rs_capacity_cells": SLOT_CELLS,
+            }
+        return result
+
     # -- starting and stopping ---------------------------------------------
 
     def _context(self, slot: int):
@@ -108,13 +133,20 @@ class HostedTasks:
                 "the dictionary starts too low for the task slots' stacks"
             )
         memory = self.runtime.memory
-        data_floor = self.base + (slot - 1) * SLOT_BYTES
-        data_top = data_floor + SLOT_STACK_BYTES
+        data_base = self.base + (slot - 1) * SLOT_BYTES
+        data_top = data_base + SLOT_STACK_BYTES
         return ExecutionContext(
-            data=DataStack(memory=memory, floor=data_floor, empty_pointer=data_top),
+            data=DataStack(
+                memory=memory,
+                floor=data_base + STACK_RESERVE,
+                empty_pointer=data_top,
+                backing_floor=data_base,
+            ),
             returns=ReturnStack(
-                memory=memory, floor=data_top,
+                memory=memory,
+                floor=data_top + STACK_RESERVE,
                 empty_pointer=data_top + SLOT_STACK_BYTES,
+                backing_floor=data_top,
             ),
         )
 
@@ -128,6 +160,7 @@ class HostedTasks:
         """BACKGROUND: the slot starts XT afresh on its own empty stacks,
         whatever it held."""
 
+        self._record_slot_peaks(slot)
         self._drop_suspension(slot)
         self._contexts[slot] = self._context(slot)
         self._xts[slot] = xt
@@ -216,6 +249,7 @@ class HostedTasks:
                 context.data.clear()
             raise
         finally:
+            self._record_slot_peaks(slot)
             self._enter(0)
             runtime._task_yield_requested = False
         if self._generations[slot] != generation or not self._xts[slot]:
@@ -238,6 +272,7 @@ class HostedTasks:
 
 __all__ = [
     "SLOTS",
+    "SLOT_AREA_CELLS",
     "SLOT_CELLS",
     "SLOT_REGION_BYTES",
     "HostedTasks",

@@ -38,10 +38,10 @@ from tests.simulator.test_kdos_sha3 import _execute, _load_sha3
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-sha2-1246-1310.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-sha2-1277-1341.f"
 
-FIRST_LINE = 1246
-LAST_LINE = 1310
+FIRST_LINE = 1277
+LAST_LINE = 1341
 SLICE_SHA256 = "cc20744a83a198738dfd1c9e7a06b0f0bc463f09cf2abc82e1a1e98bde609ce9"
 SLICE_GIT_BLOB = "26bb32272810fcc3d70285147bcf546308482962"
 DEFINITIONS = (

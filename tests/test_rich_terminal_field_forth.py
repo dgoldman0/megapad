@@ -212,9 +212,11 @@ class TestFieldForth(_KDOSTestBase):
         self.assertEqual(position, len(program))
         self.assertTrue(system.cpu.halted, "FIELD source-load watchdog exceeded")
         for diagnostic in (
-            b" ? (not found)", b"Dictionary full", b"dictionary overflow", b"Stack underflow",
-            b"Stack overflow", b"Return stack overflow", b"nested definition",
-            b"branch out of range", b"control-flow", b"*** BUS FAULT", b"*** PRIVILEGE FAULT",
+            b" ? (not found)", b"Dictionary full", b"dictionary overflow",
+            b"*** DATA STACK OVERFLOW", b"*** DATA STACK UNDERFLOW",
+            b"*** RETURN STACK OVERFLOW", b"*** RETURN STACK UNDERFLOW",
+            b"nested definition", b"branch out of range", b"control-flow",
+            b"*** BUS FAULT", b"*** PRIVILEGE FAULT",
         ):
             self.assertNotIn(diagnostic, raw)
         empty_begin = raw.index(bytes((30,))) + 1

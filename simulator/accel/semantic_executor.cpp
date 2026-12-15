@@ -477,12 +477,16 @@ struct StackState {
     Cell floor;
     Cell empty;
     Cell pointer;
+    Cell min_pointer;
 
     bool valid() const noexcept {
-        return floor < empty && floor <= pointer && pointer <= empty &&
+        return floor <= empty && floor <= pointer && pointer <= empty &&
                ((floor | empty | pointer) & 7) == 0;
     }
     Cell depth() const noexcept { return (empty - pointer) / 8; }
+    void note_pointer(Cell p) noexcept {
+        if (p < min_pointer) min_pointer = p;
+    }
 };
 
 struct ContinuationUpdate {
@@ -810,6 +814,7 @@ public:
                 output_[i].write(result[i], 8);
         }
         state_.pointer = destination_;
+        state_.note_pointer(destination_);
     }
 
     // The pointer passes ``cells`` cells, which keep their bytes.
@@ -1186,7 +1191,7 @@ public:
 
     py::object snapshot_stack(const std::array<Cell, 3>& bounds,
                               const py::object& continuations) {
-        const StackState stack{bounds[0], bounds[1], bounds[2]};
+        const StackState stack{bounds[0], bounds[1], bounds[2], bounds[2]};
         if (!stack.valid()) return py::none();
         const bool typed = !continuations.is_none();
         if (typed && !PyDict_CheckExact(continuations.ptr())) return py::none();
@@ -1244,9 +1249,10 @@ public:
         if (return_state.size() != 4)
             throw py::value_error("return state must contain four cells");
         RunState state{xt, ip, 0,
-            StackState{data_state[0], data_state[1], data_state[2]},
+            StackState{data_state[0], data_state[1], data_state[2], data_state[2]},
             StackState{return_state[0].cast<Cell>(), return_state[1].cast<Cell>(),
-                       return_state[2].cast<Cell>()}, 0, fpcsr};
+                       return_state[2].cast<Cell>(), return_state[2].cast<Cell>()},
+            0, fpcsr};
         // Python's continuation sequence is deliberately unbounded. Decline
         // very large sequences rather than wrap or truncate their identity.
         try {
@@ -1254,7 +1260,7 @@ public:
         } catch (const py::cast_error&) {
             return py::make_tuple(xt, ip, 0, state.data.pointer,
                 state.returns.pointer, return_state[3], py::list(), 0, fpcsr, py::none(),
-                tile_state);
+                tile_state, state.data.min_pointer, state.returns.min_pointer);
         }
         state.machine_allowance = machine_allowance;
         state.step_limit = remaining_steps;
@@ -1338,7 +1344,8 @@ private:
                                   state.tile_destination, state.tile_operations);
         return py::make_tuple(state.xt, state.ip, state.steps,
             state.data.pointer, state.returns.pointer, state.cookie, updates,
-            state.pointer_captures, state.fpcsr, machine, tile);
+            state.pointer_captures, state.fpcsr, machine, tile,
+            state.data.min_pointer, state.returns.min_pointer);
     }
 
     // TADD, TSUB and TMUL as HostedTileService._binary performs them: the
@@ -1427,6 +1434,7 @@ private:
             for (unsigned i = 0; i < outputs; ++i)
                 destinations[i].write(results[i], 8);
             s.data.pointer = after_pop - Cell(outputs) * 8;
+            s.data.note_pointer(s.data.pointer);
             ++s.ip;
             return true;
         }
@@ -1493,7 +1501,9 @@ private:
                 return python_runs_it();
         }
         const Cell data_pointer = s.data.pointer;
+        const Cell data_min = s.data.min_pointer;
         const Cell return_pointer = s.returns.pointer;
+        const Cell return_min = s.returns.min_pointer;
         frame.in_callback = true;
         frame.site_routine = site_routine;
         frame.site = callback.site;
@@ -1501,10 +1511,12 @@ private:
         frame.raw = slot.read(8);
         frame.depth = s.data.depth();
         s.returns.pointer = callback.slot;
+        s.returns.note_pointer(s.returns.pointer);
         // The first argument cell is the deepest.
         for (unsigned i = 0; i < site.inputs; ++i)
             pushed[i].write(callback.arguments[i], 8);
         s.data.pointer = data_pointer - Cell(site.inputs) * 8;
+        s.data.note_pointer(s.data.pointer);
         ++s.machine_callbacks;
         if (!inline_operation) {
             s.xt = site.a;
@@ -1521,7 +1533,9 @@ private:
             // Nothing ran: undo the start and let Python run the callback.
             frame.in_callback = false;
             s.returns.pointer = return_pointer;
+            s.returns.min_pointer = return_min;
             s.data.pointer = data_pointer;
+            s.data.min_pointer = data_min;
             --s.machine_callbacks;
             return python_runs_it();
         }
@@ -1579,6 +1593,7 @@ private:
             for (unsigned i = 0; i < routine.outputs; ++i)
                 destinations[i].write(results[i], 8);
             s.data.pointer = after_pop - Cell(routine.outputs) * 8;
+            s.data.note_pointer(s.data.pointer);
             s.returns.pointer = frame.frontier;
             s.xt = frame.caller_xt;
             s.ip = frame.caller_ip;
@@ -1819,7 +1834,8 @@ private:
               data_window_(memory.stack_window(false, state.data.floor, state.data.empty)),
               return_window_(
                   memory.stack_window(true, state.returns.floor, state.returns.empty)),
-              data_pointer_(state.data.pointer), return_pointer_(state.returns.pointer) {}
+              data_pointer_(state.data.pointer), return_pointer_(state.returns.pointer),
+              data_min_(state.data.min_pointer), return_min_(state.returns.min_pointer) {}
 
         // Give the run's state what this path has completed.
         void publish() noexcept {
@@ -1828,15 +1844,23 @@ private:
             s.cookie = cookie;
             s.steps = steps;
             s.data.pointer = data_pointer_;
+            s.data.note_pointer(data_min_);
             s.returns.pointer = return_pointer_;
+            s.returns.note_pointer(return_min_);
         }
 
         DataWindow data() const noexcept { return DataWindow(data_window_, data_pointer_); }
         ReturnWindow returns() const noexcept {
             return ReturnWindow(return_window_, return_pointer_);
         }
-        void commit(DataWindow& cells) noexcept { data_pointer_ = cells.apply(); }
-        void commit(ReturnWindow& cells) noexcept { return_pointer_ = cells.apply(); }
+        void commit(DataWindow& cells) noexcept {
+            data_pointer_ = cells.apply();
+            if (data_pointer_ < data_min_) data_min_ = data_pointer_;
+        }
+        void commit(ReturnWindow& cells) noexcept {
+            return_pointer_ = cells.apply();
+            if (return_pointer_ < return_min_) return_min_ = return_pointer_;
+        }
         void release(DataWindow& cells, unsigned count) noexcept {
             data_pointer_ = cells.pass(count);
         }
@@ -1887,6 +1911,8 @@ private:
         const MemoryRun::StackWindow return_window_;
         Cell data_pointer_;
         Cell return_pointer_;
+        Cell data_min_;
+        Cell return_min_;
     };
 #endif
 
@@ -2672,7 +2698,7 @@ PYBIND11_MODULE(_megaforth_native, module) {
     megapad::platform::register_bindings(module);
     megapad::dictionary::register_bindings(module);
     megapad::walker::register_bindings(module);
-    module.attr("SEMANTIC_API_VERSION") = 18;
+    module.attr("SEMANTIC_API_VERSION") = 19;
     module.attr("MACHINE_STOPPED_CALL") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_CALL));
     module.attr("MACHINE_STOPPED_RESUME") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_RESUME));
     module.attr("MACHINE_CALLBACK") = py::int_(static_cast<uint32_t>(MACHINE_CALLBACK));

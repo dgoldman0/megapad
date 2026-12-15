@@ -697,12 +697,12 @@ def test_return_stack_pair_transfer_failures_do_not_partially_consume() -> None:
 
     short = runtime.new_context()
     short.data.push(0xAA)
-    with pytest.raises(StackUnderflow) as caught:
+    with pytest.raises(ForthAbort) as caught:
         runtime.execute("NEED-PAIR", context=short)
-    assert caught.value.operation == "2>R"
-    assert caught.value.required == 2
-    assert caught.value.available == 1
-    assert short.data.snapshot() == (0xAA,)
+    assert "2>R" in str(caught.value)
+    assert "requires 2 entries, has 1" in str(caught.value)
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
+    assert short.data.snapshot() == ()
     assert short.returns.snapshot() == ()
 
     factored = runtime.new_context()
@@ -729,9 +729,10 @@ def test_return_stack_pair_dispatch_preflights_bounded_destinations() -> None:
             empty_pointer=0x110,
         ),
     )
-    with pytest.raises(StackOverflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("PUSH-PAIR", context=push_context)
-    assert push_context.data.snapshot() == (0x11, 0x22)
+    assert b"*** RETURN STACK OVERFLOW @" in runtime.drain_uart_output()
+    assert push_context.data.snapshot() == ()
     assert push_context.returns.snapshot() == ()
 
     pop_memory = SparseAddressSpace(bank0_size=0x200)
@@ -742,10 +743,12 @@ def test_return_stack_pair_dispatch_preflights_bounded_destinations() -> None:
             empty_pointer=0x110,
         ),
     )
-    with pytest.raises(StackOverflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("POP-PAIR", context=pop_context)
-    assert pop_context.data.snapshot() == (1, 2)
+    assert b"*** DATA STACK OVERFLOW @" in runtime.drain_uart_output()
+    assert pop_context.data.snapshot() == ()
     assert pop_context.returns.snapshot() == ()
+    assert (pop_memory.read64(0x108), pop_memory.read64(0x100)) == (1, 2)
 
     peek_memory = SparseAddressSpace(bank0_size=0x200)
     peek_context = ExecutionContext(
@@ -755,10 +758,12 @@ def test_return_stack_pair_dispatch_preflights_bounded_destinations() -> None:
             empty_pointer=0x110,
         ),
     )
-    with pytest.raises(StackOverflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("PEEK-PAIR", context=peek_context)
-    assert peek_context.data.snapshot() == (1,)
+    assert b"*** DATA STACK OVERFLOW @" in runtime.drain_uart_output()
+    assert peek_context.data.snapshot() == ()
     assert peek_context.returns.snapshot() == ()
+    assert peek_memory.read64(0x108) == 1
 
 
 def test_unloop_removes_exact_frame_before_early_exit() -> None:

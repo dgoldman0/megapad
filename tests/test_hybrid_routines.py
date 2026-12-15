@@ -331,11 +331,18 @@ def test_a_dispatch_machine_budget_stops_a_runaway_routine():
 
 
 def test_a_routine_needs_its_argument_cells(hybrid):
-    from simulator.stacks import StackUnderflow
+    from shared.cells import u64
 
     hybrid.register(RoutineDeclaration("H+", code("add r4, r5\nret.l"), input_cells=2, output_cells=1))
-    with pytest.raises(StackUnderflow):
+    with pytest.raises(ForthAbort):
         hybrid.semantic.evaluate(b"1 H+")
+    assert b"*** DATA STACK UNDERFLOW @" in hybrid.semantic.drain_uart_output()
+
+    # With a FAULT-XT! / CATCH installed, missing arguments deliver guest -4.
+    hybrid.semantic.evaluate(EXCEPTIONS)
+    hybrid.semantic.evaluate(b": _HYBRID-FAULT THROW ; ' _HYBRID-FAULT FAULT-XT!")
+    hybrid.semantic.evaluate(b"1 ' H+ CATCH")
+    assert stack(hybrid) == (1, u64(-4))
 
 
 @pytest.fixture

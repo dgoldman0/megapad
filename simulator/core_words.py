@@ -3459,6 +3459,36 @@ def install_core(runtime: MegaForthRuntime) -> None:
     # stack back, as the BIOS's QUIT does.
     runtime.define_primitive(b"QUIT", lambda context: runtime.quit_task(context))
 
+    # Hardware stack-bounds words follow at the frontier: core 0 foreground
+    # data-stack floor update, running context's four bounds, and the Bank-0
+    # per-full-core stack-fault record table base.
+    runtime.define_primitive(
+        b"STACK-FLOOR!",
+        lambda context: runtime.set_stack_floor(context.data.pop()),
+    )
+    runtime.define_primitive(
+        b"STACK-BOUNDS@",
+        lambda context: _stack_bounds_fetch(runtime, context),
+    )
+    runtime.define_primitive(
+        b"STACK-FAULT-BASE",
+        lambda context: context.data.push(runtime.stack_fault_base),
+    )
+
+
+def _stack_bounds_fetch(
+    runtime: MegaForthRuntime,
+    context: ExecutionContext,
+) -> None:
+    """``STACK-BOUNDS@ ( -- ds-floor ds-top rs-floor rs-top )``."""
+
+    ds_floor, ds_top, rs_floor, rs_top = runtime.stack_bounds(context)
+    context.data.require_push_capacity(4)
+    context.data.push(ds_floor)
+    context.data.push(ds_top)
+    context.data.push(rs_floor)
+    context.data.push(rs_top)
+
 
 def _define_accept(runtime: MegaForthRuntime) -> None:
     """``ACCEPT ( addr max -- n )`` as the BIOS's ``w_accept`` runs it.

@@ -29,10 +29,10 @@ from tests.simulator.test_kdos_xmem import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-3070-3259.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-buffer-3102-3291.f"
 
-FIRST_LINE = 3070
-LAST_LINE = 3259
+FIRST_LINE = 3102
+LAST_LINE = 3291
 SLICE_SHA256 = (
     "8f54abf041483367be8547d37a6e0d1b7060f4ca06901312744bea0a8665f196"
 )
@@ -133,7 +133,7 @@ def test_next_contiguous_tile_buffer_slice_is_now_admitted(
 ) -> None:
     lines = KDOS_SOURCE.read_bytes().splitlines(keepends=True)
     assert lines[LAST_LINE] == b"\n"
-    next_source = b"".join(lines[LAST_LINE:3383])
+    next_source = b"".join(lines[LAST_LINE:3415])
     assert next_source.count(b"\n") == 124
     assert next_source.startswith(b"\n\\ ====")
     assert next_source.endswith(b"    2DROP ;\n")

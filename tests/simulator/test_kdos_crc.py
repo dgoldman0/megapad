@@ -44,12 +44,12 @@ from tests.simulator.test_kdos_dictionary_task_hooks import _load_hooks
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-crc-749-884.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-crc-780-915.f"
 
 MEGAPAD_REVISION = "b8e1a7e174fb50d7ea3cb5f5f8d10917ed329ec4"
-KDOS_GIT_BLOB = "5b12428be9757b8cc0a5250ced9a46f9ae804ac2"
-FIRST_LINE = 749
-LAST_LINE = 884
+KDOS_GIT_BLOB = "498740d64a3906fb2254b8f1af382201b28d7e3e"
+FIRST_LINE = 780
+LAST_LINE = 915
 SLICE_SHA256 = "5c6853fab0b95696d8e9a682c74e2d740dcaa84ebcd01283c66c9417ac3d0aa8"
 SLICE_GIT_BLOB = "1fa770d5ab3a7da722ed4daa0181c923f07d2286"
 DEFINITIONS = (

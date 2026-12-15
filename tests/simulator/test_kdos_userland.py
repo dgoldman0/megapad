@@ -38,14 +38,14 @@ from tests.simulator.test_kdos_xmem import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
-FIXTURE = Path(__file__).with_name("fixtures") / "kdos-userland-2682-2847.f"
+FIXTURE = Path(__file__).with_name("fixtures") / "kdos-userland-2713-2879.f"
 
-FIRST_LINE = 2682
-LAST_LINE = 2847
+FIRST_LINE = 2713
+LAST_LINE = 2879
 SLICE_SHA256 = (
-    "357a13aee7fcd12654f3cc6641607e3748f56517bb7e79eff57967b1f3bb1a47"
+    "008589268e09f34ded30698f4f831725743756d070d8684b6e62539fe08ddebf"
 )
-SLICE_GIT_BLOB = "e52c4eef71f61f0c2bfa23a3aabd42cb5d840383"
+SLICE_GIT_BLOB = "ebf849a1b41d00c25fef41f4bf1b19b15c45bf16"
 DEFINITIONS = (
     b"ULAND",
     b"SYS-HERE-SAVE",
@@ -83,7 +83,7 @@ CANONICAL_USER_LIMIT = CANONICAL_EXTERNAL_END - CANONICAL_RESERVE
 
 def _verified_slice() -> bytes:
     source = FIXTURE.read_bytes()
-    assert len(source) == 7_162
+    assert len(source) == 7_273
     assert source.count(b"\n") == LAST_LINE - FIRST_LINE + 1
     assert hashlib.sha256(source).hexdigest() == SLICE_SHA256
     assert _git_blob_id(source) == SLICE_GIT_BLOB

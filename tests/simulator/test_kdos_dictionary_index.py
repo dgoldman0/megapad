@@ -34,11 +34,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 KDOS_SOURCE = REPOSITORY_ROOT / "kdos.f"
 FIXTURE = (
     Path(__file__).with_name("fixtures")
-    / "kdos-dictionary-index-2591-2680.f"
+    / "kdos-dictionary-index-2622-2711.f"
 )
 
-FIRST_LINE = 2591
-LAST_LINE = 2680
+FIRST_LINE = 2622
+LAST_LINE = 2711
 SLICE_SHA256 = (
     "abb9bb1076d916d3b41231f1f29205268f077ef645dc7e00364be17915c16403"
 )
@@ -66,7 +66,7 @@ CANONICAL_INDEX_SLOTS = 65_536
 CANONICAL_INDEX_BYTES = CANONICAL_INDEX_SLOTS * 16
 # The unique names in the dictionary once this slice has loaded: the hosted
 # core words and KDOS's definitions through the slice's last line.
-BOOT_NAMES = 813
+BOOT_NAMES = 821
 # A 4 MiB XMEM gives the boot table 2,048 slots, which hold the boot's names
 # below the three quarters at which the table doubles.
 GROWTH_EXTERNAL_SIZE = 4 << 20

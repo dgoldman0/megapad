@@ -15,6 +15,12 @@ from shared.cells import CELL_BYTES, MASK64, u64
 from simulator.memory import SparseAddressSpace
 
 
+# 16 cells (128 bytes) below every hardware stack floor for the BIOS fault
+# path (matches STACK-RESERVE in bios.asm and kdos.f).
+STACK_RESERVE_CELLS = 16
+STACK_RESERVE = STACK_RESERVE_CELLS * CELL_BYTES
+
+
 class StackError(RuntimeError):
     """Base class for simulator stack failures."""
 
@@ -29,11 +35,13 @@ class StackUnderflow(StackError):
         *,
         required: int,
         available: int,
+        address: int = 0,
     ) -> None:
         self.stack = stack
         self.operation = operation
         self.required = required
         self.available = available
+        self.address = u64(address)
         noun = "entry" if required == 1 else "entries"
         super().__init__(
             f"{stack} stack underflow during {operation}: "
@@ -44,9 +52,16 @@ class StackUnderflow(StackError):
 class StackOverflow(StackError):
     """A downward-growing backed stack has no free cell remaining."""
 
-    def __init__(self, stack: str, *, floor: int) -> None:
+    def __init__(
+        self,
+        stack: str,
+        *,
+        floor: int,
+        address: int | None = None,
+    ) -> None:
         self.stack = stack
         self.floor = floor
+        self.address = u64(floor - CELL_BYTES if address is None else address)
         super().__init__(
             f"{stack} stack overflow: no cell remains above "
             f"0x{floor:016x}"
@@ -148,11 +163,12 @@ def _backing_bounds(
     empty_pointer: int | None,
     *,
     stack: str,
-) -> tuple[int, int] | None:
+    backing_floor: int | None = None,
+) -> tuple[int, int, int] | None:
     """Validate one optional caller-owned, downward-growing stack span."""
 
     if memory is None:
-        if floor is not None or empty_pointer is not None:
+        if floor is not None or empty_pointer is not None or backing_floor is not None:
             raise ValueError(
                 f"unbacked {stack} stack cannot specify guest pointer bounds"
             )
@@ -163,25 +179,40 @@ def _backing_bounds(
         raise ValueError(
             f"backed {stack} stack requires floor and empty_pointer"
         )
-    if not isinstance(floor, int) or not isinstance(empty_pointer, int):
+    effective_backing = floor if backing_floor is None else backing_floor
+    if (
+        not isinstance(floor, int)
+        or not isinstance(empty_pointer, int)
+        or not isinstance(effective_backing, int)
+    ):
         raise TypeError("stack pointer bounds must be integers")
-    if not 0 <= floor <= MASK64 or not 0 <= empty_pointer <= MASK64:
+    if (
+        not 0 <= effective_backing <= MASK64
+        or not 0 <= floor <= MASK64
+        or not 0 <= empty_pointer <= MASK64
+    ):
         raise ValueError("stack pointer bounds must be uint64 addresses")
+    if effective_backing > floor:
+        raise ValueError("stack backing floor must not exceed floor")
     if floor >= empty_pointer:
         raise ValueError("stack floor must be below its empty pointer")
-    if floor % CELL_BYTES or empty_pointer % CELL_BYTES:
+    if (
+        effective_backing % CELL_BYTES
+        or floor % CELL_BYTES
+        or empty_pointer % CELL_BYTES
+    ):
         raise ValueError("stack pointer bounds must be 8-byte aligned")
     containing_region = next(
         (
             region
             for region in memory.regions
-            if region.base <= floor and empty_pointer <= region.limit
+            if region.base <= effective_backing and empty_pointer <= region.limit
         ),
         None,
     )
     if containing_region is None:
         raise ValueError("complete stack bounds must lie in one memory region")
-    return floor, empty_pointer
+    return effective_backing, floor, empty_pointer
 
 
 class DataStack:
@@ -194,37 +225,54 @@ class DataStack:
         memory: SparseAddressSpace | None = None,
         floor: int | None = None,
         empty_pointer: int | None = None,
+        backing_floor: int | None = None,
     ) -> None:
         bounds = _backing_bounds(
             memory,
             floor,
             empty_pointer,
             stack="data",
+            backing_floor=backing_floor,
         )
         initial_cells = tuple(u64(cell) for cell in cells)
         self._memory = memory
         self._memory_view = None
         self._cells: list[int] | None
+        self._backing_floor: int | None
+        self._raw_floor: int | None
         self._floor: int | None
         self._empty_pointer: int | None
         self._pointer: int | None
+        self._min_pointer: int | None
+        self._peak_depth = 0
+        self._reserve_active = False
         if bounds is None:
             self._cells = list(initial_cells)
+            self._backing_floor = None
+            self._raw_floor = None
             self._floor = None
             self._empty_pointer = None
             self._pointer = None
+            self._min_pointer = None
+            self._peak_depth = len(initial_cells)
             return
 
         self._cells = None
-        self._floor, self._empty_pointer = bounds
+        self._backing_floor, self._floor, self._empty_pointer = bounds
+        self._raw_floor = self._floor
         assert memory is not None
         self._memory_view = memory._qualify_ordinary_span(
-            self._floor,
-            self._empty_pointer - self._floor,
+            self._backing_floor,
+            self._empty_pointer - self._backing_floor,
         )
         self._pointer = self._empty_pointer
+        self._min_pointer = self._empty_pointer
         if len(initial_cells) > self.capacity:
-            raise StackOverflow("data", floor=self._floor)
+            raise StackOverflow(
+                "data",
+                floor=self._floor,
+                address=u64(self._floor - CELL_BYTES),
+            )
         for cell in initial_cells:
             self.push(cell)
 
@@ -251,6 +299,92 @@ class DataStack:
         return self._floor
 
     @property
+    def reported_floor(self) -> int:
+        """Return the raw unaligned floor value as hardware CSR DS_FLOOR holds."""
+
+        self._require_backing("read its floor")
+        assert self._raw_floor is not None
+        return self._raw_floor
+
+    @property
+    def backing_floor(self) -> int:
+        """Return the start of the qualified backing span (including reserve)."""
+
+        self._require_backing("read its backing floor")
+        assert self._backing_floor is not None
+        return self._backing_floor
+
+    @property
+    def min_pointer(self) -> int:
+        """Return the lowest pointer reached by this backed stack."""
+
+        self._require_backing("read its minimum pointer")
+        assert self._min_pointer is not None
+        return self._min_pointer
+
+    @property
+    def peak_depth(self) -> int:
+        """Return the peak cell depth reached by this stack."""
+
+        if self._memory is None:
+            return self._peak_depth
+        assert self._empty_pointer is not None
+        assert self._min_pointer is not None
+        return (self._empty_pointer - self._min_pointer) // CELL_BYTES
+
+    def reset_peak_depth(self) -> None:
+        """Reset peak tracking to the current stack frontier."""
+
+        if self._memory is None:
+            assert self._cells is not None
+            self._peak_depth = len(self._cells)
+        else:
+            self._min_pointer = self._pointer
+
+    def note_min_pointer(self, pointer: int) -> None:
+        """Record a lowest pointer observed natively."""
+
+        if self._min_pointer is not None and pointer < self._min_pointer:
+            self._min_pointer = pointer
+
+    def set_floor(self, floor: int) -> None:
+        """Move the active floor within the qualified backing span."""
+
+        self._require_backing("change its floor")
+        assert self._backing_floor is not None
+        assert self._empty_pointer is not None
+        raw = u64(floor)
+        self._raw_floor = raw
+        aligned = (raw + CELL_BYTES - 1) & ~(CELL_BYTES - 1)
+        if aligned < self._backing_floor:
+            aligned = self._backing_floor
+        elif aligned > self._empty_pointer:
+            aligned = self._empty_pointer
+        self._floor = aligned
+
+    def set_reserve_active(self, active: bool) -> None:
+        """Enable or disable the 16-cell fault-handler reserve below floor."""
+
+        self._reserve_active = bool(active)
+
+    def in_bounds(self) -> bool:
+        """Whether a backed stack's pointer lies inside [floor, empty_pointer]."""
+
+        if self._memory is None:
+            return True
+        assert self._pointer is not None
+        assert self._floor is not None
+        assert self._empty_pointer is not None
+        return self._floor <= self._pointer <= self._empty_pointer
+
+    def _active_floor(self) -> int:
+        assert self._floor is not None
+        if not self._reserve_active:
+            return self._floor
+        assert self._backing_floor is not None
+        return max(self._backing_floor, self._floor - STACK_RESERVE)
+
+    @property
     def empty_pointer(self) -> int:
         """Return the pointer value representing an empty backed stack."""
 
@@ -272,11 +406,15 @@ class DataStack:
         if self._memory is None:
             assert self._cells is not None
             self._cells.append(value)
+            if len(self._cells) > self._peak_depth:
+                self._peak_depth = len(self._cells)
             return
         target = self._push_address()
         assert self._memory_view is not None
         self._memory_view.write64(target, value)
         self._pointer = target
+        if self._min_pointer is not None and target < self._min_pointer:
+            self._min_pointer = target
 
     def push_pair(self, first: int, second: int) -> None:
         """Push ``first`` deeper and ``second`` on top, atomically checked."""
@@ -375,6 +513,8 @@ class DataStack:
 
         self._validate_pointer(pointer)
         self._pointer = pointer
+        if self._min_pointer is not None and pointer < self._min_pointer:
+            self._min_pointer = pointer
 
     def restore_from_top(self) -> None:
         """Implement BIOS ``SP!``: load DSP from TOS without a normal pop."""
@@ -386,6 +526,8 @@ class DataStack:
         target = self._memory_view.read64(self._pointer)
         self._validate_pointer(target)
         self._pointer = target
+        if self._min_pointer is not None and target < self._min_pointer:
+            self._min_pointer = target
 
     def require_push_capacity(self, count: int) -> None:
         """Fail before mutation unless *count* more cells fit this stack."""
@@ -396,25 +538,35 @@ class DataStack:
             return
         assert self._pointer is not None
         assert self._floor is not None
-        if self._pointer - count * CELL_BYTES < self._floor:
-            raise StackOverflow("data", floor=self._floor)
+        limit = self._active_floor()
+        if self._pointer - count * CELL_BYTES < limit:
+            fault_addr = u64(min(self._pointer - CELL_BYTES, limit - CELL_BYTES))
+            raise StackOverflow("data", floor=self._floor, address=fault_addr)
 
     def _require(self, required: int, operation: str) -> None:
         available = self.depth()
         if available < required:
+            addr = (
+                u64(self._empty_pointer + CELL_BYTES)
+                if self._empty_pointer is not None
+                else 0
+            )
             raise StackUnderflow(
                 "data",
                 operation,
                 required=required,
                 available=available,
+                address=addr,
             )
 
     def _push_address(self) -> int:
         assert self._pointer is not None
         assert self._floor is not None
-        if self._pointer <= self._floor:
-            raise StackOverflow("data", floor=self._floor)
-        return self._pointer - CELL_BYTES
+        limit = self._active_floor()
+        target = self._pointer - CELL_BYTES
+        if target < limit:
+            raise StackOverflow("data", floor=self._floor, address=u64(target))
+        return target
 
     def _discard_entries(self, count: int) -> None:
         if self._memory is None:
@@ -428,10 +580,11 @@ class DataStack:
         self._require_backing("set its pointer")
         assert self._floor is not None
         assert self._empty_pointer is not None
+        limit = self._active_floor()
         reason: str | None = None
         if not isinstance(pointer, int):
             reason = "pointer is not an integer"
-        elif not self._floor <= pointer <= self._empty_pointer:
+        elif not limit <= pointer <= self._empty_pointer:
             reason = "pointer is outside the caller-owned stack span"
         elif pointer % CELL_BYTES:
             reason = "pointer is not 8-byte aligned"
@@ -458,12 +611,14 @@ class ReturnStack:
         memory: SparseAddressSpace | None = None,
         floor: int | None = None,
         empty_pointer: int | None = None,
+        backing_floor: int | None = None,
     ) -> None:
         bounds = _backing_bounds(
             memory,
             floor,
             empty_pointer,
             stack="return",
+            backing_floor=backing_floor,
         )
         self._memory = memory
         self._memory_view = None
@@ -471,25 +626,35 @@ class ReturnStack:
         self._continuations: dict[int, tuple[Continuation, int]]
         self._pointer_capture_generation = 0
         self._continuation_cookie = 0
+        self._backing_floor: int | None
+        self._raw_floor: int | None
         self._floor: int | None
         self._empty_pointer: int | None
         self._pointer: int | None
+        self._min_pointer: int | None
+        self._peak_depth = 0
+        self._reserve_active = False
         if bounds is None:
             self._entries = []
             self._continuations = {}
+            self._backing_floor = None
+            self._raw_floor = None
             self._floor = None
             self._empty_pointer = None
             self._pointer = None
+            self._min_pointer = None
         else:
             self._entries = None
             self._continuations = {}
-            self._floor, self._empty_pointer = bounds
+            self._backing_floor, self._floor, self._empty_pointer = bounds
+            self._raw_floor = self._floor
             assert memory is not None
             self._memory_view = memory._qualify_ordinary_span(
-                self._floor,
-                self._empty_pointer - self._floor,
+                self._backing_floor,
+                self._empty_pointer - self._backing_floor,
             )
             self._pointer = self._empty_pointer
+            self._min_pointer = self._empty_pointer
 
     @property
     def backed(self) -> bool:
@@ -512,6 +677,92 @@ class ReturnStack:
         self._require_backing("read its floor")
         assert self._floor is not None
         return self._floor
+
+    @property
+    def reported_floor(self) -> int:
+        """Return the raw unaligned floor value as hardware CSR RS_FLOOR holds."""
+
+        self._require_backing("read its floor")
+        assert self._raw_floor is not None
+        return self._raw_floor
+
+    @property
+    def backing_floor(self) -> int:
+        """Return the start of the qualified backing span (including reserve)."""
+
+        self._require_backing("read its backing floor")
+        assert self._backing_floor is not None
+        return self._backing_floor
+
+    @property
+    def min_pointer(self) -> int:
+        """Return the lowest pointer reached by this backed stack."""
+
+        self._require_backing("read its minimum pointer")
+        assert self._min_pointer is not None
+        return self._min_pointer
+
+    @property
+    def peak_depth(self) -> int:
+        """Return the peak cell depth reached by this stack."""
+
+        if self._memory is None:
+            return self._peak_depth
+        assert self._empty_pointer is not None
+        assert self._min_pointer is not None
+        return (self._empty_pointer - self._min_pointer) // CELL_BYTES
+
+    def reset_peak_depth(self) -> None:
+        """Reset peak tracking to the current stack frontier."""
+
+        if self._memory is None:
+            assert self._entries is not None
+            self._peak_depth = len(self._entries)
+        else:
+            self._min_pointer = self._pointer
+
+    def note_min_pointer(self, pointer: int) -> None:
+        """Record a lowest pointer observed natively."""
+
+        if self._min_pointer is not None and pointer < self._min_pointer:
+            self._min_pointer = pointer
+
+    def set_floor(self, floor: int) -> None:
+        """Move the active floor within the qualified backing span."""
+
+        self._require_backing("change its floor")
+        assert self._backing_floor is not None
+        assert self._empty_pointer is not None
+        raw = u64(floor)
+        self._raw_floor = raw
+        aligned = (raw + CELL_BYTES - 1) & ~(CELL_BYTES - 1)
+        if aligned < self._backing_floor:
+            aligned = self._backing_floor
+        elif aligned > self._empty_pointer:
+            aligned = self._empty_pointer
+        self._floor = aligned
+
+    def set_reserve_active(self, active: bool) -> None:
+        """Enable or disable the 16-cell fault-handler reserve below floor."""
+
+        self._reserve_active = bool(active)
+
+    def in_bounds(self) -> bool:
+        """Whether a backed stack's pointer lies inside [floor, empty_pointer]."""
+
+        if self._memory is None:
+            return True
+        assert self._pointer is not None
+        assert self._floor is not None
+        assert self._empty_pointer is not None
+        return self._floor <= self._pointer <= self._empty_pointer
+
+    def _active_floor(self) -> int:
+        assert self._floor is not None
+        if not self._reserve_active:
+            return self._floor
+        assert self._backing_floor is not None
+        return max(self._backing_floor, self._floor - STACK_RESERVE)
 
     @property
     def empty_pointer(self) -> int:
@@ -537,12 +788,16 @@ class ReturnStack:
         if self._memory is None:
             assert self._entries is not None
             self._entries.append(value)
+            if len(self._entries) > self._peak_depth:
+                self._peak_depth = len(self._entries)
             return
         target = self._push_address()
         assert self._memory_view is not None
         self._memory_view.write64(target, value)
         self._continuations.pop(target, None)
         self._pointer = target
+        if self._min_pointer is not None and target < self._min_pointer:
+            self._min_pointer = target
 
     def push_pair(self, first: int, second: int) -> None:
         """Push ``first`` deeper and ``second`` on top, atomically checked."""
@@ -552,6 +807,14 @@ class ReturnStack:
         self.require_push_capacity(2)
         self.push(first_value)
         self.push(second_value)
+
+    def peek_for_pop(self) -> int:
+        """Validate ``R>``'s top user cell without mutating the stack."""
+
+        entry = self._peek_entry(0, "R>")
+        if isinstance(entry, _CONTROL_ENTRIES):
+            raise self._shape_error("R>", "user cell", entry)
+        return entry
 
     def pop(self) -> int:
         """Implement user ``R>``, rejecting an exposed continuation."""
@@ -608,6 +871,8 @@ class ReturnStack:
         if self._memory is None:
             assert self._entries is not None
             self._entries.append(continuation)
+            if len(self._entries) > self._peak_depth:
+                self._peak_depth = len(self._entries)
             return continuation
         target = self._push_address()
         # The dispatcher needs richer metadata than one machine cell.  Retain
@@ -619,6 +884,8 @@ class ReturnStack:
         self._memory_view.write64(target, raw)
         self._continuations[target] = (continuation, raw)
         self._pointer = target
+        if self._min_pointer is not None and target < self._min_pointer:
+            self._min_pointer = target
         return continuation
 
     def pop_continuation(self) -> Continuation:
@@ -666,6 +933,8 @@ class ReturnStack:
 
         self._validate_pointer(pointer)
         self._pointer = pointer
+        if self._min_pointer is not None and pointer < self._min_pointer:
+            self._min_pointer = pointer
 
     def holds_machine_return(self, entry: MachineReturn, slot: int) -> bool:
         """Whether ``entry`` is still live at ``slot``, not unwound or overwritten."""
@@ -828,9 +1097,15 @@ class ReturnStack:
             self._entries = entries
             return
 
-        if len(entries) > self.capacity:
+        assert self._empty_pointer is not None
+        active_cap = (self._empty_pointer - self._active_floor()) // CELL_BYTES
+        if len(entries) > active_cap:
             assert self._floor is not None
-            raise StackOverflow("return", floor=self._floor)
+            raise StackOverflow(
+                "return",
+                floor=self._floor,
+                address=u64(self._active_floor() - CELL_BYTES),
+            )
         self._pointer = self._empty_pointer
         self._pointer_capture_generation = 0
         for entry in entries:
@@ -853,6 +1128,8 @@ class ReturnStack:
 
         self._validate_pointer(pointer)
         self._pointer = pointer
+        if self._min_pointer is not None and pointer < self._min_pointer:
+            self._min_pointer = pointer
 
     def capture_pointer(self) -> int:
         """Return and register a frontier observed in this host dispatch."""
@@ -870,8 +1147,10 @@ class ReturnStack:
             return
         assert self._pointer is not None
         assert self._floor is not None
-        if self._pointer - count * CELL_BYTES < self._floor:
-            raise StackOverflow("return", floor=self._floor)
+        limit = self._active_floor()
+        if self._pointer - count * CELL_BYTES < limit:
+            fault_addr = u64(min(self._pointer - CELL_BYTES, limit - CELL_BYTES))
+            raise StackOverflow("return", floor=self._floor, address=fault_addr)
 
     def pointer_capture_checkpoint(self) -> int:
         """Capture ``RP@`` registrations around one host dispatch boundary."""
@@ -942,11 +1221,17 @@ class ReturnStack:
     def _require(self, required: int, operation: str) -> None:
         available = self.depth()
         if available < required:
+            addr = (
+                u64(self._empty_pointer + CELL_BYTES)
+                if self._empty_pointer is not None
+                else 0
+            )
             raise StackUnderflow(
                 "return",
                 operation,
                 required=required,
                 available=available,
+                address=addr,
             )
 
     def _discard_entries(self, count: int) -> None:
@@ -960,18 +1245,21 @@ class ReturnStack:
     def _push_address(self) -> int:
         assert self._pointer is not None
         assert self._floor is not None
-        if self._pointer <= self._floor:
-            raise StackOverflow("return", floor=self._floor)
-        return self._pointer - CELL_BYTES
+        limit = self._active_floor()
+        target = self._pointer - CELL_BYTES
+        if target < limit:
+            raise StackOverflow("return", floor=self._floor, address=u64(target))
+        return target
 
     def _validate_pointer(self, pointer: object) -> None:
         self._require_backing("set its pointer")
         assert self._floor is not None
         assert self._empty_pointer is not None
+        limit = self._active_floor()
         reason: str | None = None
         if not isinstance(pointer, int):
             reason = "pointer is not an integer"
-        elif not self._floor <= pointer <= self._empty_pointer:
+        elif not limit <= pointer <= self._empty_pointer:
             reason = "pointer is outside the caller-owned stack span"
         elif pointer % CELL_BYTES:
             reason = "pointer is not 8-byte aligned"
@@ -1017,6 +1305,8 @@ __all__ = [
     "ReturnEntry",
     "ReturnStack",
     "ReturnStackShapeError",
+    "STACK_RESERVE",
+    "STACK_RESERVE_CELLS",
     "StackError",
     "StackOverflow",
     "StackPointerError",

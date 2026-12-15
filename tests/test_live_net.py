@@ -162,7 +162,8 @@ def uart_text(buf) -> str:
 # ---------------------------------------------------------------------------
 
 _CPU_STATE_KEYS = (
-    'psel', 'xsel', 'spsel',
+    'psel', 'xsel', 'spsel', 'dssel',
+    'ds_floor', 'ds_top', 'rs_floor', 'rs_top', 'stk_status',
     'flag_z', 'flag_c', 'flag_n', 'flag_v',
     'flag_p', 'flag_g', 'flag_i', 'flag_s',
     'd_reg', 'q_out', 't_reg',
@@ -199,10 +200,10 @@ def _save_cpu_state(cpu) -> dict:
 
 
 def _restore_cpu_state(cpu, state: dict):
-    cpu.pc = state['pc']
     cpu.regs[:] = state['regs']
     for k in _CPU_STATE_KEYS:
         setattr(cpu, k, state[k])
+    cpu.pc = state['pc']
     _restore_wake_enables(cpu, state)
 
 

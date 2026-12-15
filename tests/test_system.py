@@ -199,6 +199,39 @@ def _restore_wake_enables(cpu, state):
         cpu._cs.nic_write8(_NIC_IRQ_CTRL, state['nic_irq_ctrl'])
 
 
+_BIOS_STACK_FAULT_DIAGNOSTICS = (
+    "*** DATA STACK OVERFLOW",
+    "*** DATA STACK UNDERFLOW",
+    "*** RETURN STACK OVERFLOW",
+    "*** RETURN STACK UNDERFLOW",
+)
+
+
+def _assert_no_bios_stack_faults(sys_obj, labels) -> None:
+    """Fail if any full core recorded a hardware stack fault in the BIOS table."""
+    if not labels or 'var_stack_fault_base' not in labels:
+        return
+    base = int(sys_obj.cpu.mem_read64(labels['var_stack_fault_base']))
+    if not base or base + 8 > len(sys_obj.cpu.mem):
+        return
+    num_full = int(sys_obj.cpu.mem_read64(base))
+    for core in range(num_full):
+        entry = base + 8 + core * 32
+        if entry + 32 > len(sys_obj.cpu.mem):
+            break
+        count = int(sys_obj.cpu.mem_read64(entry))
+        if count != 0:
+            code = int(sys_obj.cpu.mem_read64(entry + 8))
+            if code >= (1 << 63):
+                code -= (1 << 64)
+            addr = int(sys_obj.cpu.mem_read64(entry + 16))
+            pc = int(sys_obj.cpu.mem_read64(entry + 24))
+            raise AssertionError(
+                f"unexpected BIOS stack fault on core {core}: count={count}, "
+                f"first_code={code}, first_addr=0x{addr:016x}, first_pc=0x{pc:016x}"
+            )
+
+
 def _next_line_chunk(data: bytes, pos: int) -> bytes:
     """Return bytes from *pos* up to and including the next newline.
 
@@ -1537,6 +1570,12 @@ class TestBIOS(unittest.TestCase):
             'pc': cpu.pc,
             'regs': list(cpu.regs),
             'psel': cpu.psel, 'xsel': cpu.xsel, 'spsel': cpu.spsel,
+            'dssel': getattr(cpu, 'dssel', 14),
+            'ds_floor': getattr(cpu, 'ds_floor', 0),
+            'ds_top': getattr(cpu, 'ds_top', (1 << 64) - 1),
+            'rs_floor': getattr(cpu, 'rs_floor', 0),
+            'rs_top': getattr(cpu, 'rs_top', (1 << 64) - 1),
+            'stk_status': getattr(cpu, 'stk_status', 0),
             'flag_z': cpu.flag_z, 'flag_c': cpu.flag_c,
             'flag_n': cpu.flag_n, 'flag_v': cpu.flag_v,
             'flag_p': cpu.flag_p, 'flag_g': cpu.flag_g,
@@ -1552,15 +1591,16 @@ class TestBIOS(unittest.TestCase):
     @classmethod
     def _restore_cpu_state(cls, cpu, state):
         """Restore CPU register/flag state from snapshot."""
-        cpu.pc = state['pc']
         cpu.regs[:] = state['regs']
-        for k in ('psel', 'xsel', 'spsel',
+        for k in ('psel', 'xsel', 'spsel', 'dssel',
+                   'ds_floor', 'ds_top', 'rs_floor', 'rs_top', 'stk_status',
                    'flag_z', 'flag_c', 'flag_n', 'flag_v',
                    'flag_p', 'flag_g', 'flag_i', 'flag_s',
                    'd_reg', 'q_out', 't_reg',
                    'ivt_base', 'ivec_id', 'trap_addr', 'wake_ms',
                    'halted', 'idle', 'cycle_count', '_ext_modifier'):
             setattr(cpu, k, state[k])
+        cpu.pc = state['pc']
         _restore_wake_enables(cpu, state)
 
     @classmethod
@@ -1651,7 +1691,7 @@ class TestBIOS(unittest.TestCase):
         return sys, buf
 
     def _run_forth(self, sys, buf, input_lines: list[str],
-                   max_steps=2_000_000) -> str:
+                   max_steps=2_000_000, allow_stack_faults=False) -> str:
         """Feed newline-terminated Forth commands and collect UART output.
 
         Injects input in 256-byte chunks and uses run_batch() for CPU
@@ -1676,6 +1716,8 @@ class TestBIOS(unittest.TestCase):
             batch = sys.run_batch(min(100_000, max_steps - total))
             total += max(batch, 1)
 
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, getattr(self.__class__, '_bios_labels', None))
         return uart_text(buf)
 
     # -- Banner --
@@ -8304,6 +8346,7 @@ KDOS_TEST_EXT_MEM_MIB = 64
 # instead of once per subclass (~50× saving).
 _kdos_shared_snapshot = None   # (bank0_bytes, extmem_bytes, cpu_state)
 _kdos_shared_bios_code = None
+_kdos_shared_bios_labels = None
 _kdos_shared_lines = None
 _kdos_network_shared_snapshot = None
 _kdos_network_lines = None
@@ -8311,12 +8354,13 @@ _kdos_network_lines = None
 
 def _build_kdos_snapshot():
     """Build the KDOS snapshot once (module-level)."""
-    global _kdos_shared_snapshot, _kdos_shared_bios_code, _kdos_shared_lines
+    global _kdos_shared_snapshot, _kdos_shared_bios_code, _kdos_shared_bios_labels, _kdos_shared_lines
     if _kdos_shared_snapshot is not None:
         return
 
+    _kdos_shared_bios_labels = {}
     with open(BIOS_PATH) as f:
-        _kdos_shared_bios_code = assemble(f.read())
+        _kdos_shared_bios_code = assemble(f.read(), labels_out=_kdos_shared_bios_labels)
 
     kdos_lines = []
     with open(KDOS_PATH) as f:
@@ -8355,6 +8399,8 @@ def _build_kdos_snapshot():
         batch = sys_obj.run_batch(min(100_000, max_steps - total))
         total += max(batch, 1)
 
+    _assert_no_bios_stack_faults(sys_obj, _kdos_shared_bios_labels)
+
     # Save snapshot: raw memory + CPU state
     _kdos_shared_snapshot = (
         bytes(sys_obj.cpu.mem),       # immutable copy of RAM
@@ -8378,6 +8424,12 @@ class _KDOSTestBase(unittest.TestCase):
             'pc': cpu.pc,
             'regs': list(cpu.regs),
             'psel': cpu.psel, 'xsel': cpu.xsel, 'spsel': cpu.spsel,
+            'dssel': getattr(cpu, 'dssel', 14),
+            'ds_floor': getattr(cpu, 'ds_floor', 0),
+            'ds_top': getattr(cpu, 'ds_top', (1 << 64) - 1),
+            'rs_floor': getattr(cpu, 'rs_floor', 0),
+            'rs_top': getattr(cpu, 'rs_top', (1 << 64) - 1),
+            'stk_status': getattr(cpu, 'stk_status', 0),
             'flag_z': cpu.flag_z, 'flag_c': cpu.flag_c,
             'flag_n': cpu.flag_n, 'flag_v': cpu.flag_v,
             'flag_p': cpu.flag_p, 'flag_g': cpu.flag_g,
@@ -8396,9 +8448,9 @@ class _KDOSTestBase(unittest.TestCase):
     @staticmethod
     def _restore_cpu_state(cpu, state):
         """Restore CPU register/flag state from snapshot."""
-        cpu.pc = state['pc']
         cpu.regs[:] = state['regs']
-        for k in ('psel', 'xsel', 'spsel',
+        for k in ('psel', 'xsel', 'spsel', 'dssel',
+                   'ds_floor', 'ds_top', 'rs_floor', 'rs_top', 'stk_status',
                    'flag_z', 'flag_c', 'flag_n', 'flag_v',
                    'flag_p', 'flag_g', 'flag_i', 'flag_s',
                    'd_reg', 'q_out', 't_reg',
@@ -8406,6 +8458,7 @@ class _KDOSTestBase(unittest.TestCase):
                    'halted', 'idle', 'cycle_count', '_ext_modifier',
                    'priv_level', 'mpu_base', 'mpu_limit'):
             setattr(cpu, k, state.get(k, 0) if isinstance(state, dict) else getattr(state, k, 0))
+        cpu.pc = state['pc']
         _restore_wake_enables(cpu, state)
 
     @classmethod
@@ -8438,7 +8491,8 @@ class _KDOSTestBase(unittest.TestCase):
                   nic_frames=None,
                   nic_tx_callback=None,
                   ext_mem_mib=KDOS_TEST_EXT_MEM_MIB,
-                  unit_images=None) -> str:
+                  unit_images=None,
+                  allow_stack_faults=False) -> str:
         """Load KDOS then execute extra_lines, return UART output.
 
         UNIT_IMAGES attaches the other storage units' images, by
@@ -8453,7 +8507,8 @@ class _KDOSTestBase(unittest.TestCase):
                                       storage_image=storage_image,
                                       storage_faults=storage_faults,
                                       nic_tx_callback=nic_tx_callback,
-                                      unit_images=unit_images)
+                                      unit_images=unit_images,
+                                      allow_stack_faults=allow_stack_faults)
 
         sys, buf = self._boot_bios(
             storage_image=storage_image,
@@ -8492,6 +8547,8 @@ class _KDOSTestBase(unittest.TestCase):
                 break  # asleep with input it has not enabled as a wake source
             total += max(batch, 1)
 
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, _kdos_shared_bios_labels)
         return uart_text(buf)
 
     def _run_kdos_fast(self, extra_lines: list[str],
@@ -8501,7 +8558,8 @@ class _KDOSTestBase(unittest.TestCase):
                        storage_faults=None,
                        nic_tx_callback=None,
                        unit_images=None,
-                       _snapshot=None) -> str:
+                       _snapshot=None,
+                       allow_stack_faults=False) -> str:
         """Fast path: restore KDOS from snapshot, run only extra_lines."""
         snapshot = self._snapshot_data() if _snapshot is None else _snapshot
         mem_bytes, ext_mem_bytes, cpu_state = snapshot
@@ -8560,6 +8618,8 @@ class _KDOSTestBase(unittest.TestCase):
                 break  # asleep with input it has not enabled as a wake source
             steps += max(batch, 1)
 
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, _kdos_shared_bios_labels)
         return uart_text(buf)
 
     def _run_kdos_networking(self, extra_lines: list[str], **kwargs) -> str:
@@ -8659,12 +8719,12 @@ def _build_kdos_network_snapshot():
     for diagnostic in (
         "Dictionary full",
         "dictionary overflow",
-        "Stack underflow",
-        "Stack overflow",
-        "Return stack overflow",
+        *_BIOS_STACK_FAULT_DIAGNOSTICS,
         "nested definition",
     ):
-        if diagnostic in output_lines:
+        if diagnostic in output_lines or any(
+            line.startswith(diagnostic) for line in output_lines
+        ):
             raise AssertionError(
                 f"networking source load reported {diagnostic!r}"
             )
@@ -8673,6 +8733,7 @@ def _build_kdos_network_snapshot():
         for line in output_lines
     ):
         raise AssertionError("networking source load reported a machine fault")
+    _assert_no_bios_stack_faults(sys_obj, _kdos_shared_bios_labels)
 
     _kdos_network_shared_snapshot = (
         bytes(sys_obj.cpu.mem),
@@ -12704,18 +12765,18 @@ class TestBIOSHardening(unittest.TestCase):
     # -- Stack underflow detection --
 
     def test_stack_underflow_detected(self):
-        """Stack underflow prints a warning and recovers."""
+        """Stack underflow prints a hardware stack-fault report and recovers."""
         sys, buf = self._boot_bios()
-        text = self._run_forth(sys, buf, ["DROP", "42 ."])
-        self.assertIn("Stack underflow", text)
+        text = self._run_forth(sys, buf, ["DROP", "42 ."], allow_stack_faults=True)
+        self.assertIn("*** DATA STACK UNDERFLOW @", text)
         # System should recover and continue
         self.assertIn("42 ", text)
 
     def test_stack_underflow_multiple_drops(self):
-        """Multiple drops on empty stack triggers underflow once."""
+        """Multiple drops on empty stack triggers hardware underflow and recovers."""
         sys, buf = self._boot_bios()
-        text = self._run_forth(sys, buf, ["DROP DROP DROP", "7 ."])
-        self.assertIn("Stack underflow", text)
+        text = self._run_forth(sys, buf, ["DROP DROP DROP", "7 ."], allow_stack_faults=True)
+        self.assertIn("*** DATA STACK UNDERFLOW @", text)
         self.assertIn("7 ", text)
 
     # -- EVALUATE depth limit --
@@ -13382,11 +13443,15 @@ class TestKDOSAllocator(_KDOSTestBase):
         self.assertTrue(len(nums) >= 2)
         self.assertEqual(nums[-2], nums[-1])
 
-    # -- Heap guard / HEAP-CHECK tests ------------------------------------
+    # -- Heap guard / hardware stack-floor tests --------------------------
 
     def test_heap_check_safe(self):
-        """HEAP-CHECK returns true on a normal heap."""
-        text = self._run_kdos(["HEAP-CHECK ."])
+        """Hardware data-stack floor sits below SP@ on a normal heap."""
+        text = self._run_kdos([
+            "[DEFINED] HEAP-CHECK .",
+            "STACK-BOUNDS@ DROP DROP DROP SP@ U< .",
+        ])
+        self.assertIn("0 ", text)
         self.assertIn("-1 ", text)
 
     def test_heap_guard_constant(self):
@@ -13395,10 +13460,9 @@ class TestKDOSAllocator(_KDOSTestBase):
         self.assertIn("4096 ", text)
 
     def test_heap_info_shows_safe(self):
-        """.HEAP now includes a safe= field."""
+        """.HEAP reports the active hardware data-stack floor."""
         text = self._run_kdos([".HEAP"])
-        self.assertIn("safe=", text)
-        self.assertIn("yes", text)
+        self.assertIn("floor=", text)
 
     def test_allocate_huge_fails(self):
         """Allocating more than available fails cleanly (ior=-1)."""
@@ -13450,10 +13514,10 @@ class TestKDOSAllocator(_KDOSTestBase):
             self.assertRegex(text, rf"\[{marker}=-1\s+\]")
 
     def test_heap_check_after_alloc(self):
-        """HEAP-CHECK still true after moderate allocation."""
+        """Hardware data-stack floor stays below SP@ after moderate allocation."""
         text = self._run_kdos([
             "1024 ALLOCATE DROP FREE",
-            "HEAP-CHECK .",
+            "STACK-BOUNDS@ DROP DROP DROP SP@ U< .",
         ])
         self.assertIn("-1 ", text)
 
@@ -13683,14 +13747,14 @@ class TestKDOSAllocator(_KDOSTestBase):
                          f"Expected 11 on 3 output lines, got: {output_lines}")
 
     def test_heap_check_after_stress(self):
-        """HEAP-CHECK still true after alloc/free stress."""
+        """Hardware data-stack floor stays below SP@ after alloc/free stress."""
         text = self._run_kdos([
             "VARIABLE P",
             "10 0 DO"
             "  128 ALLOCATE DROP P !"
             "  P @ FREE"
             "LOOP",
-            "HEAP-CHECK .",
+            "STACK-BOUNDS@ DROP DROP DROP SP@ U< .",
         ])
         self.assertIn("-1 ", text)
 
@@ -14952,7 +15016,7 @@ class TestKDOSExceptions(_KDOSTestBase):
         self.assertRegex(text, r"\[AB-THROWN\s+0\s+0\s+42\s+\]")
         self.assertEqual(text.count("*** DIVIDE BY ZERO PC="), 1)
         self.assertRegex(text, r"\[AB-FAULTED\s+0\s+0\s+\]")
-        self.assertNotIn("Stack overflow", text)
+        self.assertNotIn("*** DATA STACK OVERFLOW", text)
         self.assertRegex(text, r"\[AB-CAUGHT\s+-9\s+0\s+0\s+\]")
 
     def test_abort_in_a_background_task_clears_the_foreground_chain_head(self):
@@ -22694,6 +22758,7 @@ class TestKDOSMulticore(unittest.TestCase):
 
     _mc_snapshot = None
     _bios_code = None
+    _bios_labels = None
     _kdos_lines = None
     _network_lines = None
 
@@ -22703,6 +22768,12 @@ class TestKDOSMulticore(unittest.TestCase):
             'pc': cpu.pc,
             'regs': list(cpu.regs),
             'psel': cpu.psel, 'xsel': cpu.xsel, 'spsel': cpu.spsel,
+            'dssel': getattr(cpu, 'dssel', 14),
+            'ds_floor': getattr(cpu, 'ds_floor', 0),
+            'ds_top': getattr(cpu, 'ds_top', (1 << 64) - 1),
+            'rs_floor': getattr(cpu, 'rs_floor', 0),
+            'rs_top': getattr(cpu, 'rs_top', (1 << 64) - 1),
+            'stk_status': getattr(cpu, 'stk_status', 0),
             'flag_z': cpu.flag_z, 'flag_c': cpu.flag_c,
             'flag_n': cpu.flag_n, 'flag_v': cpu.flag_v,
             'flag_p': cpu.flag_p, 'flag_g': cpu.flag_g,
@@ -22717,15 +22788,16 @@ class TestKDOSMulticore(unittest.TestCase):
 
     @classmethod
     def _restore_cpu_state(cls, cpu, state):
-        cpu.pc = state['pc']
         cpu.regs[:] = state['regs']
-        for k in ('psel', 'xsel', 'spsel',
+        for k in ('psel', 'xsel', 'spsel', 'dssel',
+                   'ds_floor', 'ds_top', 'rs_floor', 'rs_top', 'stk_status',
                    'flag_z', 'flag_c', 'flag_n', 'flag_v',
                    'flag_p', 'flag_g', 'flag_i', 'flag_s',
                    'd_reg', 'q_out', 't_reg',
                    'ivt_base', 'ivec_id', 'trap_addr', 'wake_ms',
                    'halted', 'idle', 'cycle_count', '_ext_modifier'):
             setattr(cpu, k, state[k])
+        cpu.pc = state['pc']
         _restore_wake_enables(cpu, state)
 
     @classmethod
@@ -22734,8 +22806,9 @@ class TestKDOSMulticore(unittest.TestCase):
         if cls._mc_snapshot is not None:
             return
 
+        cls._bios_labels = {}
         with open(BIOS_PATH) as f:
-            cls._bios_code = assemble(f.read())
+            cls._bios_code = assemble(f.read(), labels_out=cls._bios_labels)
         with open(KDOS_PATH) as f:
             cls._kdos_lines = []
             for line in f.read().splitlines():
@@ -22805,12 +22878,12 @@ class TestKDOSMulticore(unittest.TestCase):
             for diagnostic in (
                 "Dictionary full",
                 "dictionary overflow",
-                "Stack underflow",
-                "Stack overflow",
-                "Return stack overflow",
+                *_BIOS_STACK_FAULT_DIAGNOSTICS,
                 "nested definition",
             ):
-                if diagnostic in output_lines:
+                if diagnostic in output_lines or any(
+                    line.startswith(diagnostic) for line in output_lines
+                ):
                     raise AssertionError(
                         f"multicore {phase} source load reported "
                         f"{diagnostic!r}"
@@ -22822,6 +22895,7 @@ class TestKDOSMulticore(unittest.TestCase):
                 raise AssertionError(
                     f"multicore {phase} source load reported a machine fault"
                 )
+            _assert_no_bios_stack_faults(sys_obj, cls._bios_labels)
 
         # KDOS and networking are independent source-load phases, matching
         # the ordinary networking fixture.  A single unchecked combined
@@ -22858,7 +22932,7 @@ class TestKDOSMulticore(unittest.TestCase):
         self.__class__._ensure_mc_snapshot()
 
     def _run_mc(self, extra_lines: list[str],
-                max_steps=50_000_000) -> str:
+                max_steps=50_000_000, allow_stack_faults=False) -> str:
         """Restore 4-core KDOS from snapshot, run extra_lines, return output."""
         mem_bytes, ext_mem_bytes, cpu0_state, core_states = self.__class__._mc_snapshot
 
@@ -22923,6 +22997,8 @@ class TestKDOSMulticore(unittest.TestCase):
                 f"(fed {pos}/{len(data)} bytes, idle={sys.cpu.idle}, "
                 f"halted={sys.cpu.halted})"
             )
+        if not allow_stack_faults:
+            _assert_no_bios_stack_faults(sys, self.__class__._bios_labels)
         return text
 
     # --- Banner & version ---
@@ -25404,7 +25480,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             'DEPTH ." CLAIM-DEPTH=" .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "LISTEN-IOR=0 ", "LISTEN-SD=-1 ", "LISTEN-EXACT=-1 ",
             "EMPTY-IOR=-4219 EMPTY-GEN=0 EMPTY-CTX=0 ",
@@ -26036,7 +26112,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             'DEPTH ." EXACT-CLEANUP-DEPTH=" .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN1-IOR=0 ",
             "STALE-CLOSE-IOR=0 STALE-CLOSE-RETIRED=-1 ",
@@ -26078,7 +26154,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             '." FINAL-DEPTH=" DEPTH .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN-IOR=0 ", "COLLISION=3 ", "INGRESS-ACTIVE=0 ",
             "CLOSE=0 ", "CLAIMED=0 ", "REFS=0 ", "DELETE=0 ",
@@ -26392,7 +26468,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             '." FINAL-DEPTH=" DEPTH .',
         ]
         text = self._run_kdos(lines, nic_frames=frames)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN-IOR=0 ", "ATTACH=0 ", "FRAME0-RX=2 ",
             "STALE-IOR=-4204 STALE-ALERT=0 STALE-PROGRESS=0 ",
@@ -26485,7 +26561,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             '." FINAL-DEPTH=" DEPTH .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for label, _, alert in cases:
             for token in (
                 f"{label}-OPEN=0 0 ",
@@ -26574,7 +26650,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             '." FINAL-DEPTH=" DEPTH .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "PART-IOR=-4219 PART-ALERT=0 PART-PROGRESS=0 ",
             "PART-REC=2 ",
@@ -27768,7 +27844,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN=0 ", "ATTACH=0 ",
             "PARSE-IOR=0 PARSE-ALERT=0 PARSE-PROGRESS=2 ",
@@ -27878,7 +27954,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN-IOR=0 ", "ATTACH=0 ",
             "HELLO-IOR=0 HELLO-ALERT=0 HELLO-PROGRESS=2 ",
@@ -28099,7 +28175,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             nic_frames=ack_frames + client_frames,
             max_steps=250_000_000,
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN-IOR=0 ", "ATTACH=0 ",
             "HELLO-IOR=0 HELLO-ALERT=0 HELLO-PROGRESS=2 ",
@@ -28244,7 +28320,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             nic_frames=frames,
             max_steps=250_000_000,
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "READY-BEGIN=0 ",
             "READY-IOR=0 READY-ALERT=0 READY-PROGRESS=2 ",
@@ -28402,7 +28478,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             nic_frames=frames,
             max_steps=250_000_000,
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "READY-BEGIN=0 ",
             "READY-IOR=0 READY-ALERT=0 READY-PROGRESS=2 ",
@@ -28546,7 +28622,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "TERM-BEGIN=0 ",
             "TERM-IOR=-4221 TERM-ALERT=51 TERM-PROGRESS=3 ",
@@ -28661,7 +28737,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "TERM-BEGIN=0 ",
             "TERM-IOR=-4201 TERM-ALERT=0 TERM-PROGRESS=4 ",
@@ -28747,7 +28823,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "TERM-BEGIN=0 ",
             "TERM-IOR=-4201 TERM-ALERT=40 TERM-PROGRESS=5 ",
@@ -28855,7 +28931,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
                         bytes(frame)
                     ),
                 )
-                self.assertNotIn("Stack underflow", text)
+                self.assertNotIn("*** DATA STACK UNDERFLOW", text)
                 for token in (
                     "TERM-BEGIN=0 ",
                     "TERM-IOR=-4201 TERM-ALERT=40 TERM-PROGRESS=5 ",
@@ -28939,7 +29015,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "TERM-BEGIN=0 ",
             "TERM-IOR=-4201 TERM-ALERT=40 TERM-PROGRESS=5 ",
@@ -29023,7 +29099,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             max_steps=250_000_000,
             nic_tx_callback=lambda _nic, frame: sent.append(bytes(frame)),
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "TERM-BEGIN=0 ",
             "TERM-IOR=-4201 TERM-ALERT=40 TERM-PROGRESS=5 ",
@@ -29109,7 +29185,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             nic_frames=ack_frames + [client_frame],
             max_steps=250_000_000,
         )
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN-IOR=0 ", "ATTACH=0 ",
             "HELLO-IOR=0 HELLO-ALERT=0 HELLO-PROGRESS=2 ",
@@ -29237,7 +29313,7 @@ class TestKDOSTLSServerClientHello(_KDOSNetworkTestBase):
             '." FINAL-DEPTH=" DEPTH .',
         ]
         text = self._run_kdos(lines)
-        self.assertNotIn("Stack underflow", text)
+        self.assertNotIn("*** DATA STACK UNDERFLOW", text)
         for token in (
             "BEGIN=0 ", "ATTACH=0 ", "OLD-SEAL=-1 ",
             "REATTACH=0 ", "REUSED=-1 ",
@@ -42539,7 +42615,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
                 '_RI-DSTABLE @ . _RI-VSTABLE @ .',
                 'HERE _RI-HERE1 @ = . HEAP-FREE-BYTES _RI-HEAP1 @ = .',
                 '_RI-HIT @ 1 = . . DEPTH _RI-DEPTH0 @ = .',
-                'EVAL-DEPTH @ . _LD-SP @ . _LD-FROM-SP @ . HEAP-CHECK . ." ]"',
+                'EVAL-DEPTH @ . _LD-SP @ . _LD-FROM-SP @ . STACK-BOUNDS@ DROP DROP DROP SP@ U< . ." ]"',
             ])
             text = self._run_kdos(lines, storage_image=image)
         finally:
@@ -42704,7 +42780,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
                 '_MOD-GROW-PENDING @ .',
                 '_RR-INNER-ATTEMPTS @ . _RR-OUTER-ATTEMPTS @ .',
                 '[DEFINED] ROLLBACK-INNER-VALUE .',
-                '[DEFINED] ROLLBACK-OUTER-VALUE . HEAP-CHECK . ." ]"',
+                '[DEFINED] ROLLBACK-OUTER-VALUE . STACK-BOUNDS@ DROP DROP DROP SP@ U< . ." ]"',
                 "0 _RR-BAD ! _RR-CHECKED _RR-RETRY1 !",
             ])
             for module_id in (*outer_ids, inner_id):
@@ -42726,7 +42802,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
                 '_RR-HEAP-STABLE @ . _RR-HERE-STABLE @ .',
                 '_RR-INNER-ATTEMPTS @ . _RR-OUTER-ATTEMPTS @ .',
                 'ROLLBACK-OUTER-VALUE . ROLLBACK-INNER-VALUE .',
-                'HEAP-CHECK . ." ]"',
+                'STACK-BOUNDS@ DROP DROP DROP SP@ U< . ." ]"',
             ])
             text = self._run_kdos(lines, storage_image=image)
         finally:
@@ -42900,7 +42976,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
             'CR ." [RH-RECOVER " _RH-S34 @ . _RH-FAILS @ .',
             'MODULE? rehash.registry.033 . MODULE? rehash.registry.034 .',
             '_MOD-COUNT . _MOD-BUCKET-COUNT . _MOD-GROW-PENDING @ .',
-            '_RH-MISS @ . HEAP-CHECK . DEPTH . ." ]"',
+            '_RH-MISS @ . STACK-BOUNDS@ DROP DROP DROP SP@ U< . DEPTH . ." ]"',
         ])
         try:
             text = self._run_kdos(lines, storage_image=image)
@@ -42967,7 +43043,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
             '_XR-BANK-NODE2 @ . _XR-XADV @ .',
             'XMEM-HERE @ _XR-XFLOOR @ = . ULAND @ . _XR-MISS @ .',
             '_MOD-COUNT . _MOD-BUCKET-COUNT .',
-            'HEAP-FREE-BYTES _XR-HDUP @ = . HEAP-CHECK .',
+            'HEAP-FREE-BYTES _XR-HDUP @ = . STACK-BOUNDS@ DROP DROP DROP SP@ U< .',
             'DEPTH . EVAL-DEPTH @ . _LD-SP @ . _LD-FROM-SP @ . ." ]"',
         ])
         text = self._run_kdos(lines)
@@ -43015,7 +43091,7 @@ class TestKDOSDynamicModuleRegistry(_KDOSTestBase):
                 '_MOD-COUNT . _MOD-BUCKET-COUNT .',
                 'HEAP-FREE-BYTES _NX-H0 @ < .',
                 'HEAP-FREE-BYTES _NX-H1 @ = . HERE _NX-HERE @ = .',
-                'NOXMEM-REGISTRY-VALUE . HEAP-CHECK .',
+                'NOXMEM-REGISTRY-VALUE . STACK-BOUNDS@ DROP DROP DROP SP@ U< .',
                 'DEPTH . EVAL-DEPTH @ . _LD-SP @ . _LD-FROM-SP @ . ." ]"',
             ])
             text = self._run_kdos(
@@ -44872,7 +44948,7 @@ class TestKDOSGraphicsModule(_KDOSTestBase):
             text = self._run_kdos([
                 "REQUIRE graphics.f",
                 ('CR ." [GFX-REG " MODULE? graphics.f . '
-                 'HEAP-BASE @ HERE > . HEAP-CHECK . ." ]"'),
+                 'HEAP-BASE @ HERE > . STACK-BOUNDS@ DROP DROP DROP SP@ U< . ." ]"'),
                 "GFX-TEST-CARD",
             ], storage_image=img, max_steps=400_000_000)
             self.assertRegex(text, r"\[GFX-REG\s+-1\s+-1\s+-1\s+\]")

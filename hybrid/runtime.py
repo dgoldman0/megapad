@@ -16,7 +16,12 @@ from typing import Any
 
 from hybrid.manifest import ABI, RoutineDeclaration, RoutineManifest
 from simulator.dictionary import HEADER_FIXED_BYTES, SEMANTIC_CODE_SLOT_BYTES, Word
-from simulator.errors import ExecutionError, IllegalInstructionFault
+from simulator.errors import (
+    ExecutionError,
+    IllegalInstructionFault,
+    ReturnStackOverflowFault,
+    ReturnStackUnderflowFault,
+)
 from simulator.memory import AddressClass, MemoryAccessError, SparseAddressSpace
 from simulator.platform import create_address_space
 from simulator.runtime import (
@@ -561,8 +566,18 @@ class HybridRuntime:
     def _fault(self, entry: _Entry, event) -> BaseException:
         name = entry.routine.declaration.name
         if event.failure == "rejected_access":
-            if event.access_operation in ("call_stack_write", "return_stack_read"):
-                return StackOverflow("return", floor=entry.context.returns.floor)
+            if event.access_operation == "call_stack_write":
+                return ReturnStackOverflowFault(
+                    event.access_address,
+                    f"{name}: machine return stack overflow at 0x{event.access_address:016x}",
+                    pc=event.instruction_pc,
+                )
+            if event.access_operation == "return_stack_read":
+                return ReturnStackUnderflowFault(
+                    event.access_address,
+                    f"{name}: machine return stack underflow at 0x{event.access_address:016x}",
+                    pc=event.instruction_pc,
+                )
             return MachineAccessFault(
                 f"{name}: {event.detail}", operation=event.access_operation,
                 address=event.access_address, length=event.access_width)

@@ -462,8 +462,8 @@ def test_scalar_return_stack_overflow_keeps_reference_partial_effects(operation)
             context.data = DataStack(memory=runtime.memory, floor=empty - 8,
                                      empty_pointer=empty)
     result = _compare(runtimes, "RUN")
-    assert result["error"][0] is StackOverflow
-    assert result["data"] == (() if operation == b">R" else (17,))
+    assert result["error"][0] is ForthAbort
+    assert result["data"] == ()
 
 
 def test_user_push_equal_to_a_popped_cookie_erases_its_continuation_type():
@@ -549,7 +549,7 @@ def test_cell_plus_empty_stack_preserves_reference_underflow():
     runtimes = _runtimes(b": RUN CELL+ ;")
     result = _compare(runtimes, "RUN", require_native=False)
     assert result["error"] == (
-        StackUnderflow, "data stack underflow during pop: requires 1 entry, has 0"
+        ForthAbort, "data stack underflow during pop: requires 1 entry, has 0"
     )
     assert result["counted_steps"] == 2
     assert result["data"] == ()
@@ -569,11 +569,11 @@ def test_pure_identity_full_backed_stack_preserves_reference_overflow(
         context.data = DataStack(initial, memory=runtime.memory,
                                  floor=empty - capacity * 8, empty_pointer=empty)
     result = _compare(runtimes, "RUN", require_native=False)
-    assert result["error"][0] is StackOverflow
+    assert result["error"][0] is ForthAbort
     assert result["counted_steps"] == 2
-    assert result["data"] == initial
+    assert result["data"] == ()
     assert result["returns"] == ()
-    assert result["sp"] == runtimes[0].main_context.data.floor
+    assert result["sp"] == runtimes[0].main_context.data.empty_pointer
 
 
 def test_cell_plus_needs_no_extra_slot_on_a_full_one_cell_backed_stack():
@@ -762,7 +762,7 @@ def test_superinstruction_fallback_keeps_underflow_and_transient_overflow(source
         context.data = DataStack(initial, memory=runtime.memory,
                                  floor=empty - 8, empty_pointer=empty)
     result = _compare(runtimes, "RUN", require_native=False)
-    assert result["error"][0] in (StackUnderflow, StackOverflow)
+    assert result["error"][0] is ForthAbort
 
 
 def test_superinstruction_materializes_missing_transient_stack_page_on_reference_path():
@@ -961,7 +961,7 @@ def test_native_prefix_stops_before_a_fault_continuation_without_consuming_it():
                          20, fpcsr=0x91)
     # No machine routine ran and no tile state was passed, so there is
     # neither a machine record nor tile state.
-    assert result == (1, 1, 1, 2040, slot, 1, [], 0, 0x91, None, None)
+    assert result == (1, 1, 1, 2040, slot, 1, [], 0, 0x91, None, None, 2040, slot)
     assert int.from_bytes(page[2040:2048], "little") == 17
     assert int.from_bytes(page[slot:slot + 8], "little") == raw
     assert continuations == {slot: (frame, raw)}
@@ -971,7 +971,7 @@ def test_native_prefix_stops_before_a_fault_continuation_without_consuming_it():
     # Neither its backing bytes nor its typed metadata may be retired.
     before = bytes(page)
     assert program.run(1, 1, (0, 2048, 2040), returns, continuations,
-                       20, fpcsr=0x91) == (1, 1, 0, 2040, slot, 1, [], 0, 0x91, None, None)
+                       20, fpcsr=0x91) == (1, 1, 0, 2040, slot, 1, [], 0, 0x91, None, None, 2040, slot)
     assert bytes(page) == before
     assert continuations[slot][0] is frame
 
@@ -1065,7 +1065,7 @@ def test_dynamic_call_return_stack_overflow_keeps_consumed_execution_token():
         context.returns = ReturnStack(memory=runtime.memory,
                                      floor=empty - 8, empty_pointer=empty)
     result = _compare(runtimes, "RUN")
-    assert result["error"][0] is StackOverflow
+    assert result["error"][0] is ForthAbort
     assert result["data"] == ()
 
 

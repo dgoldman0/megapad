@@ -6,10 +6,9 @@ import pytest
 
 from shared import scalar_fp
 from shared.cells import MASK64, TRUE
-from simulator.errors import ExecutionError
+from simulator.errors import ExecutionError, ForthAbort
 from simulator.platform import create_address_space
 from simulator.runtime import MegaForthRuntime
-from simulator.stacks import StackUnderflow
 
 
 def test_rich_terminal_and_geometry_words_extend_the_core_append_only() -> None:
@@ -74,6 +73,9 @@ def test_rich_terminal_and_geometry_words_extend_the_core_append_only() -> None:
         b"#TASKS",
         b"IPI-PENDING",
         b"QUIT",
+        b"STACK-FLOOR!",
+        b"STACK-BOUNDS@",
+        b"STACK-FAULT-BASE",
     )
     assert len(runtime.dictionary.words) == 380 + len(frontier)
     words = runtime.dictionary.words[:-len(frontier)]
@@ -202,9 +204,10 @@ def test_double_rotation_matches_bios_stack_order_and_refuses_underflow() -> Non
     short = runtime.new_context()
     for value in (1, 2, 3, 4, 5):
         short.data.push(value)
-    with pytest.raises(StackUnderflow, match="data stack underflow"):
+    with pytest.raises(ForthAbort, match="data stack underflow"):
         runtime.execute("2ROT", context=short)
-    assert short.data.snapshot() == (1, 2, 3, 4, 5)
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
+    assert short.data.snapshot() == ()
 
 
 @pytest.mark.parametrize(
@@ -236,10 +239,11 @@ def test_roll_consumes_its_offset_before_a_guarded_underflow() -> None:
     context.data.push(99)
     context.data.push(2)
 
-    with pytest.raises(StackUnderflow, match="data stack underflow"):
+    with pytest.raises(ForthAbort, match="data stack underflow"):
         runtime.execute("ROLL", context=context)
 
-    assert context.data.snapshot() == (99,)
+    assert b"*** DATA STACK UNDERFLOW @" in runtime.drain_uart_output()
+    assert context.data.snapshot() == ()
 
 
 def test_allocator_logic_words_use_full_width_cells_and_signed_less_than() -> None:

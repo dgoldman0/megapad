@@ -28,7 +28,7 @@ from simulator.timer import HostedTimerService
 # span a native session's quantum already runs without returning. At 8,192
 # steps the return itself was a fifth to a third of a compute-bound run.
 UNQUANTIZED_NATIVE_INTERVAL_STEPS = 65536
-SEMANTIC_API_VERSION = 18
+SEMANTIC_API_VERSION = 19
 
 
 def load_native_extension(*, required: bool):
@@ -448,6 +448,8 @@ class NativeExecutor:
             and type(runtime.timer) is HostedTimerService
             and type(context.data) is DataStack
             and type(context.returns) is ReturnStack
+            and not context.data._reserve_active
+            and not context.returns._reserve_active
             and context.data._memory is runtime.memory
             and context.returns._memory is runtime.memory
             and type(meter) is rt._StepMeter
@@ -643,7 +645,8 @@ class NativeExecutor:
             disk,
         )
         (xt, resumed_ip, steps, data_pointer, return_pointer, cookie,
-         updates, pointer_captures, fpcsr, machine, tile_result) = result
+         updates, pointer_captures, fpcsr, machine, tile_result,
+         data_min, return_min) = result
         # Publish the completed prefix before clocks, profiling, fallback or
         # any host observer can see the native interval's boundary.
         self.scalar_float._fpcsr = fpcsr
@@ -673,7 +676,9 @@ class NativeExecutor:
                     continuation, raw
                 )
         data._pointer = data_pointer
+        data.note_min_pointer(data_min)
         returns._pointer = return_pointer
+        returns.note_min_pointer(return_min)
         returns._continuation_cookie = cookie
         if pointer_captures:
             returns._pointer_capture_generation += pointer_captures

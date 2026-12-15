@@ -112,7 +112,10 @@ def test_facade_reports_semantic_work_without_hardware_statistics() -> None:
         assert status["batch_unit"] == "semantic_boundary"
         assert status["batches"] == 1
         assert status["external_events_applied"] == 0
-        assert status["simulator"] == {
+        sim_status = dict(status["simulator"])
+        stack_peaks = sim_status.pop("stack_peaks")
+        assert "core0_foreground" in stack_peaks
+        assert sim_status == {
             "booted": True,
             "suspended": True,
             "semantic_steps": result["semantic_steps"],

@@ -168,7 +168,8 @@ class TestGridCellsForth(_KDOSTestBase):
         self.assertEqual(position, len(program))
         self.assertTrue(system.cpu.halted, "GRID_CELLS source-load watchdog exceeded")
         for diagnostic in (b" ? (not found)", b"Dictionary full", b"dictionary overflow",
-                           b"Stack underflow", b"Stack overflow", b"Return stack overflow",
+                           b"*** DATA STACK OVERFLOW", b"*** DATA STACK UNDERFLOW",
+                           b"*** RETURN STACK OVERFLOW", b"*** RETURN STACK UNDERFLOW",
                            b"nested definition", b"branch out of range", b"control-flow",
                            b"*** BUS FAULT", b"*** PRIVILEGE FAULT"):
             self.assertNotIn(diagnostic, raw)

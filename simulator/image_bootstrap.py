@@ -35,10 +35,12 @@ from shared.storage import (
     STORAGE_STATUS_PRESENT,
     STORAGE_UNIT_TABLE,
 )
+from simulator.cores import STACK_ZONE_BYTES
 from simulator.errors import SimulatorError, StepBudgetExceeded
 from simulator.memory import SparseAddressSpace
 from simulator.runtime import CreatedDefinition, DirectiveDefinition, MegaForthRuntime
 from simulator.source_acceleration import install_kdos_source_accelerators
+from simulator.stacks import STACK_RESERVE
 from simulator import storage as storage_service
 
 if TYPE_CHECKING:
@@ -49,7 +51,8 @@ if TYPE_CHECKING:
 _FORTH_FILE_TYPE = 3
 _AUTOEXEC_INVOCATION = b"_AUTOEXEC-RUN"
 _EVALUATE_BUFFER_BYTES = 256
-_FSLOAD_RETURN_STACK_RESERVE = 128
+# 128-byte BIOS FSLOAD headroom plus 128-byte STACK-RESERVE (bios.asm).
+_FSLOAD_RETURN_STACK_RESERVE = 256
 _SESSION_ENTRY = b"_SIMULATOR-SESSION-ENTRY"
 _SESSION_ROOT = b"_SIMULATOR-SESSION-ROOT"
 _SESSION_ROOT_SOURCE = (
@@ -235,14 +238,24 @@ def prepare_image_bootstrap(
     # The file as the BIOS reads it is part of the boot's identity.
     runtime.boot_file = bytes(source)
     prepared_source = blank_terminal_autoexec_invocation(source)
-    semantic_steps = _evaluate_checked_source(
-        runtime,
-        source=prepared_source,
-        source_name=boot_file.name.decode("ascii", errors="backslashreplace"),
-        evaluator_xt=checked.xt,
-        finish_xt=finish.xt,
-        line_address=eval_line.body_address,
+    fsload_rs_floor = max(
+        runtime.stack_bounds(runtime.main_context)[2],
+        runtime.main_context.data.empty_pointer
+        + boot_file.transfer_bytes
+        + STACK_RESERVE,
     )
+    previous_rs_floor = runtime.set_foreground_return_floor(fsload_rs_floor)
+    try:
+        semantic_steps = _evaluate_checked_source(
+            runtime,
+            source=prepared_source,
+            source_name=boot_file.name.decode("ascii", errors="backslashreplace"),
+            evaluator_xt=checked.xt,
+            finish_xt=finish.xt,
+            line_address=eval_line.body_address,
+        )
+    finally:
+        runtime.set_foreground_return_floor(previous_rs_floor)
     autoexec = runtime.find(_AUTOEXEC_INVOCATION)
     if autoexec is None:
         raise ImageBootstrapError("KDOS did not publish its autoexec entry")
@@ -448,8 +461,20 @@ def _read_checked(
 def _require_fsload_capacity(runtime: MegaForthRuntime, byte_count: int) -> None:
     scratch = runtime.main_context.data.empty_pointer
     return_limit = (
-        runtime.main_context.returns.empty_pointer - _FSLOAD_RETURN_STACK_RESERVE
+        runtime.main_context.returns.pointer - _FSLOAD_RETURN_STACK_RESERVE
     )
+    if runtime._cores is not None:
+        zone_cap = runtime.main_context.returns.empty_pointer - STACK_ZONE_BYTES
+        if zone_cap < return_limit:
+            return_limit = zone_cap
+        for core in range(1, runtime._cores.full_cores):
+            if runtime._cores.job(core):
+                worker_cap = (
+                    runtime.main_context.returns.empty_pointer
+                    - (core + 1) * STACK_ZONE_BYTES
+                )
+                if worker_cap < return_limit:
+                    return_limit = worker_cap
     if scratch > return_limit or byte_count > return_limit - scratch:
         raise ImageBootstrapError(
             "MP64FS boot source exceeds the BIOS-compatible Bank-0 load buffer"

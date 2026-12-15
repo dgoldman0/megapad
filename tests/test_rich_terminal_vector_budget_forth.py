@@ -85,8 +85,10 @@ class TestVectorBudgetForth(_KDOSTestBase):
         self.assertEqual(position, len(program), "vector budget source was not fully fed")
         self.assertTrue(system.cpu.halted, "vector budget source-load watchdog exceeded")
         for diagnostic in (
-            " ? (not found)", "Dictionary full", "Stack underflow",
-            "Stack overflow", "*** BUS FAULT", "*** PRIVILEGE FAULT",
+            " ? (not found)", "Dictionary full",
+            "*** DATA STACK OVERFLOW", "*** DATA STACK UNDERFLOW",
+            "*** RETURN STACK OVERFLOW", "*** RETURN STACK UNDERFLOW",
+            "*** BUS FAULT", "*** PRIVILEGE FAULT",
         ):
             self.assertNotIn(diagnostic, decoded)
         # VECTOR needs a positive budget at least one line's points; without

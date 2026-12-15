@@ -6,6 +6,7 @@ import pytest
 pytest.importorskip("_megaforth_native")
 
 from shared.cells import MASK64
+from simulator.errors import ForthAbort
 from simulator.memory import AddressClass, MMIO_BASE
 from simulator.stacks import StackUnderflow
 from tests.simulator.test_native_execution import _compare, _runtimes
@@ -134,7 +135,7 @@ def test_bulk_underflow_retains_reference_operand_consumption(operation, count):
     for available in range(count):
         result = _compare(_runtimes(b": RUN " + operation + b" ;"), "RUN",
                           inputs=tuple(range(available)), require_native=False)
-        assert result["error"][0] is StackUnderflow
+        assert result["error"][0] is ForthAbort
         assert result["data"] == ()
         assert result["counted_steps"] == 2
 

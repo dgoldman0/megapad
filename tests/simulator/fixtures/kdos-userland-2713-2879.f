@@ -15,9 +15,10 @@
 \
 \    System RAM (Bank 0, 1 MiB):
 \      0x00000 .. dict_free   BIOS code + dictionary
-\      dict_free .. kernel-data-end  topology-sized CRC owner records
+\      dict_free .. kernel-data-end  topology-sized CRC owner and stack-fault records
 \      kernel-data-end .. ~0x7F000   KDOS dictionary + system heap
-\      0x80000 .. 0xFFFFF     Stacks (data + return)
+\      0x80000 downward       Data stack (grows down toward heap floor)
+\      0x100000 downward      Return stack (0xF0000..0x100000 with workers)
 \
 \    External RAM (capacity reported by hardware, at EXT-MEM-BASE):
 \      EXT-MEM-BASE .. U-DICT-BASE           kernel/loader objects made earlier

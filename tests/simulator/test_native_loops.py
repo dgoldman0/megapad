@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("_megaforth_native")
 
 from shared.cells import MASK64, TRUE
-from simulator.errors import StepBudgetExceeded
+from simulator.errors import ForthAbort, StepBudgetExceeded
 from simulator.ir import Loop, PlusLoop, Return, Unloop
 from simulator.runtime import YieldedExecution
 from simulator.stacks import DataStack, ReturnStack, ReturnStackShapeError, StackOverflow
@@ -66,8 +66,8 @@ def test_loop_shape_fault_preserves_python_operand_consumption(operation):
     for runtime in runtimes:
         runtime.define_colon("RUN", (operation, Return()))
     observed = _compare(runtimes, "RUN", inputs=(17,), require_native=False)
-    assert observed["error"] is not None
-    assert observed["data"] == (() if isinstance(operation, PlusLoop) else (17,))
+    assert observed["error"][0] is ForthAbort
+    assert observed["data"] == ()
 
 
 @pytest.mark.parametrize("capacity", [1, 2])
@@ -80,7 +80,7 @@ def test_do_overflow_keeps_partial_limit_push(capacity, opener):
         context.returns = ReturnStack(memory=runtime.memory,
                                      floor=empty - capacity * 8, empty_pointer=empty)
     observed = _compare(runtimes, "RUN")
-    assert observed["error"][0] is StackOverflow
+    assert observed["error"][0] is ForthAbort
     assert observed["data"] == ()
 
 
@@ -104,8 +104,10 @@ def test_index_output_overflow_keeps_the_loop_frame_and_backed_bytes():
         context.data = DataStack(memory=runtime.memory,
                                  floor=empty - 16, empty_pointer=empty)
     observed = _compare(runtimes, "RUN")
-    assert observed["error"][0] is StackOverflow
-    assert observed["data"] == (17, 18)
+    assert observed["error"][0] is ForthAbort
+    assert observed["data"] == ()
+    assert runtimes[0].memory.read64(empty - 8) == 17
+    assert runtimes[0].memory.read64(empty - 16) == 18
 
 
 def test_loop_return_pointer_restore_observes_retained_cells():

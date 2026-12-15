@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from simulator import tacc as tacc_service
 from simulator.errors import ExecutionError, ForthAbort
-from simulator.stacks import DataStack, ReturnStack
+from simulator.stacks import STACK_RESERVE, DataStack, ReturnStack
 from simulator.tile import HostedTileService
 
 if TYPE_CHECKING:
@@ -101,6 +101,8 @@ class HostedCores:
         # Each worker's job between its turns; core 0's suspension is the
         # host's (MegaForthRuntime._suspended_execution).
         self._suspensions: list[object | None] = [None] * full_cores
+        self._peak_ds = [0] * full_cores
+        self._peak_rs = [0] * full_cores
         self._full_mask = (1 << full_cores) - 1
         bank0 = runtime._bank0
         self._zone_tops = [stack_zone_top(bank0, core) for core in range(full_cores)]
@@ -643,6 +645,29 @@ class HostedCores:
             self.apply_wakes()
         return rounds
 
+    def _record_worker_peaks(self, core: int, context) -> None:
+        if context is None:
+            return
+        if context.data.peak_depth > self._peak_ds[core]:
+            self._peak_ds[core] = context.data.peak_depth
+        if context.returns.peak_depth > self._peak_rs[core]:
+            self._peak_rs[core] = context.returns.peak_depth
+
+    def peak_depths(self) -> dict[int, dict[str, int]]:
+        result: dict[int, dict[str, int]] = {}
+        usable_cells = (WORKER_DATA_BELOW_TOP - STACK_RESERVE) // 8
+        for core in range(1, self.full_cores):
+            suspended = self._suspensions[core]
+            if suspended is not None:
+                self._record_worker_peaks(core, suspended.context)
+            result[core] = {
+                "ds_peak_cells": self._peak_ds[core],
+                "rs_peak_cells": self._peak_rs[core],
+                "ds_capacity_cells": usable_cells,
+                "rs_capacity_cells": usable_cells,
+            }
+        return result
+
     # -- the worker loop -----------------------------------------------------
 
     def _context(self, core: int):
@@ -652,17 +677,20 @@ class HostedCores:
 
         memory = self.runtime.memory
         top = self._zone_tops[core]
+        zone_base = top - STACK_ZONE_BYTES
         data_top = top - WORKER_DATA_BELOW_TOP
         return ExecutionContext(
             data=DataStack(
                 memory=memory,
-                floor=top - STACK_ZONE_BYTES,
+                floor=zone_base + STACK_RESERVE,
                 empty_pointer=data_top,
+                backing_floor=zone_base,
             ),
             returns=ReturnStack(
                 memory=memory,
-                floor=data_top,
+                floor=data_top + STACK_RESERVE,
                 empty_pointer=top,
+                backing_floor=data_top,
             ),
         )
 
@@ -676,6 +704,7 @@ class HostedCores:
         meter = None
         before = 0
         ended = False
+        active_context = None
         try:
             self.take_signals(core)
             budget = scheduler.turn_left
@@ -696,9 +725,10 @@ class HostedCores:
                         f"core {core}'s job 0x{xt:016x} is not a live "
                         "execution token"
                     ) from None
+                active_context = self._context(core)
                 suspended = runtime._execute_guarded(
                     word,
-                    self._context(core),
+                    active_context,
                     meter,
                     allow_idle=True,
                     quantum_steps=budget,
@@ -707,6 +737,7 @@ class HostedCores:
             else:
                 meter = prior.meter
                 before = meter.steps
+                active_context = prior.context
                 self._suspensions[core] = None
                 suspended = runtime._resume_scheduled(prior, budget)
         except ForthAbort:
@@ -714,6 +745,7 @@ class HostedCores:
             # reported; the QUIT-XT! callback ran on the job's stacks.
             suspended = None
         finally:
+            self._record_worker_peaks(core, active_context)
             if not ended:
                 if meter is not None:
                     scheduler.account(meter.steps - before)

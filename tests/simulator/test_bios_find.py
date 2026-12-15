@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from shared.cells import MASK64
+from simulator.errors import ForthAbort
 from simulator.ir import Call, Return
 from simulator.memory import AddressClass, UnmappedAddressError
 from simulator.runtime import ColonDefinition, ExecutionContext, MegaForthRuntime
@@ -211,11 +212,13 @@ def test_find_bounded_result_capacity_is_checked_after_lookup_without_mutation()
     )
     context.data.push(address)
 
-    with pytest.raises(StackOverflow):
+    with pytest.raises(ForthAbort):
         runtime.execute("FIND", context=context)
 
-    assert context.data.snapshot() == (address,)
+    assert b"*** DATA STACK OVERFLOW @" in runtime.drain_uart_output()
+    assert context.data.snapshot() == ()
     assert context.returns.snapshot() == ()
+    assert runtime.memory.read64(0x800) == address
 
 
 def test_find_payload_fault_precedes_bounded_result_capacity_fault() -> None:

@@ -4,6 +4,7 @@ import pytest
 pytest.importorskip("_megaforth_native")
 
 from shared.cells import MASK64
+from simulator.errors import ForthAbort
 from simulator.ir import Branch, Call, Literal, Return
 from simulator.memory import AddressClass
 from simulator.stacks import DataStack, StackOverflow
@@ -69,8 +70,9 @@ def test_fetch_fusion_cannot_omit_the_address_push_overflow():
         empty = context.data.empty_pointer
         context.data = DataStack(memory=runtime.memory, floor=empty - 8, empty_pointer=empty)
     observed = _compare(runtimes, "RUN", inputs=(17,), require_native=False)
-    assert observed["error"][0] is StackOverflow
-    assert observed["data"] == (17,)
+    assert observed["error"][0] is ForthAbort
+    assert observed["data"] == ()
+    assert runtimes[0].memory.read64(empty - 8) == 17
 
 
 @pytest.mark.parametrize("fetch", FETCHES)

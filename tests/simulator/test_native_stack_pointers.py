@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("_megaforth_native")
 
 from simulator import native_execution
-from simulator.errors import ExecutionError
+from simulator.errors import ExecutionError, ForthAbort
 from simulator.runtime import ExecutionResult, YieldedExecution
 from simulator.stacks import DataStack, StackOverflow
 from tests.simulator.test_native_execution import _compare, _runtimes
@@ -36,8 +36,8 @@ def test_pointer_push_overflow_keeps_rp_capture_before_the_fault(operation):
         empty = context.data.empty_pointer
         context.data = DataStack((17,), memory=runtime.memory, floor=empty - 8, empty_pointer=empty)
     result = _compare(runtimes, "RUN", require_native=False)
-    assert result["error"][0] is StackOverflow
-    assert result["host_control_fault"] == ("StackOverflow" if operation == b"RP@" else None)
+    assert result["error"][0] is ForthAbort
+    assert result["host_control_fault"] == ("ForthAbort" if operation == b"RP@" else None)
     assert result["reusable"] is (operation != b"RP@")
 
 

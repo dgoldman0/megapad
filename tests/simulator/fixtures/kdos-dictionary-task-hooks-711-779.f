@@ -18,11 +18,15 @@
 
 ' _KDOS-DICT-FAULT DICT-FAULT-XT!
 
-\ BIOS instruction-fault handlers call this hook with a standard throw code:
-\ -21 illegal instruction, -23 alignment fault, -10 divide by zero.  Inside a
-\ CATCH the fault unwinds like any THROW.  Outside one, return so BIOS reports
-\ the fault and recovers the prompt or worker core.
+\ BIOS fault handlers call this hook with a standard throw code:
+\ -21 illegal instruction, -23 alignment fault, -10 divide by zero,
+\ -3 data stack overflow, -4 data stack underflow, -5 return stack overflow,
+\ -6 return stack underflow.  Inside a CATCH, -3/-4/-5/-10/-21/-23 unwind
+\ like any THROW.  Return stack underflow (-6) returns without throwing
+\ because the CATCH frames above RS_TOP have already been popped; BIOS
+\ reports the fault and recovers the prompt or worker core.
 : _KDOS-FAULT  ( code -- )
+    DUP -6 = IF DROP EXIT THEN
     HANDLER @ IF THROW THEN DROP ;
 
 ' _KDOS-FAULT FAULT-XT!
