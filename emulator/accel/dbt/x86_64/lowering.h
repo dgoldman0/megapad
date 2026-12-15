@@ -25,9 +25,12 @@ inline constexpr uint64_t NATIVE_BLOCK_COMPLETED_INSTRUCTION_MASK =
 inline constexpr uint8_t NATIVE_BLOCK_EXIT_INTERRUPT = uint8_t{1} << 0;
 inline constexpr uint8_t NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN =
     uint8_t{1} << 1;
+inline constexpr uint8_t NATIVE_BLOCK_EXIT_STACK_FAULT =
+    uint8_t{1} << 2;
 inline constexpr uint64_t NATIVE_BLOCK_EXIT_KNOWN_FLAGS =
     NATIVE_BLOCK_EXIT_INTERRUPT |
-    NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN;
+    NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN |
+    NATIVE_BLOCK_EXIT_STACK_FAULT;
 
 // CPU ownership ends at this layout description. The x86-64 backend receives
 // only the displacements it needs and never depends on the mixed CPUState
@@ -48,6 +51,10 @@ struct CoreStateLayout {
     int32_t icache_undo_count = -1;
     int32_t icache_undo_hits = -1;
     int32_t icache_undo_misses = -1;
+    int32_t ds_floor = -1;
+    int32_t ds_top = -1;
+    int32_t rs_floor = -1;
+    int32_t rs_top = -1;
 
     CoreStateLayout() noexcept {
         registers.fill(-1);
@@ -63,6 +70,7 @@ struct BlockView {
     std::size_t instruction_count = 0;
     uint8_t psel = 0;
     uint8_t spsel = 0;
+    uint8_t dssel = 14;
 };
 
 // A region owns no references beyond its two caller-retained block views.

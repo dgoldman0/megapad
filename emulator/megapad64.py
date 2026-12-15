@@ -80,6 +80,12 @@ CSR_IPIACK      = 0x23  # Write: acknowledge IPI from core N
 CSR_IVEC_ID     = 0x24  # Current interrupt vector ID
 CSR_TRAP_ADDR   = 0x25  # Faulting address
 CSR_WAKE_MS     = 0x26  # RTC uptime (ms) at which IDL ends; 0 = none
+CSR_DS_FLOOR    = 0x27  # Data-stack lower bound (inclusive, full cores)
+CSR_DS_TOP      = 0x28  # Data-stack upper bound (inclusive, full cores)
+CSR_RS_FLOOR    = 0x29  # Return-stack lower bound (inclusive, full cores)
+CSR_RS_TOP      = 0x2A  # Return-stack upper bound (inclusive, full cores)
+CSR_STK_STATUS  = 0x2B  # RO: [4]=ACTIVE, [3:0]=last stack-fault cause
+CSR_DSSEL       = 0x2C  # Data-stack register selector (5-bit, reset 14)
 # Strided / 2D tile addressing CSRs (§2.5)
 CSR_TSTRIDE_R   = 0x40   # Row stride in bytes
 CSR_TSTRIDE_C   = 0x41   # Column stride in bytes (reserved)
@@ -165,6 +171,7 @@ IVEC_BUS_FAULT      = 0x05
 IVEC_SW_TRAP        = 0x06
 IVEC_TIMER          = 0x07
 IVEC_IPI            = 0x08  # Inter-processor interrupt
+IVEC_STACK_FAULT    = 0x0B  # Hardware stack-bounds fault (vector 11)
 IVEC_PRIV_FAULT     = 0x0F  # Privilege violation (vector 15)
 
 # Privilege model — STRIPPED.  The hardware user mode conflicted with

@@ -216,6 +216,11 @@ void X86_64BlockEmitter::compare_r9_immediate(uint64_t value) {
     bytes({0x49, 0x39, 0xC1}); // cmp r9, rax
 }
 
+void X86_64BlockEmitter::cmp_rax_core(int32_t displacement) {
+    bytes({0x48, 0x3B, 0x87}); // cmp rax, qword ptr [rdi + disp32]
+    i32(displacement);
+}
+
 void X86_64BlockEmitter::add_exit_flags(uint8_t flags) {
     bytes({0x41, 0x83, 0xCA, flags});
 }

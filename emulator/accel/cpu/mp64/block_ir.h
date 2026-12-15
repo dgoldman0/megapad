@@ -13,6 +13,7 @@ enum class BlockExitReason : uint8_t {
     INSTRUCTION_LIMIT,
     INTERRUPT_BOUNDARY,
     TIMING_BOUNDARY,
+    STACK_FAULT,
 };
 
 // Shared result of portable or generated MP64 block execution. Generated
@@ -23,14 +24,15 @@ struct BlockExit {
     uint64_t completed_cycles = 0;
     uint32_t completed_instructions = 0;
     BlockExitReason reason = BlockExitReason::NOT_EXECUTED;
-    uint8_t reserved[3]{};
+    uint8_t fault_instruction_cycles = 0;
+    uint8_t reserved[2]{};
 
     constexpr bool executed() const noexcept {
         return reason != BlockExitReason::NOT_EXECUTED;
     }
 
     constexpr bool valid() const noexcept {
-        if (reason > BlockExitReason::TIMING_BOUNDARY)
+        if (reason > BlockExitReason::STACK_FAULT)
             return false;
         if (!executed()) {
             return

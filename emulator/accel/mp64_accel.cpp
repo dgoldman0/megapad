@@ -159,6 +159,8 @@ enum CSR {
     CSR_TACC_STATUS=0x1D, CSR_TACC_CTL=0x1E,
     CSR_COREID=0x20, CSR_NCORES=0x21, CSR_MBOX=0x22, CSR_IPIACK=0x23,
     CSR_IVEC_ID=0x24, CSR_TRAP_ADDR=0x25, CSR_WAKE_MS=0x26,
+    CSR_DS_FLOOR=0x27, CSR_DS_TOP=0x28, CSR_RS_FLOOR=0x29, CSR_RS_TOP=0x2A,
+    CSR_STK_STATUS=0x2B, CSR_DSSEL=0x2C,
     CSR_MEGAPAD_SZ=0x30, CSR_CPUID=0x31,
     CSR_TSTRIDE_R=0x40, CSR_TSTRIDE_C=0x41,
     CSR_TTILE_H=0x42, CSR_TTILE_W=0x43,
@@ -178,6 +180,7 @@ enum CSR {
 enum IVEC {
     IVEC_RESET=0, IVEC_NMI, IVEC_ILLEGAL_OP, IVEC_ALIGN_FAULT,
     IVEC_DIV_ZERO, IVEC_BUS_FAULT, IVEC_SW_TRAP, IVEC_TIMER, IVEC_IPI,
+    IVEC_STACK_FAULT = 11,
     IVEC_PRIV_FAULT = 15
 };
 
@@ -2198,6 +2201,7 @@ struct CPUState {
     uint8_t  psel;          // PC register index
     uint8_t  xsel;          // X register index
     uint8_t  spsel;         // SP register index
+    uint8_t  dssel = 14;    // Data-stack register index (full cores)
 
     // Flags (1 bit each, stored as bytes for speed)
     uint8_t flag_z, flag_c, flag_n, flag_v;
@@ -2246,6 +2250,15 @@ struct CPUState {
     uint64_t trap_addr;
     // Full cores only: the RTC uptime (ms) at which IDL ends; 0 = none.
     uint64_t wake_ms = 0;
+    // Full cores only: hardware stack-bounds CSRs (0x27-0x2B) and previous-
+    // boundary snapshots of R[dssel] and R[spsel].
+    uint64_t ds_floor = 0;
+    uint64_t ds_top = ~uint64_t{0};
+    uint64_t rs_floor = 0;
+    uint64_t rs_top = ~uint64_t{0};
+    uint8_t  stk_status = 0;
+    uint64_t prev_ds = 0;
+    uint64_t prev_rs = 0;
 
     // External flags
     uint8_t  ef_flags;
@@ -2563,6 +2576,7 @@ struct CPUState {
             DecodedInstruction,
             SINGLE_CORE_BLOCK_MAX_INSTRUCTIONS>
             instructions{};
+        uint8_t dssel = 14;
         HostExecutableCode native_code;
     };
     static_assert(
@@ -2581,6 +2595,7 @@ struct CPUState {
         bool valid = false;
         uint8_t psel = 0;
         uint8_t spsel = 0;
+        uint8_t dssel = 14;
         uint8_t identity_size = 0;
         uint32_t validated_identity_epoch = 0;
         uint64_t address = 0;
@@ -2594,7 +2609,9 @@ struct CPUState {
         uint8_t target_identity_size = 0;
         uint8_t target_instruction_count = 0;
         uint8_t target_full_cycle_count = 0;
-        uint8_t reserved = 0;
+        uint8_t target_dssel = 14;
+        uint16_t target_extra_cycle_mask = 0;
+        uint16_t target_two_extra_cycle_mask = 0;
         uint32_t target_validated_identity_epoch = 0;
         uint64_t target_address = 0;
         std::array<uint8_t, ICACHE_LINE_BYTES> target_identity{};
@@ -2733,6 +2750,7 @@ struct CPUState {
     X(uint8_t, psel) \
     X(uint8_t, xsel) \
     X(uint8_t, spsel) \
+    X(uint8_t, dssel) \
     X(uint8_t, flag_z) \
     X(uint8_t, flag_c) \
     X(uint8_t, flag_n) \
@@ -2765,6 +2783,13 @@ struct CPUState {
     X(uint64_t, ivec_id) \
     X(uint64_t, trap_addr) \
     X(uint64_t, wake_ms) \
+    X(uint64_t, ds_floor) \
+    X(uint64_t, ds_top) \
+    X(uint64_t, rs_floor) \
+    X(uint64_t, rs_top) \
+    X(uint8_t, stk_status) \
+    X(uint64_t, prev_ds) \
+    X(uint64_t, prev_rs) \
     X(uint8_t, ef_flags) \
     X(bool, halted) \
     X(bool, idle) \
@@ -4609,6 +4634,14 @@ static std::unique_ptr<CPUState> make_cpu_state(
     state->icache_valid.fill(0);
     state->icache_hits = 0;
     state->icache_misses = 0;
+    state->dssel = 14;
+    state->ds_floor = 0;
+    state->ds_top = ~uint64_t{0};
+    state->rs_floor = 0;
+    state->rs_top = ~uint64_t{0};
+    state->stk_status = 0;
+    state->prev_ds = 0;
+    state->prev_rs = 0;
     state->crc_acc = 0xFFFFFFFF;
     state->crc_mode = 0;
     state->gf_prime_sel = 0;
@@ -8385,6 +8418,62 @@ static void tacc_control_write(
     }
 }
 
+static inline bool stack_bounds_active(const CPUState& s) noexcept {
+    return s.profile == CoreProfile::FULL && ((s.stk_status & 0x10U) != 0);
+}
+
+static inline bool stack_pointers_in_bounds(const CPUState& s) noexcept {
+    if (s.profile != CoreProfile::FULL)
+        return true;
+    const uint64_t ds_cur = s.regs[s.dssel & 0x1F];
+    const uint64_t rs_cur = s.regs[s.spsel & 0x1F];
+    return
+        ds_cur >= s.ds_floor && ds_cur <= s.ds_top &&
+        rs_cur >= s.rs_floor && rs_cur <= s.rs_top;
+}
+
+static inline uint64_t clamp_rs_for_stack_fault(const CPUState& s) noexcept {
+    const uint64_t sp_val = s.regs[s.spsel & 0x1F];
+    const uint64_t lo = (s.rs_floor >= 8U) ? (s.rs_floor - 8U) : uint64_t{0};
+    if (sp_val > s.rs_top)
+        return s.rs_top;
+    if (sp_val < lo)
+        return lo;
+    return sp_val;
+}
+
+static inline bool check_stack_bounds_boundary(CPUState& s) noexcept {
+    if (s.profile != CoreProfile::FULL)
+        return false;
+    const uint64_t ds_cur = s.regs[s.dssel & 0x1F];
+    const uint64_t rs_cur = s.regs[s.spsel & 0x1F];
+    const bool ds_in = (ds_cur >= s.ds_floor) && (ds_cur <= s.ds_top);
+    const bool rs_in = (rs_cur >= s.rs_floor) && (rs_cur <= s.rs_top);
+    const bool ds_changed = (ds_cur != s.prev_ds);
+    const bool rs_changed = (rs_cur != s.prev_rs);
+    s.prev_ds = ds_cur;
+    s.prev_rs = rs_cur;
+
+    if ((s.stk_status & 0x10U) != 0) {
+        if (ds_in && rs_in)
+            s.stk_status &= static_cast<uint8_t>(~0x10U);
+        return false;
+    }
+
+    const uint8_t cause = static_cast<uint8_t>(
+        ((ds_changed && (ds_cur < s.ds_floor)) ? 0x01U : 0U) |
+        ((ds_changed && (ds_cur > s.ds_top))   ? 0x02U : 0U) |
+        ((rs_changed && (rs_cur < s.rs_floor)) ? 0x04U : 0U) |
+        ((rs_changed && (rs_cur > s.rs_top))   ? 0x08U : 0U));
+    if (cause == 0)
+        return false;
+
+    s.stk_status = static_cast<uint8_t>(0x10U | cause);
+    s.trap_addr = ((cause & 0x0CU) != 0) ? rs_cur : ds_cur;
+    s.regs[s.spsel & 0x1F] = clamp_rs_for_stack_fault(s);
+    return true;
+}
+
 static uint64_t csr_read(CPUState& s, int addr) {
     switch (addr) {
         case CSR_FLAGS:     return flags_pack(s);
@@ -8427,6 +8516,18 @@ static uint64_t csr_read(CPUState& s, int addr) {
         case CSR_TRAP_ADDR: return s.trap_addr;
         case CSR_WAKE_MS:
             return s.profile == CoreProfile::FULL ? s.wake_ms : 0;
+        case CSR_DS_FLOOR:
+            return s.profile == CoreProfile::FULL ? s.ds_floor : 0;
+        case CSR_DS_TOP:
+            return s.profile == CoreProfile::FULL ? s.ds_top : 0;
+        case CSR_RS_FLOOR:
+            return s.profile == CoreProfile::FULL ? s.rs_floor : 0;
+        case CSR_RS_TOP:
+            return s.profile == CoreProfile::FULL ? s.rs_top : 0;
+        case CSR_STK_STATUS:
+            return s.profile == CoreProfile::FULL ? s.stk_status : 0;
+        case CSR_DSSEL:
+            return s.profile == CoreProfile::FULL ? s.dssel : 0;
         case CSR_MEGAPAD_SZ:return 64;
         case CSR_CPUID:     return 0x4D503634;  // "MP64"
         case CSR_TSTRIDE_R: return s.tstride_r;
@@ -8461,7 +8562,11 @@ static void csr_write(CPUState& s, int addr, uint64_t val) {
         case CSR_FLAGS:     flags_unpack(s, val & 0xFF); break;
         case CSR_PSEL:      s.psel = val & 0x1F; break;
         case CSR_XSEL:      s.xsel = val & 0x1F; break;
-        case CSR_SPSEL:     s.spsel = val & 0x1F; break;
+        case CSR_SPSEL:
+            s.spsel = val & 0x1F;
+            if (s.profile == CoreProfile::FULL)
+                s.prev_rs = s.regs[s.spsel];
+            break;
         case CSR_IVT_BASE:  s.ivt_base = val; break;
         case CSR_D:         s.d_reg = val & 0xFF; break;
         case CSR_DF:        s.flag_c = val & 1; break;
@@ -8500,6 +8605,30 @@ static void csr_write(CPUState& s, int addr, uint64_t val) {
         case CSR_WAKE_MS:
             if (s.profile == CoreProfile::FULL)
                 s.wake_ms = val;
+            break;
+        case CSR_DS_FLOOR:
+            if (s.profile == CoreProfile::FULL)
+                s.ds_floor = val;
+            break;
+        case CSR_DS_TOP:
+            if (s.profile == CoreProfile::FULL)
+                s.ds_top = val;
+            break;
+        case CSR_RS_FLOOR:
+            if (s.profile == CoreProfile::FULL)
+                s.rs_floor = val;
+            break;
+        case CSR_RS_TOP:
+            if (s.profile == CoreProfile::FULL)
+                s.rs_top = val;
+            break;
+        case CSR_STK_STATUS:
+            break;  // read-only
+        case CSR_DSSEL:
+            if (s.profile == CoreProfile::FULL) {
+                s.dssel = val & 0x1F;
+                s.prev_ds = s.regs[s.dssel];
+            }
             break;
         case CSR_TSTRIDE_R: s.tstride_r = val; break;
         case CSR_TSTRIDE_C: s.tstride_c = val; break;
@@ -14062,6 +14191,14 @@ private:
         state_->psel = 3;
         state_->xsel = 2;
         state_->spsel = 15;
+        state_->dssel = 14;
+        state_->ds_floor = 0;
+        state_->ds_top = ~uint64_t{0};
+        state_->rs_floor = 0;
+        state_->rs_top = ~uint64_t{0};
+        state_->stk_status = 0;
+        state_->prev_ds = 0;
+        state_->prev_rs = 0;
         state_->sw = 1;
         state_->d_reg = state_->q_out = state_->t_reg = state_->ef_flags = 0;
         state_->halted = state_->idle = false;
@@ -14086,12 +14223,16 @@ private:
         state_->regs[15] = root_slot;
         for (std::size_t index = 0; index < arguments.size(); ++index)
             state_->regs[4 + index] = arguments[index];
+        state_->prev_ds = state_->regs[state_->dssel];
+        state_->prev_rs = state_->regs[state_->spsel];
     }
 
     void restore_entry(const Entry& entry) noexcept {
         reset_controls();
         std::copy(entry.registers.begin(), entry.registers.end(), std::begin(state_->regs));
         flags_unpack(*state_, entry.flags);
+        state_->prev_ds = state_->regs[state_->dssel];
+        state_->prev_rs = state_->regs[state_->spsel];
     }
 
     void save_entry(Entry& entry, Entry::State state) noexcept {
@@ -14272,8 +14413,16 @@ static int step_one(
     const uint64_t start_pc = pc(s);
     s.instruction_fetch_fault = false;
     try {
-        return execute_one_instruction(
+        const int cycles = execute_one_instruction(
             s, cb, private_instruction_proof);
+        if (
+            cycles > 0 &&
+            s.ext_modifier == -1 &&
+            check_stack_bounds_boundary(s)
+        ) {
+            throw std::runtime_error("TRAP:STACK_FAULT");
+        }
+        return cycles;
     } catch (const std::runtime_error& error) {
         if (std::strncmp(error.what(), "TRAP:", 5) == 0) {
             s.ext_modifier = -1;
@@ -16080,6 +16229,8 @@ static int trap_id_from_runtime_error(const std::string& what) {
         return IVEC_PRIV_FAULT;
     if (what.find("BUS_FAULT") != std::string::npos)
         return IVEC_BUS_FAULT;
+    if (what.find("STACK_FAULT") != std::string::npos)
+        return IVEC_STACK_FAULT;
     return IVEC_ILLEGAL_OP;
 }
 
@@ -16262,7 +16413,7 @@ static void run_lockstep_core_round(
 static int pending_enabled_core_interrupt(
         const SystemState& system,
         const CPUState& core) {
-    if (core.halted || !core.flag_i)
+    if (core.halted || !core.flag_i || stack_bounds_active(core))
         return -1;
     if (system.shared_interrupts.ipi_line(core.core_id))
         return IVEC_IPI;
@@ -16284,7 +16435,7 @@ static bool idle_wake_due(
         bool take_interrupts) {
     if ((system.shared_interrupts.ipi_line(core.core_id) ||
          system.shared_timer.irq_pending) &&
-        (take_interrupts || !core.flag_i))
+        (take_interrupts || !core.flag_i || stack_bounds_active(core)))
         return true;
     if (core.core_id == 0 &&
         (system.shared_uart.rx_irq_request() ||
@@ -16315,7 +16466,7 @@ static bool unbounded_settlement_requires_python_interrupt(
     }
 
     for (const CPUState* core : system.execution_cores) {
-        if (core->halted || !core->flag_i)
+        if (core->halted || !core->flag_i || stack_bounds_active(*core))
             continue;
         // Unbounded settlement deliberately delivers the shared timer before
         // examining IPI lines. An idle core is eligible for that timer trap.
@@ -17340,6 +17491,8 @@ static void execute_cycle_interrupt_entry(
     // every visible stack/vector access through the resumable main bus.
     // The producer remains level asserted until guest software acknowledges
     // it; accepting an interrupt only masks IE and changes core-private state.
+    const uint64_t saved_prev_ds = core.prev_ds;
+    const uint64_t saved_prev_rs = core.prev_rs;
     sys_push64(
         core,
         callbacks,
@@ -17355,6 +17508,30 @@ static void execute_cycle_interrupt_entry(
         callbacks,
         core.ivt_base +
             static_cast<uint64_t>(interrupt_vector) * 8);
+    core.prev_ds = saved_prev_ds;
+    core.prev_rs = saved_prev_rs;
+    if (check_stack_bounds_boundary(core)) {
+        const uint64_t fault_prev_ds = core.prev_ds;
+        const uint64_t fault_prev_rs = core.prev_rs;
+        sys_push64(
+            core,
+            callbacks,
+            flags_pack(core) |
+                (static_cast<uint64_t>(core.priv_level) << 8));
+        sys_push64(core, callbacks, pc(core));
+        core.flag_i = 0;
+        core.priv_level = 0;
+        core.idle = false;
+        core.ivec_id = static_cast<uint64_t>(IVEC_STACK_FAULT);
+        pc(core) = sys_read64(
+            core,
+            callbacks,
+            core.ivt_base +
+                static_cast<uint64_t>(IVEC_STACK_FAULT) * 8);
+        core.prev_ds = fault_prev_ds;
+        core.prev_rs = fault_prev_rs;
+        (void)check_stack_bounds_boundary(core);
+    }
 }
 
 enum class CycleCoreProgress {
@@ -20239,6 +20416,7 @@ static bool accept_cycle_interrupts(
         const FullCoreCycleState& state =
             system.full_core_cycle_states[index];
         if (core.halted || !core.flag_i ||
+            stack_bounds_active(core) ||
             state.instruction ||
             state.ready_cycle > cycle) {
             continue;
@@ -22518,7 +22696,8 @@ static bool is_single_core_jit_successor_candidate(
         block.identity_size == 0 ||
         block.identity_size > block.identity.size() ||
         block.psel >= 32 ||
-        block.spsel >= 32
+        block.spsel >= 32 ||
+        block.dssel >= 32
     ) {
         return false;
     }
@@ -22830,6 +23009,7 @@ find_single_core_block_rejection(
             entry.address != address ||
             entry.psel != core.psel ||
             entry.spsel != core.spsel ||
+            entry.dssel != core.dssel ||
             entry.identity_size == 0 ||
             entry.identity_size > entry.identity.size()
         ) {
@@ -22876,6 +23056,7 @@ remember_single_core_block_rejection(
     candidate.address = address;
     candidate.psel = core.psel;
     candidate.spsel = core.spsel;
+    candidate.dssel = core.dssel;
     candidate.identity_size = identity_size;
     if (!copy_single_core_icache_identity(
             core,
@@ -22907,7 +23088,8 @@ remember_single_core_block_rejection(
             entry.valid &&
             entry.address == address &&
             entry.psel == core.psel &&
-            entry.spsel == core.spsel
+            entry.spsel == core.spsel &&
+            entry.dssel == core.dssel
         ) {
             destination_way = way;
             break;
@@ -23406,6 +23588,14 @@ build_single_core_jit_layout(const CPUState& core) {
         single_core_jit_offset(core, core.icache_undo_hits);
     layout.icache_undo_misses =
         single_core_jit_offset(core, core.icache_undo_misses);
+    layout.ds_floor =
+        single_core_jit_offset(core, core.ds_floor);
+    layout.ds_top =
+        single_core_jit_offset(core, core.ds_top);
+    layout.rs_floor =
+        single_core_jit_offset(core, core.rs_floor);
+    layout.rs_top =
+        single_core_jit_offset(core, core.rs_top);
     return layout;
 }
 
@@ -23437,6 +23627,7 @@ compile_single_core_jit_block(
         lowering_block.instruction_count = block.instruction_count;
         lowering_block.psel = block.psel;
         lowering_block.spsel = block.spsel;
+        lowering_block.dssel = block.dssel;
         std::vector<uint8_t> lowered_code =
             mp64_x86_64::lower_block(
                 single_core_jit_layout(core),
@@ -23516,9 +23707,12 @@ bind_single_core_jit_region_target(
     region.target_identity_bound = true;
     region.target_psel = target.psel;
     region.target_spsel = target.spsel;
+    region.target_dssel = target.dssel;
     region.target_identity_size = target.identity_size;
     region.target_instruction_count = target.instruction_count;
     region.target_full_cycle_count = target.full_cycle_count;
+    region.target_extra_cycle_mask = target.extra_cycle_mask;
+    region.target_two_extra_cycle_mask = target.two_extra_cycle_mask;
     region.target_validated_identity_epoch =
         target.validated_identity_epoch;
     region.target_address = target.address;
@@ -23535,6 +23729,7 @@ bind_single_core_jit_region_target(
     region.target_identity_bound = true;
     region.target_psel = target.psel;
     region.target_spsel = target.spsel;
+    region.target_dssel = target.dssel;
     region.target_identity_size = target.identity_size;
     region.target_validated_identity_epoch =
         target.validated_identity_epoch;
@@ -23566,6 +23761,7 @@ compile_single_core_jit_region(
             source.instruction_count;
         lowering_region.source.psel = source.psel;
         lowering_region.source.spsel = source.spsel;
+        lowering_region.source.dssel = source.dssel;
         lowering_region.target.address = target.address;
         lowering_region.target.instructions =
             target.instructions.data();
@@ -23573,6 +23769,7 @@ compile_single_core_jit_region(
             target.instruction_count;
         lowering_region.target.psel = target.psel;
         lowering_region.target.spsel = target.spsel;
+        lowering_region.target.dssel = target.dssel;
         std::vector<uint8_t> lowered_code =
             mp64_x86_64::lower_region(
                 single_core_jit_layout(core),
@@ -23619,6 +23816,7 @@ static bool single_core_block_identity_matches(
         block.address != address ||
         block.psel != core.psel ||
         block.spsel != core.spsel ||
+        block.dssel != core.dssel ||
         block.identity_size == 0 ||
         block.identity_size > block.identity.size() ||
         block.instruction_count < 2 ||
@@ -23683,7 +23881,8 @@ select_single_core_block_destination(
             block.valid &&
             block.address == address &&
             block.psel == core.psel &&
-            block.spsel == core.spsel
+            block.spsel == core.spsel &&
+            block.dssel == core.dssel
         ) {
             return {
                 single_core_block_cache_slot(set, way),
@@ -23737,7 +23936,8 @@ static void clear_single_core_block_rejection(
             rejection.valid &&
             rejection.address == address &&
             rejection.psel == core.psel &&
-            rejection.spsel == core.spsel
+            rejection.spsel == core.spsel &&
+            rejection.dssel == core.dssel
         ) {
             rejection.valid = false;
         }
@@ -23770,6 +23970,7 @@ build_single_core_decoded_block(
     candidate.address = address;
     candidate.psel = core.psel;
     candidate.spsel = core.spsel;
+    candidate.dssel = core.dssel;
     const std::size_t identity_capacity =
         candidate.identity.size();
     std::size_t offset = 0;
@@ -24465,6 +24666,11 @@ admit_single_core_decoded_block(
         core.ext_modifier != -1 ||
         core.psel >= 32 ||
         core.spsel >= 32 ||
+        core.dssel >= 32 ||
+        core.dssel == core.psel ||
+        core.spsel == core.psel ||
+        stack_bounds_active(core) ||
+        !stack_pointers_in_bounds(core) ||
         !core.single_core_execution_plan_cache ||
         callbacks.bus_access != nullptr
     ) {
@@ -24782,6 +24988,7 @@ execute_single_core_decoded_block_plan(
             !region_plan->native_code ||
             region_plan->target_psel != block->psel ||
             region_plan->target_spsel != block->spsel ||
+            region_plan->target_dssel != block->dssel ||
             region_plan->target_identity_size == 0 ||
             region_plan->target_identity_size >
                 region_plan->target_identity.size() ||
@@ -24811,6 +25018,7 @@ execute_single_core_decoded_block_plan(
             region_plan->target_identity_bound &&
             region_plan->target_psel == block->psel &&
             region_plan->target_spsel == block->spsel &&
+            region_plan->target_dssel == block->dssel &&
             single_core_icache_identity_generation_matches(
                 core,
                 region_plan->target_address,
@@ -24884,6 +25092,7 @@ execute_single_core_decoded_block_plan(
                 if (
                     target->psel != block->psel ||
                     target->spsel != block->spsel ||
+                    target->dssel != block->dssel ||
                     !single_core_block_is_region_register_control(
                         *target)
                 ) {
@@ -24999,6 +25208,11 @@ execute_single_core_decoded_block_plan(
                 static_cast<uint32_t>(block->instruction_count) +
                 static_cast<uint32_t>(
                     region.target_instruction_count);
+            const bool stack_fault =
+                (
+                    exit_flags &
+                    mp64_x86_64::NATIVE_BLOCK_EXIT_STACK_FAULT
+                ) != 0;
             if (
                 (
                     exit_flags &
@@ -25008,106 +25222,194 @@ execute_single_core_decoded_block_plan(
                     exit_flags &
                     mp64_x86_64::NATIVE_BLOCK_EXIT_INTERRUPT
                 ) != 0 ||
-                steps != combined_steps
+                (
+                    stack_fault
+                    ? (steps == 0 || steps > combined_steps)
+                    : (steps != combined_steps)
+                )
             ) {
                 throw std::logic_error(
                     "single-core JIT region did not retire its exact pair");
             }
 
-            const bool conditional_taken =
-                (
-                    exit_flags &
-                    mp64_x86_64::
-                        NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN
-                ) != 0;
-            const DecodedInstruction& terminal =
-                region.target_terminal;
-            uint32_t cycles =
-                static_cast<uint32_t>(block->full_cycle_count) +
-                static_cast<uint32_t>(
-                    region.target_full_cycle_count);
-            bool target_branch_taken = false;
-            if (terminal.conditional_taken_cycle_cost() != 0) {
-                target_branch_taken =
-                    eval_cond(core, terminal.subop());
-                if (conditional_taken != target_branch_taken) {
+            if (stack_fault) {
+                if (
+                    (
+                        exit_flags &
+                        mp64_x86_64::NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN
+                    ) != 0
+                ) {
                     throw std::logic_error(
-                        "single-core JIT region returned invalid target "
-                        "branch outcome");
+                        "single-core JIT region returned conditional-taken "
+                        "on a stack-fault exit");
                 }
-                if (target_branch_taken) {
-                    cycles +=
-                        terminal.conditional_taken_cycle_cost();
+                uint32_t cycles = 0;
+                uint8_t last_instruction_cycles = 1;
+                if (steps <= block->instruction_count) {
+                    const uint32_t completed_mask =
+                        (uint32_t{1} << steps) - 1;
+                    cycles =
+                        steps + static_cast<uint32_t>(__builtin_popcount(
+                            static_cast<unsigned int>(
+                                block->extra_cycle_mask) &
+                            completed_mask));
+                    cycles += 2 * static_cast<uint32_t>(__builtin_popcount(
+                        static_cast<unsigned int>(
+                            block->two_extra_cycle_mask) &
+                        completed_mask));
+                    last_instruction_cycles =
+                        block->instructions[steps - 1].cycle_cost;
+                } else {
+                    const uint32_t target_steps =
+                        steps - static_cast<uint32_t>(
+                            block->instruction_count);
+                    const uint32_t target_mask =
+                        (uint32_t{1} << target_steps) - 1;
+                    cycles =
+                        static_cast<uint32_t>(block->full_cycle_count) +
+                        target_steps +
+                        static_cast<uint32_t>(__builtin_popcount(
+                            static_cast<unsigned int>(
+                                region.target_extra_cycle_mask) &
+                            target_mask)) +
+                        2 * static_cast<uint32_t>(__builtin_popcount(
+                            static_cast<unsigned int>(
+                                region.target_two_extra_cycle_mask) &
+                            target_mask));
+                    const uint32_t last_idx = target_steps - 1;
+                    last_instruction_cycles = static_cast<uint8_t>(
+                        1U +
+                        ((region.target_extra_cycle_mask >> last_idx) & 1U) +
+                        2U * ((region.target_two_extra_cycle_mask >> last_idx) & 1U));
                 }
-            } else if (conditional_taken) {
-                throw std::logic_error(
-                    "single-core JIT region returned conditional-taken "
-                    "for a static-cycle target");
-            }
+                core.cycle_count += cycles;
+                if (core.perf_enable)
+                    core.perf_cycles += cycles;
+                if (!check_stack_bounds_boundary(core)) {
+                    throw std::logic_error(
+                        "single-core JIT region stack-fault exit had no crossing");
+                }
+                exit.completed_instructions = steps;
+                exit.completed_cycles = cycles;
+                exit.fault_instruction_cycles = last_instruction_cycles;
+                exit.reason = BlockExitReason::STACK_FAULT;
+                native_executed = true;
+                region_executed = steps > block->instruction_count;
+                if (profile_enabled) {
+                    host_saturating_add(
+                        profile.uncontended_jit_executions,
+                        region_executed ? 2 : 1);
+                    host_saturating_add(
+                        profile.uncontended_jit_steps,
+                        steps);
+                    host_saturating_increment(
+                        profile.uncontended_jit_region_entries);
+                    host_saturating_add(
+                        profile.uncontended_jit_region_blocks,
+                        region_executed ? 2 : 1);
+                    host_saturating_add(
+                        profile.uncontended_jit_region_steps,
+                        steps);
+                    profile.single_core_jit_successor_predecessor_valid = false;
+                }
+            } else {
+                const bool conditional_taken =
+                    (
+                        exit_flags &
+                        mp64_x86_64::
+                            NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN
+                    ) != 0;
+                const DecodedInstruction& terminal =
+                    region.target_terminal;
+                uint32_t cycles =
+                    static_cast<uint32_t>(block->full_cycle_count) +
+                    static_cast<uint32_t>(
+                        region.target_full_cycle_count);
+                bool target_branch_taken = false;
+                if (terminal.conditional_taken_cycle_cost() != 0) {
+                    target_branch_taken =
+                        eval_cond(core, terminal.subop());
+                    if (conditional_taken != target_branch_taken) {
+                        throw std::logic_error(
+                            "single-core JIT region returned invalid target "
+                            "branch outcome");
+                    }
+                    if (target_branch_taken) {
+                        cycles +=
+                            terminal.conditional_taken_cycle_cost();
+                    }
+                } else if (conditional_taken) {
+                    throw std::logic_error(
+                        "single-core JIT region returned conditional-taken "
+                        "for a static-cycle target");
+                }
 
-            uint64_t expected_pc =
-                region.target_address +
-                region.target_identity_size;
-            if (
-                terminal.operation ==
-                    DecodedOperation::BRANCH_SHORT ||
-                terminal.operation ==
-                    DecodedOperation::BRANCH_LONG
-            ) {
-                const bool branch_taken =
-                    terminal.subop() == CC_AL ||
-                    target_branch_taken;
-                if (branch_taken) {
-                    expected_pc += s64(sign_extend(
-                        terminal.immediate,
-                        terminal.operation ==
-                                DecodedOperation::BRANCH_SHORT
-                            ? 8
-                            : 16));
+                uint64_t expected_pc =
+                    region.target_address +
+                    region.target_identity_size;
+                if (
+                    terminal.operation ==
+                        DecodedOperation::BRANCH_SHORT ||
+                    terminal.operation ==
+                        DecodedOperation::BRANCH_LONG
+                ) {
+                    const bool branch_taken =
+                        terminal.subop() == CC_AL ||
+                        target_branch_taken;
+                    if (branch_taken) {
+                        expected_pc += s64(sign_extend(
+                            terminal.immediate,
+                            terminal.operation ==
+                                    DecodedOperation::BRANCH_SHORT
+                                ? 8
+                                : 16));
+                    }
                 }
-            }
-            if (pc(core) != expected_pc) {
-                throw std::logic_error(
-                    "single-core JIT region returned invalid target state");
-            }
+                if (pc(core) != expected_pc) {
+                    throw std::logic_error(
+                        "single-core JIT region returned invalid target state");
+                }
 
-            core.cycle_count += cycles;
-            if (core.perf_enable)
-                core.perf_cycles += cycles;
-            exit.completed_instructions = combined_steps;
-            exit.completed_cycles = cycles;
-            exit.reason = BlockExitReason::BLOCK_COMPLETE;
-            native_executed = true;
-            region_executed = true;
-            if (profile_enabled) {
-                host_saturating_add(
-                    profile.uncontended_jit_executions,
-                    2);
-                host_saturating_add(
-                    profile.uncontended_jit_steps,
-                    combined_steps);
-                host_saturating_increment(
-                    profile.uncontended_jit_region_entries);
-                host_saturating_add(
-                    profile.uncontended_jit_region_blocks,
-                    2);
-                host_saturating_add(
-                    profile.uncontended_jit_region_steps,
-                    combined_steps);
-                BlockExit source_exit;
-                source_exit.completed_instructions =
-                    block->instruction_count;
-                source_exit.completed_cycles =
-                    block->full_cycle_count;
-                source_exit.reason =
-                    BlockExitReason::BLOCK_COMPLETE;
-                profile_single_core_jit_successor_completion(
-                    profile,
-                    *block,
-                    source_exit);
-                profile_single_core_jit_successor_completion(
-                    profile,
-                    single_core_jit_successor_key(region));
+                core.cycle_count += cycles;
+                if (core.perf_enable)
+                    core.perf_cycles += cycles;
+                core.prev_ds = core.regs[core.dssel & 0x1F];
+                core.prev_rs = core.regs[core.spsel & 0x1F];
+                exit.completed_instructions = combined_steps;
+                exit.completed_cycles = cycles;
+                exit.reason = BlockExitReason::BLOCK_COMPLETE;
+                native_executed = true;
+                region_executed = true;
+                if (profile_enabled) {
+                    host_saturating_add(
+                        profile.uncontended_jit_executions,
+                        2);
+                    host_saturating_add(
+                        profile.uncontended_jit_steps,
+                        combined_steps);
+                    host_saturating_increment(
+                        profile.uncontended_jit_region_entries);
+                    host_saturating_add(
+                        profile.uncontended_jit_region_blocks,
+                        2);
+                    host_saturating_add(
+                        profile.uncontended_jit_region_steps,
+                        combined_steps);
+                    BlockExit source_exit;
+                    source_exit.completed_instructions =
+                        block->instruction_count;
+                    source_exit.completed_cycles =
+                        block->full_cycle_count;
+                    source_exit.reason =
+                        BlockExitReason::BLOCK_COMPLETE;
+                    profile_single_core_jit_successor_completion(
+                        profile,
+                        *block,
+                        source_exit);
+                    profile_single_core_jit_successor_completion(
+                        profile,
+                        single_core_jit_successor_key(region));
+                }
             }
         }
     }
@@ -25156,17 +25458,23 @@ execute_single_core_decoded_block_plan(
                     exit_flags &
                     mp64_x86_64::NATIVE_BLOCK_EXIT_CONDITIONAL_TAKEN
                 ) != 0;
+            const bool stack_fault =
+                (
+                    exit_flags &
+                    mp64_x86_64::NATIVE_BLOCK_EXIT_STACK_FAULT
+                ) != 0;
             if (
                 (
                     exit_flags &
                     ~mp64_x86_64::NATIVE_BLOCK_EXIT_KNOWN_FLAGS
                 ) != 0 ||
+                (stack_fault && (interrupt_boundary || conditional_taken)) ||
                 steps == 0 ||
                 steps > block->instruction_count ||
                 (
                     interrupt_boundary
                     ? steps >= block->instruction_count
-                    : steps != block->instruction_count
+                    : (!stack_fault && steps != block->instruction_count)
                 )
             ) {
                 throw std::logic_error(
@@ -25180,7 +25488,8 @@ execute_single_core_decoded_block_plan(
                     "single-core JIT returned conditional-taken on a prefix");
             }
             uint32_t cycles = 0;
-            if (interrupt_boundary) {
+            uint8_t last_instruction_cycles = 0;
+            if (interrupt_boundary || stack_fault) {
                 const uint32_t completed_instruction_mask =
                     (uint32_t{1} << steps) - 1;
                 cycles =
@@ -25192,6 +25501,10 @@ execute_single_core_decoded_block_plan(
                     static_cast<unsigned int>(
                         block->two_extra_cycle_mask) &
                     completed_instruction_mask));
+                if (stack_fault) {
+                    last_instruction_cycles =
+                        block->instructions[steps - 1].cycle_cost;
+                }
             } else {
                 cycles = block->full_cycle_count;
                 const auto& terminal =
@@ -25296,11 +25609,25 @@ execute_single_core_decoded_block_plan(
                     direct_memory_address,
                     direct_memory_size);
             }
+            if (stack_fault) {
+                if (!check_stack_bounds_boundary(core)) {
+                    throw std::logic_error(
+                        "single-core JIT stack-fault exit had no crossing");
+                }
+                exit.fault_instruction_cycles = last_instruction_cycles;
+            } else {
+                core.prev_ds = core.regs[core.dssel & 0x1F];
+                core.prev_rs = core.regs[core.spsel & 0x1F];
+            }
             exit.completed_instructions = steps;
             exit.completed_cycles = cycles;
-            exit.reason = interrupt_boundary
-                ? BlockExitReason::INTERRUPT_BOUNDARY
-                : BlockExitReason::BLOCK_COMPLETE;
+            exit.reason = stack_fault
+                ? BlockExitReason::STACK_FAULT
+                : (
+                    interrupt_boundary
+                        ? BlockExitReason::INTERRUPT_BOUNDARY
+                        : BlockExitReason::BLOCK_COMPLETE
+                );
             // Admitted register/control operations and preflighted direct
             // RAM accesses cannot activate crypto or NIC work, and external
             // mutation is excluded by the execution admission held here.
@@ -25350,6 +25677,11 @@ execute_single_core_decoded_block_plan(
             exit.completed_instructions++;
             exit.completed_cycles += actual_cycle_cost;
 
+            if (check_stack_bounds_boundary(core)) {
+                exit.fault_instruction_cycles = actual_cycle_cost;
+                exit.reason = BlockExitReason::STACK_FAULT;
+                break;
+            }
             if (unbounded_device_timing_active(system)) {
                 exit.reason = BlockExitReason::TIMING_BOUNDARY;
                 break;
@@ -25432,6 +25764,20 @@ static void run_uncontended_single_core_segment_impl(
                             admission.cache_hit);
                     assert(block_exit.valid());
                     if (block_exit.completed_instructions > 0) {
+                        if (
+                            block_exit.reason ==
+                            BlockExitReason::STACK_FAULT
+                        ) {
+                            segment.run.total_cycles +=
+                                static_cast<int64_t>(
+                                    block_exit.completed_cycles -
+                                    block_exit.fault_instruction_cycles);
+                            segment.run.steps_executed +=
+                                block_exit.completed_instructions - 1;
+                            segment.run.stop_reason = RUN_TRAP;
+                            segment.run.trap_id = IVEC_STACK_FAULT;
+                            break;
+                        }
                         segment.run.total_cycles +=
                             static_cast<int64_t>(
                                 block_exit.completed_cycles);
@@ -32411,7 +32757,21 @@ PYBIND11_MODULE(_mp64_accel, m) {
         .def_property(
             "spsel",
             cpu_state_field_getter(&CPUState::spsel),
-            cpu_state_field_setter(&CPUState::spsel))
+            [](CPUState& state, uint8_t value) {
+                PublicCPUMutationScope mutation_scope(state);
+                state.spsel = value & 0x1F;
+                if (state.profile == CoreProfile::FULL)
+                    state.prev_rs = state.regs[state.spsel];
+            })
+        .def_property(
+            "dssel",
+            cpu_state_field_getter(&CPUState::dssel),
+            [](CPUState& state, uint8_t value) {
+                PublicCPUMutationScope mutation_scope(state);
+                state.dssel = value & 0x1F;
+                if (state.profile == CoreProfile::FULL)
+                    state.prev_ds = state.regs[state.dssel];
+            })
         .def_property(
             "flag_z",
             cpu_state_field_getter(&CPUState::flag_z),
@@ -32592,6 +32952,40 @@ PYBIND11_MODULE(_mp64_accel, m) {
             "wake_ms",
             cpu_state_field_getter(&CPUState::wake_ms),
             cpu_state_field_setter(&CPUState::wake_ms))
+        .def_property(
+            "ds_floor",
+            cpu_state_field_getter(&CPUState::ds_floor),
+            cpu_state_field_setter(&CPUState::ds_floor))
+        .def_property(
+            "ds_top",
+            cpu_state_field_getter(&CPUState::ds_top),
+            cpu_state_field_setter(&CPUState::ds_top))
+        .def_property(
+            "rs_floor",
+            cpu_state_field_getter(&CPUState::rs_floor),
+            cpu_state_field_setter(&CPUState::rs_floor))
+        .def_property(
+            "rs_top",
+            cpu_state_field_getter(&CPUState::rs_top),
+            cpu_state_field_setter(&CPUState::rs_top))
+        .def_property(
+            "stk_status",
+            cpu_state_field_getter(&CPUState::stk_status),
+            cpu_state_field_setter(&CPUState::stk_status))
+        .def_property(
+            "prev_ds",
+            cpu_state_field_getter(&CPUState::prev_ds),
+            cpu_state_field_setter(&CPUState::prev_ds))
+        .def_property(
+            "prev_rs",
+            cpu_state_field_getter(&CPUState::prev_rs),
+            cpu_state_field_setter(&CPUState::prev_rs))
+        .def(
+            "check_stack_bounds_boundary",
+            [](CPUState& state) {
+                PublicCPUMutationScope mutation_scope(state);
+                return check_stack_bounds_boundary(state);
+            })
         .def_property(
             "ef_flags",
             cpu_state_field_getter(&CPUState::ef_flags),
@@ -32843,7 +33237,16 @@ PYBIND11_MODULE(_mp64_accel, m) {
         // Register access
         .def("get_reg", [](const CPUState& s, int i) { return s.regs[i & 0x1F]; })
         .def("set_reg", [](CPUState& s, int i, uint64_t v) {
-                PublicCPUMutationScope mutation_scope(s); s.regs[i & 0x1F] = v; })
+                PublicCPUMutationScope mutation_scope(s);
+                const uint8_t idx = static_cast<uint8_t>(i & 0x1F);
+                s.regs[idx] = v;
+                if (s.profile == CoreProfile::FULL) {
+                    if (idx == (s.dssel & 0x1F))
+                        s.prev_ds = v;
+                    if (idx == (s.spsel & 0x1F))
+                        s.prev_rs = v;
+                }
+            })
         // Accumulator access
         .def("get_acc", [](const CPUState& s, int i) { return s.acc[i & 3]; })
         .def("set_acc", [](CPUState& s, int i, uint64_t v) {

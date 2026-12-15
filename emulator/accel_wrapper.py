@@ -50,6 +50,8 @@ from .megapad64 import (
     CSR_TACC_STATUS, CSR_TACC_CTL,
     CSR_COREID, CSR_NCORES, CSR_MBOX, CSR_IPIACK,
     CSR_IVEC_ID, CSR_TRAP_ADDR, CSR_WAKE_MS,
+    CSR_DS_FLOOR, CSR_DS_TOP, CSR_RS_FLOOR, CSR_RS_TOP,
+    CSR_STK_STATUS, CSR_DSSEL,
     CSR_TSTRIDE_R, CSR_TSTRIDE_C, CSR_TTILE_H, CSR_TTILE_W,
     CSR_MEGAPAD_SZ, CSR_CPUID,
     CSR_BIST_CMD, CSR_BIST_STATUS, CSR_BIST_FAIL_ADDR, CSR_BIST_FAIL_DATA,
@@ -65,7 +67,7 @@ from .megapad64 import (
     # IVEC IDs
     IVEC_RESET, IVEC_NMI, IVEC_ILLEGAL_OP, IVEC_ALIGN_FAULT,
     IVEC_DIV_ZERO, IVEC_BUS_FAULT, IVEC_SW_TRAP, IVEC_TIMER, IVEC_IPI,
-    IVEC_PRIV_FAULT,
+    IVEC_STACK_FAULT, IVEC_PRIV_FAULT,
     # EW codes
     EW_U8, EW_U16, EW_U32, EW_U64, EW_FP16, EW_BF16,
     # Micro-cluster constants
@@ -200,6 +202,14 @@ class Megapad64:
         self._cs.psel = 3
         self._cs.xsel = 2
         self._cs.spsel = 15
+        self._cs.dssel = 14
+        self._cs.ds_floor = 0
+        self._cs.ds_top = MASK64
+        self._cs.rs_floor = 0
+        self._cs.rs_top = MASK64
+        self._cs.stk_status = 0
+        self._cs.prev_ds = 0
+        self._cs.prev_rs = 0
         self._cs.sw = 1
         self._cs.ttile_h = 8
         self._cs.ttile_w = 8
@@ -369,13 +379,14 @@ class Megapad64:
 
     # Create forwarding properties for all simple scalar attributes
     for _attr in (
-        'psel', 'xsel', 'spsel',
+        'psel', 'xsel', 'spsel', 'dssel',
         'flag_z', 'flag_c', 'flag_n', 'flag_v',
         'flag_p', 'flag_g', 'flag_i', 'flag_s',
         'd_reg', 'q_out', 't_reg',
         'sb', 'sr', 'sc', 'sw',
         'tmode', 'tctrl', 'tsrc0', 'tsrc1', 'tdst',
         'ivt_base', 'ivec_id', 'trap_addr', 'wake_ms',
+        'ds_floor', 'ds_top', 'rs_floor', 'rs_top', 'stk_status',
         'ef_flags', 'halted', 'idle', 'cycle_count',
         'tstride_r', 'tstride_c', 'ttile_h', 'ttile_w',
         'perf_enable', 'perf_cycles', 'perf_stalls',
@@ -412,6 +423,10 @@ def {_attr}(self, v):
     @_ext_modifier.setter
     def _ext_modifier(self, v):
         self._cs.ext_modifier = v
+
+    @property
+    def stk_active(self) -> bool:
+        return (not self._micro_profile) and bool(self._cs.stk_status & 0x10)
 
     # ── Accumulators ─────────────────────────────────────
 
@@ -637,6 +652,8 @@ def {_attr}(self, v):
             ivec = IVEC_ALIGN_FAULT
         elif "BUS_FAULT" in msg:
             ivec = IVEC_BUS_FAULT
+        elif "STACK_FAULT" in msg:
+            ivec = IVEC_STACK_FAULT
         elif "ILLEGAL_OP" in msg:
             ivec = IVEC_ILLEGAL_OP
         elif "RESET" in msg:
@@ -858,8 +875,15 @@ def {_attr}(self, v):
         # architectural state.  Keep the native state coherent on both the
         # successful and exceptional paths so a caught guest exception cannot
         # leave the two backends at different instruction boundaries.
+        saved_prev_ds = self._cs.prev_ds
+        saved_prev_rs = self._cs.prev_rs
+        saved_spsel = self._cs.spsel
+        fallback_raised = False
         try:
             cycles = fb.step()
+        except BaseException:
+            fallback_raised = True
+            raise
         finally:
             cancel_detached_tacc = (
                 bool(strict_tacc_epoch)
@@ -888,6 +912,20 @@ def {_attr}(self, v):
                     cancel_detached_state=cancel_detached_tacc,
                 )
             self._last_python_fallback_cancelled = cancelled
+        if (
+            not fallback_raised
+            and not self._last_python_fallback_cancelled
+            and not self._micro_profile
+            and self._cs.ext_modifier == -1
+        ):
+            self._cs.prev_ds = saved_prev_ds
+            self._cs.prev_rs = (
+                self._cs.get_reg(self._cs.spsel)
+                if self._cs.spsel != saved_spsel
+                else saved_prev_rs
+            )
+            if self._cs.check_stack_bounds_boundary():
+                self._trap_in_memory_scope(IVEC_STACK_FAULT)
         return 0 if self._last_python_fallback_cancelled else cycles
 
     def _get_fallback(self) -> _PyMegapad64:
@@ -1034,6 +1072,8 @@ def {_attr}(self, v):
         """Deliver a trap while excluding other users of shared mappings."""
         if self.ivt_base == 0:
             raise TrapError(ivec_id)
+        saved_prev_ds = self._cs.prev_ds
+        saved_prev_rs = self._cs.prev_rs
         self.push64(self.flags_pack() | (self.priv_level << 8))
         self.push64(self.pc)
         self.flag_i = 0
@@ -1042,6 +1082,11 @@ def {_attr}(self, v):
         self.ivec_id = ivec_id
         handler = self.mem_read64(self.ivt_base + ivec_id * 8)
         self.pc = handler
+        if not self._micro_profile:
+            self._cs.prev_ds = saved_prev_ds
+            self._cs.prev_rs = saved_prev_rs
+            if self._cs.check_stack_bounds_boundary():
+                self._trap_in_memory_scope(IVEC_STACK_FAULT)
 
     # -- Reset --
 
@@ -1061,6 +1106,14 @@ def {_attr}(self, v):
         self._cs.psel = 3
         self._cs.xsel = 2
         self._cs.spsel = 15
+        self._cs.dssel = 14
+        self._cs.ds_floor = 0
+        self._cs.ds_top = MASK64
+        self._cs.rs_floor = 0
+        self._cs.rs_top = MASK64
+        self._cs.stk_status = 0
+        self._cs.prev_ds = 0
+        self._cs.prev_rs = 0
         self._cs.flag_z = self._cs.flag_c = self._cs.flag_n = self._cs.flag_v = 0
         self._cs.flag_p = self._cs.flag_g = self._cs.flag_i = self._cs.flag_s = 0
         self._cs.d_reg = 0
@@ -1752,7 +1805,13 @@ def _csr_read_py(cpu, addr: int) -> int:
         CSR_IPIACK: lambda: 0,
         CSR_IVEC_ID: lambda: cs.ivec_id,
         CSR_TRAP_ADDR: lambda: cs.trap_addr,
-        CSR_WAKE_MS: lambda: cs.wake_ms,
+        CSR_WAKE_MS: lambda: 0 if cs.is_micro_core else cs.wake_ms,
+        CSR_DS_FLOOR: lambda: 0 if cs.is_micro_core else cs.ds_floor,
+        CSR_DS_TOP: lambda: 0 if cs.is_micro_core else cs.ds_top,
+        CSR_RS_FLOOR: lambda: 0 if cs.is_micro_core else cs.rs_floor,
+        CSR_RS_TOP: lambda: 0 if cs.is_micro_core else cs.rs_top,
+        CSR_STK_STATUS: lambda: 0 if cs.is_micro_core else cs.stk_status,
+        CSR_DSSEL: lambda: 0 if cs.is_micro_core else cs.dssel,
         CSR_MEGAPAD_SZ: lambda: 64,
         CSR_CPUID: lambda: 0x4D503634,
         CSR_TSTRIDE_R: lambda: cs.tstride_r,
@@ -1785,9 +1844,9 @@ def _csr_write_py(cpu, addr: int, val: int):
     """Python-side CSR write — matches megapad64.py csr_write."""
     cs = cpu._cs
     if addr == CSR_FLAGS:     cs.flags_unpack(val & 0xFF)
-    elif addr == CSR_PSEL:    cs.psel = val & 0xF
-    elif addr == CSR_XSEL:    cs.xsel = val & 0xF
-    elif addr == CSR_SPSEL:   cs.spsel = val & 0xF
+    elif addr == CSR_PSEL:    cs.psel = val & 0x1F
+    elif addr == CSR_XSEL:    cs.xsel = val & 0x1F
+    elif addr == CSR_SPSEL:   cs.spsel = val & 0x1F
     elif addr == CSR_IVT_BASE: cs.ivt_base = val
     elif addr == CSR_D:       cs.d_reg = val & 0xFF
     elif addr == CSR_DF:      cs.flag_c = val & 1
@@ -1824,6 +1883,26 @@ def _csr_write_py(cpu, addr: int, val: int):
                 cs.tacc_reset()
     elif addr == CSR_MBOX:    cs.ipi_send(val)
     elif addr == CSR_IPIACK:  cs.ipi_ack(val)
+    elif addr == CSR_WAKE_MS:
+        if not cs.is_micro_core:
+            cs.wake_ms = u64(val)
+    elif addr == CSR_DS_FLOOR:
+        if not cs.is_micro_core:
+            cs.ds_floor = u64(val)
+    elif addr == CSR_DS_TOP:
+        if not cs.is_micro_core:
+            cs.ds_top = u64(val)
+    elif addr == CSR_RS_FLOOR:
+        if not cs.is_micro_core:
+            cs.rs_floor = u64(val)
+    elif addr == CSR_RS_TOP:
+        if not cs.is_micro_core:
+            cs.rs_top = u64(val)
+    elif addr == CSR_STK_STATUS:
+        pass
+    elif addr == CSR_DSSEL:
+        if not cs.is_micro_core:
+            cs.dssel = val & 0x1F
     elif addr == CSR_TSTRIDE_R: cs.tstride_r = val
     elif addr == CSR_TSTRIDE_C: cs.tstride_c = val
     elif addr == CSR_TTILE_H: cs.ttile_h = val

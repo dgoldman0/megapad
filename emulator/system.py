@@ -2923,11 +2923,17 @@ class MegapadSystem:
         """Deliver timer and IPI lines at a completed execution boundary."""
         if self.timer.irq_pending:
             for cpu in self.cores:
-                if cpu.flag_i and not cpu.halted:
+                if cpu.flag_i and not cpu.halted and not cpu.stk_active:
                     cpu._trap(IVEC_TIMER)
 
         for cpu in self.cores:
-            if cpu.irq_ipi and cpu.flag_i and not cpu.halted and not cpu.idle:
+            if (
+                cpu.irq_ipi
+                and cpu.flag_i
+                and not cpu.halted
+                and not cpu.idle
+                and not cpu.stk_active
+            ):
                 cpu._trap(IVEC_IPI)
 
     def _strict_cycle_topology_supported(self) -> bool:

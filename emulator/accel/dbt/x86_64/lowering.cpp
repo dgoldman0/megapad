@@ -67,7 +67,11 @@ void validate_layout(const CoreStateLayout& layout) {
         !span_fits(layout.ifetch_window_valid, sizeof(uint8_t)) ||
         !span_fits(layout.icache_undo_count, sizeof(uint64_t)) ||
         !span_fits(layout.icache_undo_hits, sizeof(uint64_t)) ||
-        !span_fits(layout.icache_undo_misses, sizeof(uint64_t))
+        !span_fits(layout.icache_undo_misses, sizeof(uint64_t)) ||
+        !span_fits(layout.ds_floor, sizeof(uint64_t)) ||
+        !span_fits(layout.ds_top, sizeof(uint64_t)) ||
+        !span_fits(layout.rs_floor, sizeof(uint64_t)) ||
+        !span_fits(layout.rs_top, sizeof(uint64_t))
     ) {
         throw std::logic_error(
             "x86-64 JIT layout exceeds CPU state");
@@ -259,7 +263,8 @@ void validate_region_block(
             static_cast<std::size_t>(
                 NATIVE_BLOCK_COMPLETED_INSTRUCTION_MASK) ||
         block.psel >= layout.registers.size() ||
-        block.spsel >= layout.registers.size()
+        block.spsel >= layout.registers.size() ||
+        block.dssel >= layout.registers.size()
     ) {
         throw std::logic_error(
             "x86-64 JIT received an invalid MP64 region block view");
@@ -741,11 +746,53 @@ void emit_instruction(
     }
 }
 
+bool instruction_writes_register(
+        const DecodedInstruction& decoded,
+        uint8_t spsel,
+        uint8_t reg) noexcept {
+    if ((decoded.register_write_mask() & (uint32_t{1} << reg)) != 0)
+        return true;
+    return
+        reg == spsel &&
+        (
+            decoded.operation == DecodedOperation::CALL_LONG ||
+            decoded.operation == DecodedOperation::RETURN_LONG
+        );
+}
+
+void emit_stack_bounds_check(
+        X86_64BlockEmitter& emitter,
+        const CoreStateLayout& layout,
+        const DecodedInstruction& decoded,
+        uint8_t dssel,
+        uint8_t spsel,
+        std::vector<std::size_t>& stack_fault_exits) {
+    // Admission guarantees ACTIVE == 0 and both stack pointers in bounds at
+    // block entry, and no admitted instruction changes bound or selector CSRs.
+    // An instruction that writes R[dssel] or R[spsel] therefore crosses a bound
+    // if and only if the updated pointer falls outside [FLOOR, TOP].
+    if (instruction_writes_register(decoded, spsel, dssel)) {
+        emitter.mov_rax_from_core(layout.registers[dssel]);
+        emitter.cmp_rax_core(layout.ds_floor);
+        stack_fault_exits.push_back(emitter.branch32(0x82)); // jb
+        emitter.cmp_rax_core(layout.ds_top);
+        stack_fault_exits.push_back(emitter.branch32(0x87)); // ja
+    }
+    if (instruction_writes_register(decoded, spsel, spsel)) {
+        emitter.mov_rax_from_core(layout.registers[spsel]);
+        emitter.cmp_rax_core(layout.rs_floor);
+        stack_fault_exits.push_back(emitter.branch32(0x82)); // jb
+        emitter.cmp_rax_core(layout.rs_top);
+        stack_fault_exits.push_back(emitter.branch32(0x87)); // ja
+    }
+}
+
 void emit_region_block_body(
         X86_64BlockEmitter& emitter,
         const CoreStateLayout& layout,
         const BlockView& block,
-        bool program_counter_live) {
+        bool program_counter_live,
+        std::vector<std::size_t>& stack_fault_exits) {
     uint64_t instruction_address = block.address;
     for (std::size_t index = 0; index < block.instruction_count; index++) {
         const DecodedInstruction& decoded = block.instructions[index];
@@ -767,6 +814,13 @@ void emit_region_block_body(
             0x00,
             0x00,
         }); // mov r11d, last instruction's fetch hits
+        emit_stack_bounds_check(
+            emitter,
+            layout,
+            decoded,
+            block.dssel,
+            block.spsel,
+            stack_fault_exits);
         instruction_address += decoded.encoded_size;
     }
 }
@@ -791,7 +845,8 @@ std::vector<uint8_t> lower_block(
             static_cast<std::size_t>(
                 std::numeric_limits<uint16_t>::max()) ||
         block.psel >= layout.registers.size() ||
-        block.spsel >= layout.registers.size()
+        block.spsel >= layout.registers.size() ||
+        block.dssel >= layout.registers.size()
     ) {
         throw std::logic_error(
             "x86-64 JIT received an invalid MP64 block view");
@@ -815,6 +870,7 @@ std::vector<uint8_t> lower_block(
         emitter.mov_r9_immediate(block.address);
 
     std::vector<std::size_t> interrupt_exits;
+    std::vector<std::size_t> stack_fault_exits;
     uint64_t instruction_address = block.address;
     std::size_t memory_access_index = 0;
     for (std::size_t index = 0; index < block.instruction_count; index++) {
@@ -853,6 +909,13 @@ std::vector<uint8_t> lower_block(
             0x00,
             0x00,
         }); // mov r11d, last instruction's fetch hits
+        emit_stack_bounds_check(
+            emitter,
+            layout,
+            decoded,
+            block.dssel,
+            block.spsel,
+            stack_fault_exits);
         instruction_address += decoded.encoded_size;
 
         if (index + 1 < block.instruction_count) {
@@ -885,7 +948,7 @@ std::vector<uint8_t> lower_block(
     emitter.mov_core_from_rax(layout.icache_undo_misses);
     emitter.store_core_byte(layout.ifetch_window_valid, 0);
     emitter.store_core_qword_zero(layout.icache_undo_count);
-    // Return retired steps in bits 0..15 and exit flags in bits 16..17.
+    // Return retired steps in bits 0..15 and exit flags in bits 16..18.
     // C++ owns cycle/PERF accounting from publication metadata plus the live
     // conditional-taken result.
     emitter.bytes({
@@ -912,6 +975,15 @@ std::vector<uint8_t> lower_block(
     const std::size_t interrupt_to_common = emitter.jump32();
     emitter.patch32(interrupt_to_common, common_exit);
 
+    if (!stack_fault_exits.empty()) {
+        const std::size_t stack_fault_exit = emitter.position();
+        for (const std::size_t branch : stack_fault_exits)
+            emitter.patch32(branch, stack_fault_exit);
+        emitter.add_exit_flags(NATIVE_BLOCK_EXIT_STACK_FAULT);
+        const std::size_t stack_fault_to_common = emitter.jump32();
+        emitter.patch32(stack_fault_to_common, common_exit);
+    }
+
     return emitter.release_code();
 }
 
@@ -927,7 +999,8 @@ std::vector<uint8_t> lower_region(
     validate_region_block(layout, region.target);
     if (
         region.source.psel != region.target.psel ||
-        region.source.spsel != region.target.spsel
+        region.source.spsel != region.target.spsel ||
+        region.source.dssel != region.target.dssel
     ) {
         throw std::logic_error(
             "x86-64 JIT region block selectors do not match");
@@ -968,11 +1041,13 @@ std::vector<uint8_t> lower_region(
     // The phase-one caller enters only while interrupts are disabled. Keep
     // both copies contiguous and carry exact step/fetch state through them
     // without the ordinary per-instruction interrupt polls.
+    std::vector<std::size_t> stack_fault_exits;
     emit_region_block_body(
         emitter,
         layout,
         region.source,
-        program_counter_live);
+        program_counter_live,
+        stack_fault_exits);
 
     // The static successor proof above should make this guard unreachable.
     // Retain it inside the generated object so a lowering error returns the
@@ -992,7 +1067,8 @@ std::vector<uint8_t> lower_region(
         emitter,
         layout,
         region.target,
-        program_counter_live);
+        program_counter_live,
+        stack_fault_exits);
 
     const std::size_t common_exit = emitter.position();
     emitter.patch32(source_pc_mismatch, common_exit);
@@ -1020,6 +1096,15 @@ std::vector<uint8_t> lower_region(
         0x5B,             // pop rbx
         0xC3,             // ret
     });
+
+    if (!stack_fault_exits.empty()) {
+        const std::size_t stack_fault_exit = emitter.position();
+        for (const std::size_t branch : stack_fault_exits)
+            emitter.patch32(branch, stack_fault_exit);
+        emitter.add_exit_flags(NATIVE_BLOCK_EXIT_STACK_FAULT);
+        const std::size_t stack_fault_to_common = emitter.jump32();
+        emitter.patch32(stack_fault_to_common, common_exit);
+    }
 
     return emitter.release_code();
 }

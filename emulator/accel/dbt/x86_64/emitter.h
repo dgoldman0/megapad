@@ -40,6 +40,7 @@ public:
     void compare_core_qword_immediate(
         int32_t displacement,
         uint64_t value);
+    void cmp_rax_core(int32_t displacement);
     void compare_r9_immediate(uint64_t value);
     void add_exit_flags(uint8_t flags);
     void store_core_byte(int32_t displacement, uint8_t value);
