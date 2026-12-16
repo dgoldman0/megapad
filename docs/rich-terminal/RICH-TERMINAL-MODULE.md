@@ -686,6 +686,15 @@ never destructive and default. `PT-REGION-F-MODAL` (region flag bit 2) makes
 a region a modal scope; the region writers pass flags through and the
 terminal checks them.
 
+`PT-OBJECT-SCROLLBAR` (12) and `PT-OBJECT-DIVIDER` (13) require `RET_CHROME`
+(bit 18), which `PT-RET-CHROME?` reports; discovery requires positive
+`max_objects`, an 88-byte inbound payload, and a 288-byte retained transaction.
+`PT-SCROLLBAR-DEFINE` and `PT-SCROLLBAR-REPLACE` emit the 88-byte SBR1 object
+with `PT-SCROLLBAR-HORIZONTAL` / `PT-SCROLLBAR-FOCUSED` flags and canonical
+`(total, offset, visible)` extents; `PT-DIVIDER-DEFINE` and
+`PT-DIVIDER-REPLACE` emit the 80-byte DIV1 object with `PT-DIVIDER-HORIZONTAL`
+/ `PT-DIVIDER-EMPHASIZED` flags.
+
 `PT-CONTROL-ADJUST` (11) is the existing CONTROL_EVENT prefix plus a 16-byte
 tail containing content revision and a nonzero signed step count. It is
 gated by FIELDS independently of collections. PLACE and EXTEND, which also

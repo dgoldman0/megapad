@@ -24,8 +24,10 @@ from .retained_model import (
 )
 from .retained_scene import (
     CONTROL_STATE_MASK,
+    ChromeOrientation,
     ControlKind,
     ControlState,
+    DividerBody,
     ExplicitSamples,
     GLYPH_RUN_ATTRIBUTE_MASK,
     GroupBody,
@@ -46,6 +48,7 @@ from .retained_scene import (
     ReadoutFormat,
     RGBA,
     Sample,
+    ScrollbarBody,
     StatusBody,
     TimestampMode,
     UniformSamples,
@@ -83,7 +86,7 @@ from .semantic_documents import (
 )
 
 RET1_TAG = 0x31544552
-_RETAINED_FEATURE_MASK = 0x3FF3F
+_RETAINED_FEATURE_MASK = 0x7FF3F
 
 _RET_QUERY = struct.Struct("<II")
 _RET_CAPS = struct.Struct("<IHHQIIIIIIIIQQ")
@@ -115,6 +118,10 @@ _PANE_BODY = struct.Struct("<IHHQiiIIII")
 PANE_BODY_TAG = 0x31454E50
 _STATUS_FIELD_BODY = struct.Struct("<IHHIIIIQ")
 STATUS_FIELD_BODY_TAG = 0x31465453
+_SCROLLBAR_BODY = struct.Struct("<IHHIIII")
+SCROLLBAR_BODY_TAG = 0x31524253
+_DIVIDER_BODY = struct.Struct("<IHHQ")
+DIVIDER_BODY_TAG = 0x31564944
 _READOUT_BODY = struct.Struct("<8BIIqqII")
 _METER_BODY = struct.Struct("<8BIIqqqQ")
 _STATUS_BODY = struct.Struct("<8BqIIQ")
@@ -536,6 +543,8 @@ class RetainedCaps:
             raise ValueError("PANES requires object capacity")
         if features & RetainedFeature.STATUS_FIELDS and self.max_objects == 0:
             raise ValueError("STATUS_FIELDS requires object capacity")
+        if features & RetainedFeature.CHROME and self.max_objects == 0:
+            raise ValueError("CHROME requires object capacity")
         if features & RetainedFeature.PANES and self.max_regions < 2:
             raise ValueError("PANES requires at least two regions")
 
@@ -1079,6 +1088,8 @@ ObjectWireBody = (
     GroupBody
     | PaneBody
     | StatusFieldBody
+    | ScrollbarBody
+    | DividerBody
     | PolylineBody
     | ImageBody
     | GlyphRunBody
@@ -1094,6 +1105,8 @@ _WIRE_BODY_KIND = {
     GroupBody: ObjectKind.GROUP,
     PaneBody: ObjectKind.PANE,
     StatusFieldBody: ObjectKind.STATUS_FIELD,
+    ScrollbarBody: ObjectKind.SCROLLBAR,
+    DividerBody: ObjectKind.DIVIDER,
     PolylineBody: ObjectKind.POLYLINE,
     ImageBody: ObjectKind.IMAGE,
     GlyphRunBody: ObjectKind.GLYPH_RUN,
@@ -1932,6 +1945,14 @@ def _encode_object_body(body: ObjectWireBody) -> bytes:
             STATUS_FIELD_BODY_TAG, 1, int(body.emphasized), int(body.severity),
             body.label_cols, label_bytes, value_bytes, 0,
         ) + label + value
+    if isinstance(body, ScrollbarBody):
+        flags = int(body.orientation) | (int(body.focused) << 1)
+        return _SCROLLBAR_BODY.pack(
+            SCROLLBAR_BODY_TAG, 1, flags, body.total, body.offset, body.visible, 0,
+        )
+    if isinstance(body, DividerBody):
+        flags = int(body.orientation) | (int(body.emphasized) << 1)
+        return _DIVIDER_BODY.pack(DIVIDER_BODY_TAG, 1, flags, 0)
     if isinstance(body, PaneBody):
         title = body.title.encode("utf-8", "strict")
         title_bytes = _integer("title_bytes", len(title), minimum=0, maximum=UINT32_MAX)
@@ -2085,6 +2106,24 @@ def _decode_object_body(kind: ObjectKind | int, raw: bytes) -> ObjectWireBody:
                 _wire_text(raw[value_start:], "STATUS_FIELD value"), label_cols,
                 severity, bool(flags),
             )
+        if kind is ObjectKind.SCROLLBAR:
+            _body_size(raw, _SCROLLBAR_BODY.size, "SCROLLBAR")
+            tag, version, flags, total, offset, visible, reserved = _SCROLLBAR_BODY.unpack_from(raw)
+            if tag != SCROLLBAR_BODY_TAG or version != 1:
+                raise RetainedWireError(RetainedWireErrorCode.ENUM, "SCROLLBAR tag or version is unsupported")
+            if flags & ~0x3 or reserved:
+                raise RetainedWireError(RetainedWireErrorCode.RESERVED, "SCROLLBAR flags or reserved field is noncanonical")
+            return ScrollbarBody(
+                ChromeOrientation(flags & 0x1), total, offset, visible, bool(flags & 0x2),
+            )
+        if kind is ObjectKind.DIVIDER:
+            _body_size(raw, _DIVIDER_BODY.size, "DIVIDER")
+            tag, version, flags, reserved = _DIVIDER_BODY.unpack_from(raw)
+            if tag != DIVIDER_BODY_TAG or version != 1:
+                raise RetainedWireError(RetainedWireErrorCode.ENUM, "DIVIDER tag or version is unsupported")
+            if flags & ~0x3 or reserved:
+                raise RetainedWireError(RetainedWireErrorCode.RESERVED, "DIVIDER flags or reserved field is noncanonical")
+            return DividerBody(ChromeOrientation(flags & 0x1), bool(flags & 0x2))
         if kind is ObjectKind.PANE:
             if len(raw) < _PANE_BODY.size:
                 _body_size(raw, _PANE_BODY.size, "PANE prefix")
@@ -2823,6 +2862,8 @@ __all__ = [
     "ObjectWireDefinition", "OwnerDrop", "OwnerOpen", "PresentBegin", "PresentDisposition",
     "PaneBody", "PANE_BODY_TAG",
     "StatusFieldBody", "StatusSeverity", "STATUS_FIELD_BODY_TAG",
+    "ChromeOrientation", "ScrollbarBody", "SCROLLBAR_BODY_TAG",
+    "DividerBody", "DIVIDER_BODY_TAG",
     "PresentRetainedMode", "PresentCommit", "RegionWireDefinition", "RetainedItemReference",
     "RET1_TAG", "RetStatus", "SeriesWireBatch", "SeriesWireDefinition", "SeriesWireSamples",
     "PixelsAnswer", "PixelsQuery",

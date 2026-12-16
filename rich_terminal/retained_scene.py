@@ -126,6 +126,13 @@ class ObjectKind(IntEnum):
     WAVEFORM = 9
     PANE = 10
     STATUS_FIELD = 11
+    SCROLLBAR = 12
+    DIVIDER = 13
+
+
+class ChromeOrientation(IntEnum):
+    VERTICAL = 0
+    HORIZONTAL = 1
 
 
 class StatusSeverity(IntEnum):
@@ -555,6 +562,58 @@ def validate_status_field_shape(body: StatusFieldBody, *, bounds: ObjectBounds) 
 
 
 @dataclass(frozen=True, slots=True)
+class ScrollbarBody:
+    """Read-only proportional scrollbar chrome over a bounded content extent."""
+
+    orientation: ChromeOrientation = ChromeOrientation.VERTICAL
+    total: int = 0
+    offset: int = 0
+    visible: int = 0
+    focused: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.orientation, bool):
+            raise TypeError("orientation must not be bool")
+        try:
+            orientation = ChromeOrientation(operator.index(self.orientation))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("orientation is not a RETAINED-1 chrome orientation") from exc
+        object.__setattr__(self, "orientation", orientation)
+        for name in ("total", "offset", "visible"):
+            object.__setattr__(
+                self,
+                name,
+                _integer(name, getattr(self, name), minimum=0, maximum=UINT32_MAX),
+            )
+        object.__setattr__(self, "focused", _boolean("focused", self.focused))
+        if self.total > 0 and self.visible == 0:
+            raise ValueError("nonempty SCROLLBAR requires positive visible extent")
+        if self.total <= self.visible:
+            if self.offset != 0:
+                raise ValueError("SCROLLBAR offset must be zero when content fits")
+        elif self.offset > self.total - self.visible:
+            raise ValueError("SCROLLBAR offset exceeds maximum scroll position")
+
+
+@dataclass(frozen=True, slots=True)
+class DividerBody:
+    """Read-only structural split or rule divider chrome."""
+
+    orientation: ChromeOrientation = ChromeOrientation.VERTICAL
+    emphasized: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.orientation, bool):
+            raise TypeError("orientation must not be bool")
+        try:
+            orientation = ChromeOrientation(operator.index(self.orientation))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("orientation is not a RETAINED-1 chrome orientation") from exc
+        object.__setattr__(self, "orientation", orientation)
+        object.__setattr__(self, "emphasized", _boolean("emphasized", self.emphasized))
+
+
+@dataclass(frozen=True, slots=True)
 class PolylineBody:
     points: tuple[Point, ...]
     stroke_width: int
@@ -866,6 +925,8 @@ ObjectBody = (
     GroupBody
     | PaneBody
     | StatusFieldBody
+    | ScrollbarBody
+    | DividerBody
     | PolylineBody
     | ImageBody
     | GlyphRunBody
@@ -881,6 +942,8 @@ _BODY_KIND = {
     GroupBody: ObjectKind.GROUP,
     PaneBody: ObjectKind.PANE,
     StatusFieldBody: ObjectKind.STATUS_FIELD,
+    ScrollbarBody: ObjectKind.SCROLLBAR,
+    DividerBody: ObjectKind.DIVIDER,
     PolylineBody: ObjectKind.POLYLINE,
     ImageBody: ObjectKind.IMAGE,
     GlyphRunBody: ObjectKind.GLYPH_RUN,
@@ -2950,6 +3013,8 @@ class RetainedSceneModel:
             required = RetainedFeature.PANES
         elif kind is ObjectKind.STATUS_FIELD:
             required = RetainedFeature.STATUS_FIELDS
+        elif kind in (ObjectKind.SCROLLBAR, ObjectKind.DIVIDER):
+            required = RetainedFeature.CHROME
         elif kind in (ObjectKind.GROUP, ObjectKind.POLYLINE):
             required = RetainedFeature.VECTOR
         elif kind is ObjectKind.IMAGE:
@@ -3315,6 +3380,7 @@ class RetainedSceneModel:
 
 
 __all__ = [
+    "ChromeOrientation",
     "CommitDisposition",
     "CONTROL_ALLOWED_STATES",
     "CONTROL_STATE_MASK",
@@ -3322,6 +3388,7 @@ __all__ = [
     "ControlKind",
     "ControlState",
     "control_beneath_modal",
+    "DividerBody",
     "ExplicitSamples",
     "LABELED_ROOT_KINDS",
     "GroupBody",
@@ -3356,6 +3423,7 @@ __all__ = [
     "SceneModelError",
     "SceneModelState",
     "SceneUsage",
+    "ScrollbarBody",
     "SeriesDefinition",
     "StatusBody",
     "StatusFieldBody",

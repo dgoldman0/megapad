@@ -23,11 +23,13 @@ from .retained_resources import RGBAResource
 from .retained_scene import (
     CONTROL_ALLOWED_STATES,
     CONTROL_STATE_MASK,
+    ChromeOrientation,
     GLYPH_RUN_ATTRIBUTE_MASK,
     ROOT_CONTROL_KINDS,
     ControlDefinition,
     ControlKind,
     ControlState,
+    DividerBody,
     GroupBody,
     GlyphRunBody,
     ImageBody,
@@ -47,6 +49,7 @@ from .retained_scene import (
     RetainedScene,
     Sample,
     SceneModelState,
+    ScrollbarBody,
     SeriesDefinition,
     StatusBody,
     StatusFieldBody,
@@ -451,6 +454,76 @@ class StatusFieldDraw:
         validate_status_field_shape(body, bounds=self.bounds)
         object.__setattr__(self, "label_cols", body.label_cols)
         object.__setattr__(self, "severity", body.severity)
+        object.__setattr__(self, "emphasized", body.emphasized)
+        object.__setattr__(
+            self, "parent_bounds",
+            _object_bounds_path("parent_bounds", self.parent_bounds),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ScrollbarDraw:
+    """One read-only proportional scrollbar chrome object."""
+
+    object_id: int
+    z_order: int
+    bounds: ObjectBounds
+    orientation: ChromeOrientation = ChromeOrientation.VERTICAL
+    total: int = 0
+    offset: int = 0
+    visible: int = 0
+    focused: bool = False
+    parent_bounds: tuple[ObjectBounds, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "object_id",
+            _integer("object_id", self.object_id, minimum=1, maximum=UINT64_MAX),
+        )
+        object.__setattr__(
+            self, "z_order",
+            _integer("z_order", self.z_order, minimum=INT32_MIN, maximum=INT32_MAX),
+        )
+        if not isinstance(self.bounds, ObjectBounds):
+            raise TypeError("bounds must be ObjectBounds")
+        body = ScrollbarBody(
+            self.orientation, self.total, self.offset, self.visible, self.focused,
+        )
+        object.__setattr__(self, "orientation", body.orientation)
+        object.__setattr__(self, "total", body.total)
+        object.__setattr__(self, "offset", body.offset)
+        object.__setattr__(self, "visible", body.visible)
+        object.__setattr__(self, "focused", body.focused)
+        object.__setattr__(
+            self, "parent_bounds",
+            _object_bounds_path("parent_bounds", self.parent_bounds),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DividerDraw:
+    """One read-only structural divider chrome object."""
+
+    object_id: int
+    z_order: int
+    bounds: ObjectBounds
+    orientation: ChromeOrientation = ChromeOrientation.VERTICAL
+    emphasized: bool = False
+    parent_bounds: tuple[ObjectBounds, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "object_id",
+            _integer("object_id", self.object_id, minimum=1, maximum=UINT64_MAX),
+        )
+        object.__setattr__(
+            self, "z_order",
+            _integer("z_order", self.z_order, minimum=INT32_MIN, maximum=INT32_MAX),
+        )
+        if not isinstance(self.bounds, ObjectBounds):
+            raise TypeError("bounds must be ObjectBounds")
+        body = DividerBody(self.orientation, self.emphasized)
+        object.__setattr__(self, "orientation", body.orientation)
         object.__setattr__(self, "emphasized", body.emphasized)
         object.__setattr__(
             self, "parent_bounds",
@@ -1499,6 +1572,8 @@ ObjectDraw = (
     | ImageDraw
     | PaneDraw
     | StatusFieldDraw
+    | ScrollbarDraw
+    | DividerDraw
     | ReadoutDraw
     | MeterDraw
     | StatusDraw
@@ -1518,6 +1593,8 @@ _OBJECT_DRAW_TYPES = (
     ImageDraw,
     PaneDraw,
     StatusFieldDraw,
+    ScrollbarDraw,
+    DividerDraw,
     ReadoutDraw,
     MeterDraw,
     StatusDraw,
@@ -1640,6 +1717,8 @@ class RetainedRegionDraw:
                     ImageDraw,
                     PaneDraw,
                     StatusFieldDraw,
+                    ScrollbarDraw,
+                    DividerDraw,
                     ReadoutDraw,
                     MeterDraw,
                     StatusDraw,
@@ -2623,6 +2702,33 @@ def project_composite_draw_plane(
                         )
                     )
                     continue
+                if isinstance(body, ScrollbarBody):
+                    draws.append(
+                        ScrollbarDraw(
+                            object_id=definition.object_id,
+                            z_order=definition.z_order,
+                            bounds=bounds,
+                            orientation=body.orientation,
+                            total=body.total,
+                            offset=body.offset,
+                            visible=body.visible,
+                            focused=body.focused,
+                            parent_bounds=parent_bounds,
+                        )
+                    )
+                    continue
+                if isinstance(body, DividerBody):
+                    draws.append(
+                        DividerDraw(
+                            object_id=definition.object_id,
+                            z_order=definition.z_order,
+                            bounds=bounds,
+                            orientation=body.orientation,
+                            emphasized=body.emphasized,
+                            parent_bounds=parent_bounds,
+                        )
+                    )
+                    continue
                 if isinstance(body, GlyphRunBody):
                     draws.append(
                         GlyphRunDraw(
@@ -2849,6 +2955,7 @@ def project_composite_draw_plane(
 
 __all__ = [
     "DisplayScope",
+    "DividerDraw",
     "FieldDraw",
     "DialogDraw",
     "ButtonDraw",
@@ -2872,6 +2979,7 @@ __all__ = [
     "RetainedRegionDraw",
     "RetainedDrawPlane",
     "RetainedViewError",
+    "ScrollbarDraw",
     "SemanticRootDraw",
     "SeriesHistoryDraw",
     "StatusDraw",

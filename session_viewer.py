@@ -58,6 +58,7 @@ from rich_terminal.retained_view import (
     PlotDraw,
     PolylineDraw,
     RetainedDrawPlane,
+    ScrollbarDraw,
     TextAreaDraw,
     TextGridDraw,
     WaveformDraw,
@@ -2580,12 +2581,29 @@ def _frame_damage(
                 draw_record.key: (draw, draw_record)
                 for draw, draw_record in zip(old_region.draws, old_record.draws)
             }
+            old_scrollbars = {
+                (d.orientation, d.bounds)
+                for d in old_region.draws
+                if isinstance(d, ScrollbarDraw) and not d.parent_bounds
+            }
+            new_scrollbars = {
+                (d.orientation, d.bounds)
+                for d in region.draws
+                if isinstance(d, ScrollbarDraw) and not d.parent_bounds
+            }
+            scrollbars_changed = old_scrollbars != new_scrollbars
             for draw, planned_draw in zip(region.draws, planned.draws):
                 old = old_draws.pop(planned_draw.key, None)
                 if old is None:
                     rects.append(_edges(planned_draw.extent))
                     continue
                 old_draw, old_draw_record = old
+                if scrollbars_changed and isinstance(
+                    draw, (TextAreaDraw, TextGridDraw, ItemViewDraw, DocumentDraw)
+                ):
+                    rects.append(_edges(old_draw_record.extent))
+                    rects.append(_edges(planned_draw.extent))
+                    continue
                 if old_draw is draw or old_draw == draw or _revision_only(old_draw, draw):
                     series_id = getattr(draw, "series_id", None)
                     if series_id is None or (

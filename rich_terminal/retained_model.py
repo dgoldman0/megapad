@@ -38,6 +38,7 @@ class RetainedFeature(IntFlag):
     GRID_CELLS = 1 << 15
     CONTROL_DOCUMENTS = 1 << 16
     DIALOGS = 1 << 17
+    CHROME = 1 << 18
 
 
 class ResourceFormat(IntEnum):
@@ -82,6 +83,7 @@ _ALL_FEATURES = (
     | RetainedFeature.GRID_CELLS
     | RetainedFeature.CONTROL_DOCUMENTS
     | RetainedFeature.DIALOGS
+    | RetainedFeature.CHROME
 )
 
 
@@ -295,6 +297,7 @@ class RetainedPolicy:
         controls = bool(features & RetainedFeature.CONTROLS)
         panes = bool(features & RetainedFeature.PANES)
         status_fields = bool(features & RetainedFeature.STATUS_FIELDS)
+        chrome = bool(features & RetainedFeature.CHROME)
         if panes and self.max_regions < 2:
             raise ValueError("PANES requires at least two regions")
         control_collections = bool(features & RetainedFeature.CONTROL_COLLECTIONS)
@@ -331,7 +334,7 @@ class RetainedPolicy:
             raise ValueError("STATUS_FIELDS requires aggregate UTF-8 capacity")
         if not (glyph_runs or controls or panes or status_fields) and self.total_utf8_bytes != 0:
             raise ValueError("UTF-8 capacity requires glyph-run, control, pane, or status-field capacity")
-        if (vector or image or instrument or controls or panes or status_fields) and self.max_objects == 0:
+        if (vector or image or instrument or controls or panes or status_fields or chrome) and self.max_objects == 0:
             raise ValueError("advertised object features require object capacity")
         if instrument and not glyph_runs:
             raise ValueError("INSTRUMENT requires glyph-run text capacity")
@@ -407,6 +410,11 @@ class RetainedPolicy:
             if inbound < 96:
                 raise ValueError("STATUS_FIELDS requires a 96-byte inbound payload")
             operation_payloads.append(96)
+        if chrome:
+            # SCROLLBAR is a 64-byte prefix + 24-byte SBR1 body; DIVIDER is 64 + 16.
+            if inbound < 88:
+                raise ValueError("CHROME requires an 88-byte inbound payload")
+            operation_payloads.append(88)
         if control_collections:
             if inbound < 152:
                 raise ValueError(

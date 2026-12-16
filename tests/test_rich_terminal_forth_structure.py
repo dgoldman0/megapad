@@ -159,7 +159,7 @@ def test_control_discovery_uses_shared_object_and_utf8_capacity() -> None:
     assert "0x100    CONSTANT _PT-RET-CONTROLS" in source
     assert "0x200    CONSTANT _PT-RET-CONTROL-COLLECTIONS" in source
     assert "0x400    CONSTANT _PT-RET-CONTROL-ITEMS" in source
-    assert "0x3FF3F  CONSTANT _PT-RET-FEATURE-MASK" in source
+    assert "0x7FF3F  CONSTANT _PT-RET-FEATURE-MASK" in source
     assert "0x8000   CONSTANT _PT-RET-GRID-CELLS" in source
     assert (
         "_PT-RV-FEATURES @ _PT-RET-GRID-CELLS AND\n"
@@ -1573,7 +1573,7 @@ def test_object_common_prefix_group_and_polyline_are_exact_and_bounded() -> None
     assert "_PT-OB-REGION @ 0= OR" in fields
     assert "_PT-M-OBJECT-DEFINE =" in fields
     assert "_PT-M-OBJECT-REPLACE = OR" in fields
-    assert "_PT-OB-KIND @ DUP 1 U< SWAP PT-OBJECT-STATUS-FIELD U> OR" in fields
+    assert "_PT-OB-KIND @ DUP 1 U< SWAP PT-OBJECT-DIVIDER U> OR" in fields
     assert "_PT-OB-X @ _PT-OB-COLS @ _PT-I32-EXTENT? 0=" in fields
     assert "_PT-OB-Y @ _PT-OB-ROWS @ _PT-I32-EXTENT? 0=" in fields
     assert "_PT-OB-Z @ _PT-I32? 0=" in fields

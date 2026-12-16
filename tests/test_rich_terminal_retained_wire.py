@@ -14,6 +14,8 @@ import pytest
 from rich_terminal.apt1 import UINT32_MAX, UINT64_MAX
 from rich_terminal.retained_model import OwnerQuotas, RetainedFeature
 from rich_terminal.retained_scene import (
+    ChromeOrientation,
+    DividerBody,
     ExplicitSamples,
     GroupBody,
     ImageClip,
@@ -21,6 +23,7 @@ from rich_terminal.retained_scene import (
     ObjectBounds,
     ObjectKind,
     PaneBody,
+    ScrollbarBody,
     StatusFieldBody,
     Point,
     PolylineBody,
@@ -877,6 +880,20 @@ def test_every_non_image_object_oracle_round_trips_through_typed_bodies():
                                         0, True, StatusFieldBody("State", "Ready", 8))
     assert decode_object_definition(encode_object_definition(status_field)) == status_field
     kinds.add(status_field.kind)
+
+    scrollbar = ObjectWireDefinition(
+        1, 1, 4, 1, 0, ObjectBounds(19, 0, 1, 10), 0, True,
+        ScrollbarBody(ChromeOrientation.VERTICAL, 50, 10, 10, True),
+    )
+    assert decode_object_definition(encode_object_definition(scrollbar)) == scrollbar
+    kinds.add(scrollbar.kind)
+
+    divider = ObjectWireDefinition(
+        1, 1, 5, 1, 0, ObjectBounds(10, 0, 1, 10), 0, True,
+        DividerBody(ChromeOrientation.VERTICAL, False),
+    )
+    assert decode_object_definition(encode_object_definition(divider)) == divider
+    kinds.add(divider.kind)
 
     assert kinds == set(ObjectKind) - {ObjectKind.IMAGE}
 

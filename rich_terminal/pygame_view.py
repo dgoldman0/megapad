@@ -16,10 +16,17 @@ from . import text_rules
 from .appearance import Appearance, REFERENCE_APPEARANCE, paint_channel
 from .apt1 import UINT32_MAX, UINT64_MAX
 from .retained_model import ResourceFormat
-from .retained_scene import ControlKind, ControlState, ImageFit, StatusSeverity
+from .retained_scene import (
+    ChromeOrientation,
+    ControlKind,
+    ControlState,
+    ImageFit,
+    StatusSeverity,
+)
 from .retained_view import (
     ButtonDraw,
     DialogDraw,
+    DividerDraw,
     FieldDraw,
     DocumentDraw,
     GlyphRunDraw,
@@ -36,6 +43,7 @@ from .retained_view import (
     PolylineDraw,
     ReadoutDraw,
     RetainedDrawPlane,
+    ScrollbarDraw,
     StatusDraw,
     StatusFieldDraw,
     TabDraw,
@@ -958,6 +966,8 @@ _OBJECT_DRAWS = (
     MeterDraw,
     StatusDraw,
     StatusFieldDraw,
+    ScrollbarDraw,
+    DividerDraw,
     PlotDraw,
     WaveformDraw,
 )
@@ -2346,6 +2356,29 @@ def _paint_text_area(
                 if caret is not None:
                     surface.fill((appearance.accent if appearance.flowing else _ACCENT[:3])
                                  if enabled else _DISABLED_TEXT, caret)
+        focused = bool(draw.state & ControlState.SELECTED)
+        cell_w = max(1, region_rect.width // region.logical_cols)
+        cell_h = max(1, region_rect.height // region.logical_rows)
+        if content.rows > content.viewport_rows and not _has_adjacent_scrollbar(
+            region, draw.bounds, ChromeOrientation.VERTICAL
+        ):
+            _paint_inline_scrollbar(
+                pygame_module, surface, anchor, visible_anchor,
+                orientation=ChromeOrientation.VERTICAL,
+                total=content.rows, offset=content.viewport_row,
+                visible=content.viewport_rows, focused=focused,
+                cell_w=cell_w, cell_h=cell_h, appearance=appearance,
+            )
+        if content.columns > content.viewport_columns and not _has_adjacent_scrollbar(
+            region, draw.bounds, ChromeOrientation.HORIZONTAL
+        ):
+            _paint_inline_scrollbar(
+                pygame_module, surface, anchor, visible_anchor,
+                orientation=ChromeOrientation.HORIZONTAL,
+                total=content.columns, offset=content.viewport_column,
+                visible=content.viewport_columns, focused=focused,
+                cell_w=cell_w, cell_h=cell_h, appearance=appearance,
+            )
     finally:
         surface.set_clip(prior_clip)
     return _text_root_entries(region, draw, anchor, visible_anchor)
@@ -2566,6 +2599,28 @@ def _paint_text_grid(
                 bottom=anchor.bottom,
                 width=1,
                 clip=visible_anchor,
+            )
+        focused = bool(draw.state & ControlState.SELECTED)
+        cell_h = max(1, region_rect.height // region.logical_rows)
+        if content.rows > content.viewport_rows and not _has_adjacent_scrollbar(
+            region, draw.bounds, ChromeOrientation.VERTICAL
+        ):
+            _paint_inline_scrollbar(
+                pygame_module, surface, anchor, visible_anchor,
+                orientation=ChromeOrientation.VERTICAL,
+                total=content.rows, offset=content.viewport_row,
+                visible=content.viewport_rows, focused=focused,
+                cell_w=max(1, cell_width), cell_h=cell_h, appearance=appearance,
+            )
+        if content.columns > content.viewport_columns and not _has_adjacent_scrollbar(
+            region, draw.bounds, ChromeOrientation.HORIZONTAL
+        ):
+            _paint_inline_scrollbar(
+                pygame_module, surface, anchor, visible_anchor,
+                orientation=ChromeOrientation.HORIZONTAL,
+                total=content.columns, offset=content.viewport_column,
+                visible=content.viewport_columns, focused=focused,
+                cell_w=max(1, cell_width), cell_h=cell_h, appearance=appearance,
             )
     finally:
         surface.set_clip(prior_clip)
@@ -2884,6 +2939,28 @@ def _paint_item_view(
                 left=anchor.left, top=anchor.top, right=anchor.right, bottom=anchor.bottom,
                 width=1, clip=visible_anchor,
             )
+        if not _has_adjacent_scrollbar(region, draw.bounds, ChromeOrientation.VERTICAL):
+            sb_total, sb_offset, sb_visible = 0, 0, 0
+            if content.item_total > content.viewport_count > 0:
+                sb_total = content.item_total
+                sb_visible = content.viewport_count
+                sb_offset = min(content.viewport_first, sb_total - sb_visible)
+            elif cards and shown:
+                total_card_rows = sum(card_row_count(content, item, slots) for item in shown)
+                if total_card_rows > rows:
+                    sb_total = total_card_rows
+                    sb_visible = rows
+                    sb_offset = min(content.viewport_row, sb_total - sb_visible)
+            if sb_total > sb_visible > 0:
+                _paint_inline_scrollbar(
+                    pygame_module, surface, anchor, visible_anchor,
+                    orientation=ChromeOrientation.VERTICAL,
+                    total=sb_total, offset=sb_offset, visible=sb_visible,
+                    focused=bool(draw.state & ControlState.SELECTED),
+                    cell_w=max(1, region_rect.width // region.logical_cols),
+                    cell_h=max(1, region_rect.height // region.logical_rows),
+                    appearance=appearance,
+                )
     finally:
         surface.set_clip(prior_clip)
     rect = _pixel_rect(visible_anchor)
@@ -3118,6 +3195,18 @@ def _paint_document(
                 left=anchor.left, top=anchor.top, right=anchor.right, bottom=anchor.bottom,
                 width=1, clip=visible_anchor,
             )
+        if not _has_adjacent_scrollbar(region, draw.bounds, ChromeOrientation.VERTICAL):
+            doc_total = sum(item.rows for item in placed)
+            if doc_total > rows > 0:
+                _paint_inline_scrollbar(
+                    pygame_module, surface, anchor, visible_anchor,
+                    orientation=ChromeOrientation.VERTICAL,
+                    total=doc_total, offset=min(content.viewport_row, doc_total - rows),
+                    visible=rows, focused=bool(draw.state & ControlState.SELECTED),
+                    cell_w=max(1, region_rect.width // region.logical_cols),
+                    cell_h=max(1, region_rect.height // region.logical_rows),
+                    appearance=appearance,
+                )
     finally:
         surface.set_clip(prior_clip)
     rect = _pixel_rect(visible_anchor)
@@ -3943,13 +4032,230 @@ def _paint_status_field(pygame_module, surface, font, region, region_rect, draw,
             (draw.label, rect.left, split, _MUTED_TEXT),
             (draw.value, split, rect.right, color),
         ):
-            slot = _WideRect(left, rect.top, right - left, rect.height)
+            inset = max(2, cell_w // 2) if (right - left) > cell_w else 0
+            text_right = right - inset
+            slot = _WideRect(left, rect.top, text_right - left, rect.height)
             visible = _bounded_pygame_rect(pygame_module, slot, clip)
             _paint_bounded_text(
                 pygame_module, surface, font, text, foreground, visible,
-                left=left, right=right, top=rect.top, bottom=rect.bottom,
+                left=left, right=text_right, top=rect.top, bottom=rect.bottom,
                 tab_advance=max(1, cell_w * 4),
             )
+    finally:
+        surface.set_clip(prior_clip)
+
+
+def _has_adjacent_scrollbar(
+    region,
+    bounds,
+    orientation: ChromeOrientation,
+) -> bool:
+    """Return True when an explicit ScrollbarDraw already sits on the edge of BOUNDS."""
+    for candidate in region.draws:
+        if (
+            not isinstance(candidate, ScrollbarDraw)
+            or candidate.orientation is not orientation
+            or candidate.parent_bounds
+        ):
+            continue
+        cb = candidate.bounds
+        if orientation is ChromeOrientation.VERTICAL:
+            if (
+                cb.cell_x == bounds.cell_right
+                and cb.cell_y < bounds.cell_bottom
+                and cb.cell_bottom > bounds.cell_y
+            ):
+                return True
+        else:
+            if (
+                cb.cell_y == bounds.cell_bottom
+                and cb.cell_x < bounds.cell_right
+                and cb.cell_right > bounds.cell_x
+            ):
+                return True
+    return False
+
+
+def _scrollbar_thumb_span(
+    track_len: int,
+    total: int,
+    offset: int,
+    visible: int,
+    min_thumb: int,
+) -> tuple[int, int]:
+    """Return ``(thumb_offset, thumb_len)`` inside a track of ``track_len`` pixels."""
+    if track_len <= 0 or total <= visible or visible <= 0:
+        return 0, 0
+    floor = min(track_len, max(4, min_thumb))
+    thumb_len = max(floor, (track_len * visible + total // 2) // total)
+    thumb_len = min(track_len, thumb_len)
+    max_off = total - visible
+    travel = track_len - thumb_len
+    if max_off <= 0 or travel <= 0:
+        return 0, thumb_len
+    clamped = min(max(0, offset), max_off)
+    pos = (travel * clamped + max_off // 2) // max_off
+    return pos, thumb_len
+
+
+def _paint_inline_scrollbar(
+    pygame_module,
+    surface,
+    anchor: _WideRect,
+    clip,
+    *,
+    orientation: ChromeOrientation,
+    total: int,
+    offset: int,
+    visible: int,
+    focused: bool,
+    cell_w: int,
+    cell_h: int,
+    appearance: Appearance = REFERENCE_APPEARANCE,
+) -> None:
+    """Paint a slim unobtrusive overlay scrollbar along the inner edge of ANCHOR."""
+    if total <= visible or visible <= 0 or anchor.width < 8 or anchor.height < 8:
+        return
+    inset = 1
+    bar = 4 if min(anchor.width, anchor.height) >= 16 else 3
+    if orientation is ChromeOrientation.VERTICAL:
+        track = _WideRect(
+            anchor.right - bar - inset,
+            anchor.top + inset,
+            bar,
+            max(0, anchor.height - 2 * inset),
+        )
+        pos, length = _scrollbar_thumb_span(
+            track.height, total, offset, visible, max(10, cell_h)
+        )
+        thumb = _WideRect(track.left, track.top + pos, track.width, length)
+    else:
+        track = _WideRect(
+            anchor.left + inset,
+            anchor.bottom - bar - inset,
+            max(0, anchor.width - 2 * inset),
+            bar,
+        )
+        pos, length = _scrollbar_thumb_span(
+            track.width, total, offset, visible, max(10, cell_w * 2)
+        )
+        thumb = _WideRect(track.left + pos, track.top, length, track.height)
+    if track.width <= 0 or track.height <= 0 or thumb.width <= 0 or thumb.height <= 0:
+        return
+    track_color = (*appearance.channel, 160) if appearance.flowing else (26, 33, 44, 170)
+    if appearance.flowing:
+        thumb_color = appearance.accent if focused else appearance.highlight
+    else:
+        thumb_color = _ACCENT[:3] if focused else (112, 126, 148)
+    radius = min(2, bar // 2)
+    prior_clip = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        _rounded_rect(pygame_module, surface, track, track_color, radius=radius)
+        _rounded_rect(pygame_module, surface, thumb, thumb_color, radius=radius)
+    finally:
+        surface.set_clip(prior_clip)
+
+
+def _paint_scrollbar(
+    pygame_module,
+    surface,
+    region,
+    region_rect,
+    draw: ScrollbarDraw,
+    *,
+    appearance: Appearance = REFERENCE_APPEARANCE,
+) -> None:
+    """Paint one dedicated SCROLLBAR chrome object with opaque backing."""
+    rect, clip = _object_clip(pygame_module, surface, region, region_rect, draw)
+    if clip.width <= 0 or clip.height <= 0:
+        return
+    cell_w = max(1, region_rect.width // region.logical_cols)
+    cell_h = max(1, region_rect.height // region.logical_rows)
+    backing = appearance.surface if appearance.flowing else _COLLECTION_SURFACE
+    track_color = appearance.channel if appearance.flowing else (26, 33, 44)
+    if appearance.flowing:
+        thumb_color = appearance.accent if draw.focused else appearance.highlight
+    else:
+        thumb_color = _ACCENT[:3] if draw.focused else (112, 126, 148)
+    prior_clip = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        surface.fill(backing, clip)
+        if draw.orientation is ChromeOrientation.VERTICAL:
+            track_w = min(rect.width, max(3, min(6, rect.width - 2)))
+            pad = 1 if rect.height > 3 else 0
+            track = _WideRect(
+                rect.left + (rect.width - track_w) // 2,
+                rect.top + pad,
+                track_w,
+                max(1, rect.height - 2 * pad),
+            )
+            radius = min(3, track_w // 2)
+            _rounded_rect(pygame_module, surface, track, track_color, radius=radius)
+            if draw.total > draw.visible > 0:
+                pos, length = _scrollbar_thumb_span(
+                    track.height, draw.total, draw.offset, draw.visible, max(10, cell_h)
+                )
+                thumb = _WideRect(track.left, track.top + pos, track.width, length)
+                _rounded_rect(pygame_module, surface, thumb, thumb_color, radius=radius)
+        else:
+            track_h = min(rect.height, max(3, min(6, rect.height - 2)))
+            pad = 1 if rect.width > 3 else 0
+            track = _WideRect(
+                rect.left + pad,
+                rect.top + (rect.height - track_h) // 2,
+                max(1, rect.width - 2 * pad),
+                track_h,
+            )
+            radius = min(3, track_h // 2)
+            _rounded_rect(pygame_module, surface, track, track_color, radius=radius)
+            if draw.total > draw.visible > 0:
+                pos, length = _scrollbar_thumb_span(
+                    track.width, draw.total, draw.offset, draw.visible, max(10, cell_w * 2)
+                )
+                thumb = _WideRect(track.left + pos, track.top, length, track.height)
+                _rounded_rect(pygame_module, surface, thumb, thumb_color, radius=radius)
+    finally:
+        surface.set_clip(prior_clip)
+
+
+def _paint_divider(
+    pygame_module,
+    surface,
+    region,
+    region_rect,
+    draw: DividerDraw,
+    *,
+    appearance: Appearance = REFERENCE_APPEARANCE,
+) -> None:
+    """Paint one dedicated DIVIDER hairline with opaque surface backing."""
+    rect, clip = _object_clip(pygame_module, surface, region, region_rect, draw)
+    if clip.width <= 0 or clip.height <= 0:
+        return
+    cell_h = max(1, region_rect.height // region.logical_rows)
+    backing = appearance.surface if appearance.flowing else _COLLECTION_SURFACE
+    if appearance.flowing:
+        line_color = appearance.accent if draw.emphasized else appearance.border
+    else:
+        line_color = _ACCENT[:3] if draw.emphasized else _COLLECTION_BORDER
+    prior_clip = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        surface.fill(backing, clip)
+        if draw.orientation is ChromeOrientation.VERTICAL:
+            cx = rect.left + rect.width // 2
+            pad = min(3, max(0, (rect.height - 4) // 2)) if rect.height <= cell_h else 0
+            line = _clipped_python_rect(
+                pygame_module, cx, rect.top + pad, cx + 1, rect.bottom - pad, clip
+            )
+        else:
+            cy = rect.top + rect.height // 2
+            line = _clipped_python_rect(
+                pygame_module, rect.left, cy, rect.right, cy + 1, clip
+            )
+        if line is not None:
+            surface.fill(line_color, line)
     finally:
         surface.set_clip(prior_clip)
 
@@ -4987,6 +5293,16 @@ def _paint_draw(
     elif isinstance(draw, StatusFieldDraw):
         _paint_status_field(
             pygame_module, surface, font, region, region_rect, draw,
+            appearance=appearance,
+        )
+    elif isinstance(draw, ScrollbarDraw):
+        _paint_scrollbar(
+            pygame_module, surface, region, region_rect, draw,
+            appearance=appearance,
+        )
+    elif isinstance(draw, DividerDraw):
+        _paint_divider(
+            pygame_module, surface, region, region_rect, draw,
             appearance=appearance,
         )
     elif isinstance(draw, MeterDraw):

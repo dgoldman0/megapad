@@ -244,8 +244,9 @@ Feature bits are:
 | 15 | `RET_GRID_CELLS` | typed NUMBER, FORMULA, and ERROR roles in TEXT_GRID |
 | 16 | `RET_CONTROL_DOCUMENTS` | the document CONTROL kind and its input |
 | 17 | `RET_DIALOGS` | modal regions, the dialog and button CONTROL kinds, button activation, and dialog scrolling |
+| 18 | `RET_CHROME` | structural `SCROLLBAR` and `DIVIDER` layout chrome objects |
 
-Bits 18 through 63 are zero. `RET_CORE` is mandatory for every supporting
+Bits 19 through 63 are zero. `RET_CORE` is mandatory for every supporting
 terminal. Every other advertised feature depends on `RET_CORE`. `RET_SERIES`
 also requires `RET_INSTRUMENT`, because its visible consumers are `PLOT` and
 `WAVEFORM`. `RET_CADENCE` may be advertised independently of SERIES.
@@ -1677,6 +1678,8 @@ Object type values are:
 | 9 | `WAVEFORM` | SERIES |
 | 10 | `PANE` | PANES |
 | 11 | `STATUS_FIELD` | STATUS_FIELDS |
+| 12 | `SCROLLBAR` | CHROME |
+| 13 | `DIVIDER` | CHROME |
 
 No object type in this table defines an input-producing semantic UI control.
 PANE explicitly describes pane chrome and a region relationship; it preserves
@@ -1997,6 +2000,52 @@ CELL under the existing unsupported-discovery rule. Unsupported STF1 versions,
 reserved flags or severity, malformed text, and invalid slot geometry reject
 the whole transaction under Section 15. A renderer must not silently omit an
 advertised status field or infer status fields from ordinary CELL glyphs.
+
+### 11.12 SCROLLBAR
+
+SCROLLBAR publishes one read-only proportional scrollbar track and thumb over a
+bounded content extent. It uses ordinary OBJECT identity, DEFINE/REPLACE,
+visibility, drop, owner quota, transaction, and revision rules, carries zero
+UTF-8 text, and requires `RET_CHROME` (bit 18) plus positive `max_objects`.
+Its minimum inbound payload is 88 bytes (64-byte OBJECT prefix + 24-byte body)
+and its complete transaction floor is 288 bytes.
+
+The body is a 24-byte `<IHHIIII>` structure:
+
+| Offset | Field | Type |
+|---:|---|---|
+| 0 | tag = `0x31524253` (`SBR1`) | u32 |
+| 4 | version = 1 | u16 |
+| 6 | flags: bit 0 = `HORIZONTAL` (0 vertical, 1 horizontal), bit 1 = `FOCUSED`; bits 2..15 zero | u16 |
+| 8 | `total` content extent | u32 |
+| 12 | `offset` scroll position | u32 |
+| 16 | `visible` viewport extent | u32 |
+| 20 | reserved = 0 | u32 |
+
+When `total > 0`, `visible` must be positive. When `total <= visible`, `offset`
+must be zero (the content fits without scrolling). When `total > visible`,
+`offset <= total - visible`. SCROLLBAR is pointer-transparent like other
+OBJECTs; updates use complete OBJECT_REPLACE.
+
+### 11.13 DIVIDER
+
+DIVIDER publishes one read-only vertical or horizontal layout hairline. It uses
+ordinary OBJECT identity, DEFINE/REPLACE, visibility, drop, owner quota,
+transaction, and revision rules, carries zero UTF-8 text, and requires
+`RET_CHROME` (bit 18) plus positive `max_objects`. Its payload is 80 bytes
+(64-byte OBJECT prefix + 16-byte body).
+
+The body is a 16-byte `<IHHQ>` structure:
+
+| Offset | Field | Type |
+|---:|---|---|
+| 0 | tag = `0x31564944` (`DIV1`) | u32 |
+| 4 | version = 1 | u16 |
+| 6 | flags: bit 0 = `HORIZONTAL` (0 vertical, 1 horizontal), bit 1 = `EMPHASIZED`; bits 2..15 zero | u16 |
+| 8 | reserved = 0 | u64 |
+
+DIVIDER is pointer-transparent like other OBJECTs; updates use complete
+OBJECT_REPLACE.
 
 ## 12. Bounded i64 series
 

@@ -90,6 +90,8 @@ def test_semantic_guest_and_renderer_path_stays_architecturally_aligned() -> Non
         "WAVEFORM",
         "PANE",
         "STATUS_FIELD",
+        "SCROLLBAR",
+        "DIVIDER",
     ]
 
 
