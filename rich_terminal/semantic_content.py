@@ -92,9 +92,14 @@ class SemanticTextState(IntFlag):
 
     CURRENT = 1 << 0
     UNAVAILABLE = 1 << 1
+    MARKED = 1 << 2
 
 
-SEMANTIC_TEXT_STATE_MASK = SemanticTextState.CURRENT | SemanticTextState.UNAVAILABLE
+SEMANTIC_TEXT_STATE_MASK = (
+    SemanticTextState.CURRENT
+    | SemanticTextState.UNAVAILABLE
+    | SemanticTextState.MARKED
+)
 
 
 class TextStyle(IntEnum):

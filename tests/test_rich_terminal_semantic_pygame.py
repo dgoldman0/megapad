@@ -1901,3 +1901,103 @@ def test_a_disabled_document_is_a_surface_without_links():
     assert not any(isinstance(e, DocumentHitTarget) for e in result.hit_entries)
     assert [e.control_id for e in result.hit_entries if isinstance(e, ControlSurface)] == [60]
     assert _resolve(result, 45, 25) is None
+
+
+def test_text_grid_marked_indicator_and_item_view_empty_text_and_sections_header():
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.appearance import FLOWING_APPEARANCE, REFERENCE_APPEARANCE
+    from rich_terminal.semantic_items import ItemViewFlag
+
+    grid_content = SemanticTextContent(
+        content_revision=2,
+        rows=1,
+        columns=2,
+        viewport_row=0,
+        viewport_column=0,
+        viewport_rows=1,
+        viewport_columns=2,
+        flags=SemanticContentFlag.READ_ONLY,
+        primary_key=0,
+        primary_offset=0,
+        anchor_key=0,
+        anchor_offset=0,
+        items=(
+            SemanticTextItem(
+                1, 0, 0, 1, 1, SemanticTextRole.CONTENT,
+                SemanticTextState.MARKED, "5",
+            ),
+            SemanticTextItem(
+                2, 0, 1, 1, 1, SemanticTextRole.CONTENT,
+                SemanticTextState(0), "6",
+            ),
+        ),
+    )
+    grid = TextGridDraw(71, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 6, 1), grid_content)
+    for appearance in (REFERENCE_APPEARANCE, FLOWING_APPEARANCE):
+        surf = pygame.Surface((60, 14))
+        surf.fill((0, 0, 0))
+        composite_draw_plane_result(
+            pygame, surf, _plane(_region(grid, cols=6, rows=1)),
+            _StyleFont(pygame), 10, 14, appearance=appearance,
+        )
+        accent = appearance.accent if appearance.flowing else (78, 139, 246)
+        marked_cell = {
+            tuple(surf.get_at((x, y)))[:3]
+            for x in range(1, 29)
+            for y in range(10, 13)
+        }
+        plain_cell = {
+            tuple(surf.get_at((x, y)))[:3]
+            for x in range(31, 59)
+            for y in range(10, 13)
+        }
+        assert accent in marked_cell
+        assert accent not in plain_cell
+
+    # Empty ITEM_VIEW with SECTIONS/TABLE header and multiline wrapped empty_text.
+    empty_view = ItemViewContent(
+        content_revision=9,
+        role=ItemViewRole.SECTIONS,
+        flags=ItemViewFlag.HAS_EMPTY_TEXT,
+        columns=(
+            ItemColumn(ItemColumnKind.TEXT, "2026-12-16"),
+            ItemColumn(ItemColumnKind.NUMBER, "0"),
+        ),
+        item_total=0,
+        viewport_first=0,
+        viewport_count=0,
+        items=(),
+        empty_text="No entries for this day",
+    )
+    iv = ItemViewDraw(72, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 18, 6), empty_view)
+    plane = _plane(_region(iv, cols=18, rows=6))
+    font = _StyleFont(pygame)
+    full = pygame.Surface((180, 60))
+    full.fill((0, 0, 0))
+    result = composite_draw_plane_result(pygame, full, plane, font, 10, 10)
+    (target,) = [e for e in result.hit_entries if isinstance(e, ItemHitTarget)]
+    assert target.items == ()
+    # Header row 0 draws the title ("2026-12-16") and right-aligned count ("0").
+    header_chars = {
+        look[0]
+        for x in range(180)
+        for y in range(10)
+        if (look := font.look_at(full, x, y)) is not None
+    }
+    assert {"2", "0", "6", "-"} <= header_chars
+    # Empty text wraps inside rows 2..5 in muted color.
+    body_looks = {
+        font.look_at(full, x, y)
+        for x in range(180)
+        for y in range(20, 60)
+    } - {None}
+    assert any(look[0] == "N" and look[1] == (157, 168, 184) for look in body_looks)
+    # Partial repaint matches full paint byte-for-byte.
+    partial = pygame.Surface((180, 60))
+    partial.fill((0, 0, 0))
+    partial.set_clip(pygame.Rect(0, 0, 90, 60))
+    composite_draw_plane_result(pygame, partial, plane, font, 10, 10)
+    partial.set_clip(pygame.Rect(90, 0, 90, 60))
+    composite_draw_plane_result(pygame, partial, plane, font, 10, 10)
+    partial.set_clip(None)
+    assert pygame.image.tobytes(partial, "RGB") == pygame.image.tobytes(full, "RGB")

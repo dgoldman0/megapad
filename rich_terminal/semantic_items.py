@@ -57,13 +57,16 @@ class ItemViewRole(IntEnum):
 class ItemViewFlag(IntFlag):
     """Bits 0 and 1 hold the paragraph direction of every field and label
     (APT-1-TEXT Section 7.1): neither for AUTO, one for LTR or RTL.  Both
-    together are invalid."""
+    together are invalid.  Bit 2 indicates a nonempty trailing ``empty_text``
+    placeholder carried after the items."""
 
     DIRECTION_LTR = 1 << 0
     DIRECTION_RTL = 1 << 1
+    HAS_EMPTY_TEXT = 1 << 2
 
 
-ITEM_VIEW_FLAG_MASK = ItemViewFlag.DIRECTION_LTR | ItemViewFlag.DIRECTION_RTL
+_DIRECTION_BITS = ItemViewFlag.DIRECTION_LTR | ItemViewFlag.DIRECTION_RTL
+ITEM_VIEW_FLAG_MASK = _DIRECTION_BITS | ItemViewFlag.HAS_EMPTY_TEXT
 
 
 class ItemColumnKind(IntEnum):
@@ -313,8 +316,10 @@ class ItemViewContent:
     viewport_count: int
     items: tuple[ViewItem, ...]
     viewport_row: int = 0
+    empty_text: str = ""
     style_run_count: int = field(init=False, repr=False, compare=False)
     _by_key: dict = field(init=False, repr=False, compare=False)
+    _empty_utf8_bytes: int = field(init=False, repr=False, compare=False)
     _utf8_bytes: int = field(init=False, repr=False, compare=False)
     _wire_bytes: int = field(init=False, repr=False, compare=False)
 
@@ -335,9 +340,16 @@ class ItemViewContent:
         flag_bits = _integer("flags", self.flags, minimum=0, maximum=UINT16_MAX)
         if flag_bits & ~int(ITEM_VIEW_FLAG_MASK):
             raise ValueError("flags contain reserved item view bits")
-        if flag_bits == int(ITEM_VIEW_FLAG_MASK):
+        if flag_bits & int(_DIRECTION_BITS) == int(_DIRECTION_BITS):
             raise ValueError("flags name both LTR and RTL")
-        object.__setattr__(self, "flags", ItemViewFlag(flag_bits))
+        flags = ItemViewFlag(flag_bits)
+        empty_utf8 = _clean_text("empty_text", self.empty_text, allow_line_feed=True)
+        if flags & ItemViewFlag.HAS_EMPTY_TEXT:
+            if not empty_utf8:
+                raise ValueError("HAS_EMPTY_TEXT requires nonempty empty_text")
+        elif empty_utf8:
+            raise ValueError("empty_text requires HAS_EMPTY_TEXT flag")
+        object.__setattr__(self, "flags", flags)
         if self.viewport_row and self.role is not ItemViewRole.CARDS:
             raise ValueError("only cards have a viewport row")
         if self.item_total == 0:
@@ -414,10 +426,15 @@ class ItemViewContent:
                 if item.depth == prior.depth + 1 and item.parent_key != prior.item_key:
                     raise ValueError("an item deeper than the one before is not its child")
             prior = item
+        if len(empty_utf8) > UINT32_MAX - wire_bytes:
+            raise ValueError("item view content exceeds u32 wire bytes")
+        wire_bytes += len(empty_utf8)
+        utf8_bytes += len(empty_utf8)
         object.__setattr__(self, "columns", columns)
         object.__setattr__(self, "items", items)
         object.__setattr__(self, "style_run_count", style_run_count)
         object.__setattr__(self, "_by_key", by_key)
+        object.__setattr__(self, "_empty_utf8_bytes", len(empty_utf8))
         object.__setattr__(self, "_utf8_bytes", utf8_bytes)
         object.__setattr__(self, "_wire_bytes", wire_bytes)
 
@@ -515,7 +532,7 @@ def encode_item_view_content(content: ItemViewContent) -> bytes:
         content.viewport_count,
         len(content.items),
         content.viewport_row,
-        0,
+        content._empty_utf8_bytes,
     )
     offset = _HEADER.size
     for column in content.columns:
@@ -549,6 +566,10 @@ def encode_item_view_content(content: ItemViewContent) -> bytes:
                     result, offset, run.start, run.length, int(run.meaning), 0
                 )
                 offset += _STYLE_RUN.size
+    if content._empty_utf8_bytes:
+        empty_raw = content.empty_text.encode("utf-8", "strict")
+        result[offset : offset + len(empty_raw)] = empty_raw
+        offset += len(empty_raw)
     return bytes(result)
 
 
@@ -595,7 +616,7 @@ def decode_item_view_content(payload) -> ItemViewContent:
         viewport_count,
         item_count,
         viewport_row,
-        reserved1,
+        empty_bytes,
     ) = _HEADER.unpack_from(raw)
     if tag != ITEM_VIEW_TAG:
         raise _fail(SemanticContentErrorCode.CONSISTENCY, "item view content tag is not ITM1")
@@ -604,7 +625,7 @@ def decode_item_view_content(payload) -> ItemViewContent:
             SemanticContentErrorCode.ENUM,
             f"item view content version {version} is not canonical",
         )
-    if reserved0 or reserved1:
+    if reserved0:
         raise _fail(
             SemanticContentErrorCode.RESERVED, "item view content reserved field is nonzero"
         )
@@ -618,8 +639,18 @@ def decode_item_view_content(payload) -> ItemViewContent:
         raise _fail(
             SemanticContentErrorCode.RESERVED, "item view flags contain reserved bits"
         )
-    if flags == int(ITEM_VIEW_FLAG_MASK):
+    if flags & int(_DIRECTION_BITS) == int(_DIRECTION_BITS):
         raise _fail(SemanticContentErrorCode.ENUM, "item view direction 3 is invalid")
+    if not (flags & int(ItemViewFlag.HAS_EMPTY_TEXT)) and empty_bytes:
+        raise _fail(
+            SemanticContentErrorCode.RESERVED,
+            "item view empty_bytes is nonzero without HAS_EMPTY_TEXT",
+        )
+    if (flags & int(ItemViewFlag.HAS_EMPTY_TEXT)) and not empty_bytes:
+        raise _fail(
+            SemanticContentErrorCode.CONSISTENCY,
+            "item view HAS_EMPTY_TEXT requires positive empty_bytes",
+        )
     remaining = len(raw) - _HEADER.size
     if column_count > remaining // _COLUMN.size:
         raise _fail(
@@ -739,6 +770,14 @@ def decode_item_view_content(payload) -> ItemViewContent:
             )
         except (TypeError, ValueError) as exc:
             raise _fail(SemanticContentErrorCode.CONSISTENCY, str(exc)) from exc
+    empty_text = ""
+    if empty_bytes:
+        if empty_bytes > len(raw) - offset:
+            raise _fail(SemanticContentErrorCode.PAYLOAD, "item view empty_text is truncated")
+        empty_text = _decode_text(
+            raw[offset : offset + empty_bytes], "empty text", allow_line_feed=True
+        )
+        offset += empty_bytes
     if offset != len(raw):
         raise _fail(SemanticContentErrorCode.PAYLOAD, "item view content has trailing bytes")
     try:
@@ -752,6 +791,7 @@ def decode_item_view_content(payload) -> ItemViewContent:
             viewport_count=viewport_count,
             items=tuple(items),
             viewport_row=viewport_row,
+            empty_text=empty_text,
         )
     except (TypeError, ValueError) as exc:
         raise _fail(SemanticContentErrorCode.CONSISTENCY, str(exc)) from exc

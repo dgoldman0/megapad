@@ -374,9 +374,11 @@ def test_decoder_rejects_every_noncanonical_byte() -> None:
     assert _code(bytes(bad)) is SemanticContentErrorCode.ENUM
     bad = bytearray(raw); bad[18] = 3
     assert _code(bytes(bad)) is SemanticContentErrorCode.ENUM
-    bad = bytearray(raw); bad[18] = 4
+    bad = bytearray(raw); bad[18] = 8
     assert _code(bytes(bad)) is SemanticContentErrorCode.RESERVED
-    # The viewport row belongs to cards; the last header field is reserved.
+    bad = bytearray(raw); bad[18] = 4
+    assert _code(bytes(bad)) is SemanticContentErrorCode.CONSISTENCY
+    # The viewport row belongs to cards; empty_bytes without HAS_EMPTY_TEXT is reserved.
     bad = bytearray(raw); bad[40] = 1
     assert _code(bytes(bad)) is SemanticContentErrorCode.CONSISTENCY
     bad = bytearray(raw); bad[44] = 1
@@ -511,3 +513,40 @@ def test_a_terminal_checks_the_viewport_row_against_the_control_width() -> None:
                      content=_transcript(viewport_row=6))
     assert card_row_count(narrow.content, first, 16) == 7
     assert narrow.content.viewport_row == 6
+
+
+def test_item_view_empty_text_codec_and_validation() -> None:
+    content = ItemViewContent(
+        content_revision=5,
+        role=ItemViewRole.LIST,
+        flags=ItemViewFlag.HAS_EMPTY_TEXT,
+        columns=(ItemColumn(TEXT, "2026-12-16"), ItemColumn(NUMBER, "0")),
+        item_total=0,
+        viewport_first=0,
+        viewport_count=0,
+        items=(),
+        empty_text="No entries for this day\nPress Ctrl+N to add one",
+    )
+    raw = encode_item_view_content(content)
+    assert len(raw) == content.wire_bytes
+    empty_raw = content.empty_text.encode("utf-8")
+    assert int.from_bytes(raw[44:48], "little") == len(empty_raw)
+    assert raw[-len(empty_raw):] == empty_raw
+    assert content.utf8_bytes == len("2026-12-16") + len("0") + len(empty_raw)
+    assert decode_item_view_content(raw) == content
+
+    definition = _item_view_control(content)
+    assert decode_control_definition(encode_control_definition(definition)) == definition
+
+    with pytest.raises(ValueError, match="HAS_EMPTY_TEXT"):
+        ItemViewContent(
+            1, ItemViewRole.LIST, ItemViewFlag(0), (ItemColumn(TEXT),),
+            0, 0, 0, (), empty_text="missing flag",
+        )
+    with pytest.raises(ValueError, match="nonempty empty_text"):
+        ItemViewContent(
+            1, ItemViewRole.LIST, ItemViewFlag.HAS_EMPTY_TEXT, (ItemColumn(TEXT),),
+            0, 0, 0, (), empty_text="",
+        )
+    truncated = raw[:-3]
+    assert _code(truncated) is SemanticContentErrorCode.PAYLOAD

@@ -146,7 +146,7 @@ def test_stx1_collection_has_exact_headers_and_round_trips() -> None:
     assert header.value.code is SemanticContentErrorCode.RESERVED
 
     reserved_state = bytearray(payload)
-    reserved_state[72 + 26] = 4
+    reserved_state[72 + 26] = 8
     with pytest.raises(SemanticContentError) as item:
         decode_semantic_text_content(reserved_state)
     assert item.value.code is SemanticContentErrorCode.RESERVED
@@ -722,3 +722,38 @@ def test_text_area_line_numbers_gutter_codec_and_validation() -> None:
     )
     with pytest.raises(ValueError, match="TEXT_GRID"):
         _root(ControlKind.TEXT_GRID, grid)
+
+
+def test_text_grid_marked_state_round_trip_and_text_area_refusal() -> None:
+    marked_item = SemanticTextItem(
+        item_key=12,
+        row=0,
+        column=0,
+        row_span=1,
+        column_span=1,
+        role=SemanticTextRole.CONTENT,
+        state=SemanticTextState.CURRENT | SemanticTextState.MARKED,
+        text="16",
+    )
+    grid = SemanticTextContent(
+        content_revision=2,
+        rows=1,
+        columns=2,
+        viewport_row=0,
+        viewport_column=0,
+        viewport_rows=1,
+        viewport_columns=2,
+        flags=SemanticContentFlag.READ_ONLY,
+        primary_key=12,
+        primary_offset=0,
+        anchor_key=0,
+        anchor_offset=0,
+        items=(marked_item,),
+    )
+    decoded = decode_semantic_text_content(encode_semantic_text_content(grid))
+    assert decoded == grid
+    assert decoded.items[0].state == (
+        SemanticTextState.CURRENT | SemanticTextState.MARKED
+    )
+    assert _root(ControlKind.TEXT_GRID, grid).content == grid
+    assert not grid.text_area_compatible

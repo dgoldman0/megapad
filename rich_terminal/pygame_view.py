@@ -2690,6 +2690,33 @@ def _paint_text_grid(
                 tab_advance=tab_advance,
                 direction=content.direction,
             )
+            if item.state & SemanticTextState.MARKED:
+                is_primary_active = (
+                    item.item_key == content.primary_key
+                    and not (item.state & SemanticTextState.UNAVAILABLE)
+                )
+                mark_color = (
+                    _DISABLED_TEXT
+                    if not enabled or (item.state & SemanticTextState.UNAVAILABLE)
+                    else (
+                        appearance.surface
+                        if appearance.flowing and is_primary_active
+                        else (appearance.accent if appearance.flowing else _ACCENT[:3])
+                    )
+                )
+                mark_w = max(2, min(6, (logical_right - logical_left) // 3))
+                mark_left = (logical_left + logical_right - mark_w) // 2
+                mark_bottom = max(logical_top + 2, logical_bottom - 2)
+                mark_rect = _clipped_python_rect(
+                    pygame_module,
+                    mark_left,
+                    mark_bottom - 2,
+                    mark_left + mark_w,
+                    mark_bottom,
+                    visible_item,
+                )
+                if mark_rect is not None:
+                    surface.fill(mark_color, mark_rect)
 
         surface.set_clip(visible_anchor)
         if not appearance.flowing:
@@ -2779,7 +2806,7 @@ def _paint_item_view(
     enabled = bool(draw.state & ControlState.ENABLED)
     role = content.role
     shown = content.shown_items()
-    header = role is ItemViewRole.TABLE and any(
+    header = role is not ItemViewRole.CARDS and any(
         column.label for column in content.columns
     )
     cards = role is ItemViewRole.CARDS
@@ -2872,12 +2899,31 @@ def _paint_item_view(
         row = 0
         if header:
             top, bottom = row_edge(0), row_edge(1)
-            for index, column in enumerate(content.columns):
-                first = column_starts[index]
-                paint_text(
-                    None, column.label, first, first + column_widths[index], top, bottom,
-                    color=_MUTED_TEXT, end=column.kind is ItemColumnKind.NUMBER,
-                )
+            if role is ItemViewRole.TABLE:
+                for index, column in enumerate(content.columns):
+                    first = column_starts[index]
+                    paint_text(
+                        None, column.label, first, first + column_widths[index], top, bottom,
+                        color=_MUTED_TEXT, end=column.kind is ItemColumnKind.NUMBER,
+                    )
+            else:
+                right = slots
+                for index in range(len(content.columns) - 1, 0, -1):
+                    label = content.columns[index].label
+                    if not label:
+                        continue
+                    width = width_of(label)
+                    paint_text(
+                        None, label, max(0, right - width), right, top, bottom,
+                        color=_MUTED_TEXT if enabled else _DISABLED_TEXT, end=True,
+                    )
+                    right = max(0, right - width - _ITEM_GAP)
+                if content.columns[0].label:
+                    paint_text(
+                        None, content.columns[0].label, 0, right, top, bottom,
+                        color=_TEXT if enabled else _DISABLED_TEXT,
+                        look=REFERENCE_TEXT_THEME[TextStyle.HEADING],
+                    )
             line = _clipped_python_rect(
                 pygame_module, anchor.left, bottom - 1, anchor.right, bottom, visible_anchor
             )
@@ -2887,6 +2933,27 @@ def _paint_item_view(
         heading = REFERENCE_TEXT_THEME[TextStyle.HEADING]
         if cards:
             row = -content.viewport_row
+        if not shown and content.empty_text:
+            empty_row = row + (1 if rows > row + 1 else 0)
+            empty_left = 1 if slots > 2 else 0
+            empty_right = slots - 1 if slots > 2 else slots
+            empty_width = max(1, empty_right - empty_left)
+            empty_color = _MUTED_TEXT if enabled else _DISABLED_TEXT
+            for empty_line in text_rules.cached_lines(
+                content.empty_text, direction, empty_width
+            ):
+                if empty_row >= rows:
+                    break
+                paint_layout(
+                    None,
+                    empty_line,
+                    empty_left,
+                    empty_right,
+                    row_edge(empty_row),
+                    row_edge(empty_row + 1),
+                    color=empty_color,
+                )
+                empty_row += 1
         for item in shown:
             item_rows = card_row_count(content, item, slots) if cards else 1
             item_row = row

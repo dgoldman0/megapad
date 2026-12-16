@@ -186,9 +186,9 @@ Roles are 1 `CONTENT`, 2 `ROW_HEADER`, 3 `COLUMN_HEADER`, 4 `NUMBER`,
 5 `FORMULA`, and 6 `ERROR`. The last three roles require the explicitly
 advertised `RET_GRID_CELLS` capability (bit 15), which itself requires
 `RET_CONTROL_COLLECTIONS`. They are valid only in TEXT_GRID. STX1 retains
-version 1 and its exact existing header and item layout. State bit 0 is
-`CURRENT`; bit 1 is `UNAVAILABLE`; other bits are zero and an unavailable item
-cannot be current. Text is well-formed Unicode scalar UTF-8 in logical order
+version 1 and its exact existing header and item layout. State bit 0 is `CURRENT`; bit 1 is `UNAVAILABLE`; bit 2 is `MARKED`
+(e.g. a calendar date that has entries); other bits are zero and an
+unavailable item cannot be current. Text is well-formed Unicode scalar UTF-8 in logical order
 and contains no C0 control scalar other than U+0009 HORIZONTAL TAB, and no
 DEL. A tab is one character one cell wide. Offsets count Unicode scalar
 values, not UTF-8 bytes or characters. The client places them on character
@@ -319,12 +319,15 @@ All integers are little-endian. The 48-byte header is `<IHHQHHIIIIIII>`:
 | 32 | viewport count | u32 |
 | 36 | carried item count | u32 |
 | 40 | viewport row | u32 |
-| 44 | reserved = 0 | u32 |
+| 44 | empty text bytes (`0` unless `HAS_EMPTY_TEXT` is set) | u32 |
 
 Roles are 1 `LIST`, 2 `TREE`, 3 `TABLE`, 4 `SECTIONS`, and 5 `CARDS`.
 Content flag bits 0 and 1 hold the paragraph direction of every field and
 column label (`APT-1-TEXT.md` Section 7.1): 0 `AUTO`, 1 `LTR`, 2 `RTL`; 3 is
-invalid. All other bits are zero.
+invalid. Bit 2 is `HAS_EMPTY_TEXT`: when set, `empty text bytes` is positive
+and that many clean UTF-8 bytes (line feeds allowed) follow the last item as
+a renderer-laid-out empty-state message when the view has no items. When bit 2
+is clear, `empty text bytes` is zero. All other bits are zero.
 
 Exactly `column count` column records follow the header. Each is the 8-byte
 `<HHI>`: u16 column kind, u16 column flags, and u32 label bytes, followed by
