@@ -1070,6 +1070,7 @@ inline void register_bindings(py::module_& module) {
         .def("turns", &sched::CoreScheduler::turns, py::arg("core"))
         .def("awake", &sched::CoreScheduler::awake, py::arg("core"))
         .def("any_awake", &sched::CoreScheduler::any_awake)
+        .def_property_readonly("next_core", &sched::CoreScheduler::next_core)
         .def("begin_next_turn", &sched::CoreScheduler::begin_next_turn)
         .def_property_readonly("turn_left", &sched::CoreScheduler::turn_left)
         .def_property_readonly("turn_used", &sched::CoreScheduler::turn_used)

@@ -39,7 +39,7 @@ from simulator.timer import HostedTimerService
 # span a native session's quantum already runs without returning. At 8,192
 # steps the return itself was a fifth to a third of a compute-bound run.
 UNQUANTIZED_NATIVE_INTERVAL_STEPS = 65536
-SEMANTIC_API_VERSION = 21
+SEMANTIC_API_VERSION = 22
 
 _REFERENCE_FIELD_RAW_METHODS = tuple(
     (name, vars(field_service.HostedFieldALUService)[name])
@@ -130,6 +130,7 @@ class NativeExecutor:
             Continuation,
             dense_regions=dense_regions,
         )
+        self.is_dense = self.program.is_dense()
         # Only original installed BIOS callbacks may become native primitives.
         # Later same-named host callbacks and source definitions keep their XT.
         self.primitives = {
@@ -425,6 +426,9 @@ class NativeExecutor:
         result = {"entries": self.entries, "semantic_steps": self.semantic_steps,
                   "plans": len(self.plans),
                   "native_worker_turns": self.native_worker_turns}
+        parallel_stats = getattr(self.program, "parallel_stats", None)
+        if parallel_stats is not None:
+            result["parallel"] = parallel_stats()
         if self.profile_enabled:
             result["profile"] = {
                 "exits": dict(self.exit_counts),
@@ -909,6 +913,18 @@ class NativeExecutor:
 
     def core_peaks(self, core):
         return self.program.core_peaks(core)
+
+    def speculate_round(self, tasks, lanes):
+        self.program.speculate_round(tasks, lanes)
+
+    def commit_speculated_lane(self, lane_idx):
+        return self.program.commit_speculated_lane(lane_idx)
+
+    def mark_spec_opaque(self):
+        self.program.mark_spec_opaque()
+
+    def parallel_stats(self):
+        return self.program.parallel_stats()
 
     def run(self, current, ip, context, meter, quantum_limit, machine_allowance=0):
         self.machine_handoff = None

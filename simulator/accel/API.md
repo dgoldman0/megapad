@@ -5,7 +5,7 @@
 The extension and its Python owner are built from the same checkout and use
 one current internal interface. Rebuild the extension after changing this
 boundary with `python setup_simulator_accel.py build_ext --inplace --force`.
-The extension exports `SEMANTIC_API_VERSION = 21`; its Python owner checks this
+The extension exports `SEMANTIC_API_VERSION = 22`; its Python owner checks this
 version before admission. An explicit native request rejects older builds;
 automatic selection keeps the reference executor and the Python dictionary
 when the version mismatches. The simulator's CRC and storage services are
@@ -642,3 +642,33 @@ reconstructing Python continuation dictionaries:
   `TURN_DONE`; `release_core(core)` discards a slot on cluster reset.
 - `core_resident(core)`, `core_call_chain(core)`, and `core_peaks(core)`
   inspect resident slots for diagnostics without evicting them.
+
+## Speculative parallel rounds
+
+When every configured ordinary region uses dense guest memory (`is_dense()` is
+true), `NativeProgram` supports GIL-released speculative parallel rounds across
+1, 2, or 4 host lanes under the commit rule of
+`docs/multicore-simulator-plan.md` section 4.8:
+
+- `speculate_round(tasks, lanes)` pre-binds call and `DOES>` plan pointers,
+  releases the Python GIL, and runs every core's speculative prefix across
+  `lanes` host threads (the calling thread plus at most `lanes - 1` persistent
+  helper threads joined cleanly in `~NativeProgram()` and `gc_clear()`). Each
+  lane reads unmodified bytes directly from dense regions, writes into private
+  4 KiB copy-on-write shadow pages with per-byte write masks, and records 8-byte
+  read-cell bitmasks for every cell read before complete local overwrite. Any
+  device access, MMIO, spinlock, `IDL`, bulk/tile/CRC/disk operation, MPU
+  block, fault, or odd-quantum tail stops the speculative prefix cleanly at
+  `TURN_SPEC_BOUNDARY` without mutating shared state.
+- `commit_speculated_lane(lane_idx)` validates `(read_cells & committed_writes)
+  == 0` in ascending core order, applies modified bytes atomically to the dense
+  regions, merges continuation updates into `CoreSlot[core]`, and returns
+  `(committed, stop_reason, steps, fpcsr)`. Conflicting lanes roll back with
+  zero shared-state effects and rerun sequentially.
+- `mark_spec_opaque()` marks the remainder of the current round's speculative
+  batch opaque after a sequential remainder runs, forcing later lanes in that
+  batch to rerun sequentially.
+- `parallel_stats()` returns counts of `parallel_rounds`, `speculative_lanes`,
+  `speculative_commits`, `speculative_full_commits`, and
+  `speculative_rollbacks`. `CoreScheduler.next_core` exposes the lowest core ID
+  not yet visited in the current round.

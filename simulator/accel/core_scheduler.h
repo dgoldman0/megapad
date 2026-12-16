@@ -80,6 +80,9 @@ public:
     // The core whose turn is running, or -1 between turns.
     int current() const noexcept { return current_; }
 
+    // The lowest core ID not yet visited in the current round.
+    int next_core() const noexcept { return next_; }
+
     // Begin the next turn of this round: the lowest awake core after the
     // last one served. -1 when the round has no further turn.
     int begin_next_turn() {

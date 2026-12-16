@@ -96,6 +96,18 @@ class _NativeWorker:
     had_pointer_capture: bool
 
 
+@dataclass(slots=True)
+class _SpecItem:
+    """One core prepared for a Stage 8b speculative parallel round."""
+
+    core: int
+    fresh: bool
+    context: object
+    meter: object
+    root_id: int
+    suspended: object | None = None
+
+
 # What run_host returns when core 0 slept through the round.
 NOT_RUN = _NotRun()
 
@@ -127,6 +139,7 @@ class HostedCores:
         full_cores: int,
         clusters: int = 0,
         quantum: int,
+        parallel_lanes: int | None = None,
     ) -> None:
         from simulator.native_execution import load_native_extension
 
@@ -155,6 +168,21 @@ class HostedCores:
         self._turn_spin = extension.TURN_SPIN
         self._turn_idle = extension.TURN_IDLE
         self._turn_done = extension.TURN_DONE
+        self._turn_spec_boundary = extension.TURN_SPEC_BOUNDARY
+        native = runtime._native_execution
+        if parallel_lanes is None:
+            if native is not None and native.is_dense and self.total_cores >= 2:
+                self._parallel_lanes = 4 if self.total_cores >= 4 else 2
+            else:
+                self._parallel_lanes = 0
+        else:
+            if (
+                isinstance(parallel_lanes, bool)
+                or not isinstance(parallel_lanes, int)
+                or parallel_lanes not in (0, 1, 2, 4)
+            ):
+                raise ValueError("parallel_lanes must be 0, 1, 2, or 4")
+            self._parallel_lanes = parallel_lanes
         self.active = 0
         # The worker slots, which CORE-STATUS / KERNEL-STATUS read: the job
         # each core was last given, zero once it ends. Core 0's slot takes a
@@ -239,6 +267,10 @@ class HostedCores:
 
     def steps(self, core: int) -> int:
         return self.scheduler.steps(core)
+
+    @property
+    def parallel_lanes(self) -> int:
+        return self._parallel_lanes
 
     def cluster_for(self, core: int) -> HostedCluster | None:
         """Return the HostedCluster owning ``core``, or None for full cores."""
@@ -598,6 +630,8 @@ class HostedCores:
         while True:
             core = scheduler.current
             if core < 0:
+                if scheduler.next_core > 0 and self._try_parallel_workers():
+                    continue
                 core = scheduler.begin_next_turn()
                 if core >= 0:
                     self._start_turn()
@@ -683,6 +717,23 @@ class HostedCores:
                     scheduler.end_turn(turn_end.QUANTUM)
                     core = -1
                 if core < 0:
+                    if (
+                        scheduler.next_core == 0
+                        and suspended is not None
+                        and not after_sleep
+                    ):
+                        prior_c0, suspended = suspended, None
+                        res = self._try_parallel_round(core0_suspended=prior_c0)
+                        if res is not None:
+                            tag, new_susp, new_after = res
+                            if tag == "CORE0_DONE":
+                                return
+                            suspended = new_susp
+                            after_sleep = new_after
+                            continue
+                        suspended = prior_c0
+                    elif scheduler.next_core > 0 and self._try_parallel_workers():
+                        continue
                     core = scheduler.begin_next_turn()
                     if core >= 0:
                         self._start_turn()
@@ -786,6 +837,8 @@ class HostedCores:
         try:
             self.apply_wakes()
             while True:
+                if self._try_parallel_workers():
+                    continue
                 core = scheduler.begin_next_turn()
                 if core < 0:
                     break
@@ -830,6 +883,8 @@ class HostedCores:
         self._open_mark = None
         if completed and scheduler.round_started:
             while True:
+                if self._try_parallel_workers():
+                    continue
                 core = scheduler.begin_next_turn()
                 if core < 0:
                     break
@@ -863,6 +918,8 @@ class HostedCores:
                 if not scheduler.any_awake():
                     break
             while True:
+                if self._try_parallel_workers():
+                    continue
                 core = scheduler.begin_next_turn()
                 if core < 0:
                     break
@@ -958,7 +1015,581 @@ class HostedCores:
             ),
         )
 
-    def _micro_worker_turn(self, core: int) -> None:
+    # -- Stage 8b speculative parallel rounds --------------------------------
+
+    def _try_parallel_workers(self) -> bool:
+        """Run a speculative parallel batch over >= 2 remaining awake workers."""
+
+        return self._try_parallel_round(core0_suspended=None) is not None
+
+    def _account_spec_steps(self, core: int, meter, steps: int, native) -> None:
+        if steps:
+            meter.steps += steps
+            self.runtime.diagnostics.account_work_many(steps)
+            self.runtime.timer.advance_by(steps)
+            native.entries += 1
+            native.semantic_steps += steps
+            if core > 0:
+                native.native_worker_turns += 1
+        self.scheduler.account(steps)
+        if core > 0:
+            self.other_steps += steps
+
+    def _try_parallel_round(self, *, core0_suspended):
+        """Run >= 2 consecutive eligible awake cores speculatively in parallel,
+        then commit them in ascending core order under the section 4.8 rule.
+
+        Returns ``None`` when parallel execution does not apply (fewer than two
+        eligible cores, sparse memory, or ``parallel_lanes == 0``), otherwise
+        ``("DONE", None, False)``, ``("CORE0_DONE", None, False)``, or
+        ``("UPDATED", suspended, after_sleep)``.
+        """
+
+        lanes = self._parallel_lanes
+        if lanes <= 0:
+            return None
+        runtime = self.runtime
+        native = runtime._native_execution
+        if native is None or not native.is_dense:
+            return None
+        scheduler = self.scheduler
+        if scheduler.current >= 0:
+            return None
+        if native.generation != runtime.dictionary.execution_generation:
+            native.invalidate()
+
+        next_c = scheduler.next_core
+        awake = [c for c in range(next_c, self.total_cores) if scheduler.awake(c)]
+        if len(awake) < 2:
+            return None
+
+        from simulator.runtime import ColonDefinition, _DispatchCursor, _StepMeter
+
+        quantum = scheduler.quantum
+        memory = runtime.memory
+        platform_mmio = (
+            native.platform is not None and memory.mmio is native.platform
+        )
+        prepared: list[_SpecItem] = []
+        task_specs: list[tuple] = []
+        core0_adopted = False
+
+        for c in awake:
+            fpcsr_c = (
+                self._scalar_float._fpcsr if c == self.active else self._fpcsrs[c]
+            )
+            cluster = self.cluster_for(c)
+            if cluster is not None:
+                if not cluster.enabled:
+                    break
+                mpu_active = bool(cluster.cl_priv_level)
+                mpu_base = cluster.cl_mpu_base
+                mpu_limit = cluster.cl_mpu_limit
+            else:
+                mpu_active = False
+                mpu_base = 0
+                mpu_limit = 0
+            hbw_base = memory._hbw_base
+            hbw_limit = memory._hbw_limit
+
+            if c == 0:
+                if core0_suspended is None or core0_suspended.meter.budget is not None:
+                    break
+                saved_fpcsr = self._scalar_float._fpcsr
+                if not native.adopt_core(0, core0_suspended):
+                    break
+                core0_adopted = True
+                prepared.append(
+                    _SpecItem(
+                        core=0,
+                        fresh=False,
+                        context=core0_suspended.context,
+                        meter=core0_suspended.meter,
+                        root_id=core0_suspended.root_id,
+                        suspended=core0_suspended,
+                    )
+                )
+                task_specs.append((
+                    0, quantum, False, 0, (0, 0, 0), (0, 0, 0, 0),
+                    core0_suspended.root_id, False, 0, saved_fpcsr,
+                    runtime.task_id, False, 0, 0, hbw_base, hbw_limit,
+                    platform_mmio,
+                ))
+                continue
+
+            worker = self._native_workers[c]
+            prior = self._suspensions[c]
+            if worker is None and prior is not None:
+                # Save/sync active core FPCSR without switching engines.
+                saved_fp = self._scalar_float._fpcsr
+                self._scalar_float._fpcsr = fpcsr_c
+                adopted = native.adopt_core(c, prior)
+                self._scalar_float._fpcsr = saved_fp
+                if adopted:
+                    prior.context._release_suspension(prior.handle.sequence)
+                    worker = _NativeWorker(
+                        context=prior.context,
+                        meter=prior.meter,
+                        root_id=prior.root_id,
+                        return_snapshot=prior.return_snapshot,
+                        capture_checkpoint=prior.capture_checkpoint,
+                        had_pointer_capture=prior.had_pointer_capture,
+                    )
+                    self._suspensions[c] = None
+                    self._native_workers[c] = worker
+                    prior = None
+                else:
+                    break
+
+            if worker is not None:
+                prepared.append(
+                    _SpecItem(
+                        core=c,
+                        fresh=False,
+                        context=worker.context,
+                        meter=worker.meter,
+                        root_id=worker.root_id,
+                    )
+                )
+                task_specs.append((
+                    c, quantum, False, 0, (0, 0, 0), (0, 0, 0, 0),
+                    worker.root_id, False, 0, fpcsr_c, 0,
+                    mpu_active, mpu_base, mpu_limit, hbw_base, hbw_limit,
+                    platform_mmio,
+                ))
+                continue
+
+            # Fresh worker launch: determine effective XT without mutating
+            # mailbox or guest memory until commit.
+            mask = self.table.pending_mask(c)
+            effective_xt = (
+                self.mailbox.data(c) if (mask & self._full_mask) else self._jobs[c]
+            )
+            if effective_xt == 0:
+                break
+            is_micro = c >= self.full_cores
+            if is_micro and not runtime.is_kernel_xt(effective_xt):
+                break
+            try:
+                word = runtime._resolve_dispatch_word(effective_xt)
+            except KeyError:
+                break
+            if not isinstance(word.implementation, ColonDefinition):
+                break
+            if not is_micro and word.implementation.is_kernel:
+                break
+            ctx = self._micro_context(c) if is_micro else self._context(c)
+            meter = _StepMeter(None, runtime._account_semantic_step)
+            if not native.can_start_core(word, ctx, meter):
+                break
+            root_id = runtime._allocate_dispatch_root_id()
+            prepared.append(
+                _SpecItem(
+                    core=c,
+                    fresh=True,
+                    context=ctx,
+                    meter=meter,
+                    root_id=root_id,
+                )
+            )
+            data = ctx.data
+            returns = ctx.returns
+            task_specs.append((
+                c, quantum, True, word.xt,
+                (data._floor, data._empty_pointer, data._pointer),
+                (returns._floor, returns._empty_pointer, returns._pointer,
+                 returns._continuation_cookie),
+                root_id, is_micro, self._micro_args[c] if is_micro else 0,
+                fpcsr_c, 0, mpu_active, mpu_base, mpu_limit, hbw_base,
+                hbw_limit, platform_mmio,
+            ))
+
+        if len(prepared) < 2:
+            if core0_adopted:
+                native.release_core(0)
+            return None
+
+        native.speculate_round(task_specs, lanes)
+
+        turn_end = self._turn_end
+        out_core0 = core0_suspended
+        out_after_sleep = False
+        for idx, item in enumerate(prepared):
+            c = item.core
+            actual = scheduler.begin_next_turn()
+            if actual != c:
+                raise AssertionError(
+                    f"parallel commit expected core {c}, scheduler chose {actual}"
+                )
+            self._start_turn()
+            if c > 0:
+                self.others_ran = True
+                self.take_signals(c)
+
+            committed, stop, steps, fpcsr = native.commit_speculated_lane(idx)
+
+            if c == 0:
+                susp = item.suspended
+                assert susp is not None
+                if committed and stop == self._turn_done:
+                    self._account_spec_steps(0, item.meter, steps, native)
+                    self._scalar_float._fpcsr = fpcsr
+                    native.finish_core(0, item.context)
+                    susp.context._release_suspension(susp.handle.sequence)
+                    self._open_mark = item.meter.steps
+                    return ("CORE0_DONE", None, False)
+                if committed and stop == self._turn_quantum:
+                    self._account_spec_steps(0, item.meter, steps, native)
+                    self._scalar_float._fpcsr = fpcsr
+                    xt, ip = native.evict_core(0, item.context)
+                    susp.cursor = _DispatchCursor(xt, ip, host_yield=True)
+                    susp.had_pointer_capture = (
+                        susp.had_pointer_capture
+                        or item.context.returns.has_pointer_captures_after(
+                            susp.capture_checkpoint
+                        )
+                    )
+                    scheduler.end_turn(turn_end.QUANTUM)
+                    out_core0 = susp
+                    continue
+                if committed and stop == self._turn_spec_boundary:
+                    self._account_spec_steps(0, item.meter, steps, native)
+                    self._scalar_float._fpcsr = fpcsr
+                    self.switch_to(0)
+                    rem = scheduler.turn_left
+                    self._begin_core0_stint(item.meter)
+                    try:
+                        stop2, _ = native.run_core_turn(
+                            0, item.meter, rem, allow_idle=True
+                        )
+                    finally:
+                        self._end_core0_stint(item.meter)
+                    if stop2 == self._turn_done:
+                        native.finish_core(0, item.context)
+                        susp.context._release_suspension(susp.handle.sequence)
+                        self._open_mark = item.meter.steps
+                        return ("CORE0_DONE", None, False)
+                    xt, ip = native.evict_core(0, item.context)
+                    susp.cursor = _DispatchCursor(
+                        xt, ip, host_yield=(stop2 != self._turn_idle)
+                    )
+                    susp.had_pointer_capture = (
+                        susp.had_pointer_capture
+                        or item.context.returns.has_pointer_captures_after(
+                            susp.capture_checkpoint
+                        )
+                    )
+                    if stop2 in (
+                        self._turn_quantum,
+                        self._turn_spin,
+                        self._turn_idle,
+                    ):
+                        if stop2 == self._turn_quantum:
+                            scheduler.end_turn(turn_end.QUANTUM)
+                        elif stop2 == self._turn_spin:
+                            scheduler.end_turn(turn_end.SPIN)
+                        else:
+                            scheduler.end_turn(turn_end.SLEEP, None)
+                            out_after_sleep = True
+                        out_core0 = susp
+                    else:
+                        rem2 = scheduler.turn_left
+                        self._begin_core0_stint(item.meter)
+                        try:
+                            outcome = runtime._resume_scheduled(susp, rem2)
+                        finally:
+                            self._end_core0_stint(item.meter)
+                        if outcome is None:
+                            self._open_mark = item.meter.steps
+                            return ("CORE0_DONE", None, False)
+                        out_core0 = outcome
+                        if outcome.cursor.host_yield:
+                            scheduler.end_turn(
+                                turn_end.SPIN
+                                if runtime._turn_end_requested
+                                else turn_end.QUANTUM
+                            )
+                        else:
+                            scheduler.end_turn(
+                                turn_end.SLEEP, runtime._idle_deadline_ms
+                            )
+                            out_after_sleep = True
+                    self.apply_wakes()
+                    native.mark_spec_opaque()
+                    return ("UPDATED", out_core0, out_after_sleep)
+                # Core 0 fallback (not committed)
+                native.release_core(0)
+                self.switch_to(0)
+                rem = scheduler.turn_left
+                self._begin_core0_stint(item.meter)
+                try:
+                    outcome = runtime._resume_scheduled(susp, rem)
+                finally:
+                    self._end_core0_stint(item.meter)
+                if outcome is None:
+                    self._open_mark = item.meter.steps
+                    return ("CORE0_DONE", None, False)
+                out_core0 = outcome
+                if outcome.cursor.host_yield:
+                    scheduler.end_turn(
+                        turn_end.SPIN
+                        if runtime._turn_end_requested
+                        else turn_end.QUANTUM
+                    )
+                else:
+                    scheduler.end_turn(turn_end.SLEEP, runtime._idle_deadline_ms)
+                    out_after_sleep = True
+                self.apply_wakes()
+                native.mark_spec_opaque()
+                return ("UPDATED", out_core0, out_after_sleep)
+
+            # Worker core (c > 0)
+            if committed and stop == self._turn_done:
+                self._account_spec_steps(c, item.meter, steps, native)
+                if c == self.active:
+                    self._scalar_float._fpcsr = fpcsr
+                else:
+                    self._fpcsrs[c] = fpcsr
+                self._native_workers[c] = None
+                native.finish_core(c, item.context)
+                self._record_worker_peaks(c, item.context)
+                if c >= self.full_cores:
+                    cluster = self.cluster_for(c)
+                    if cluster is not None:
+                        cluster.clear_barrier_pending_ack(c)
+                    if item.context.data.depth() > 0:
+                        self._micro_results[c] = u64(item.context.data.peek())
+                    else:
+                        self._micro_results[c] = 0
+                self._jobs[c] = 0
+                scheduler.end_turn(turn_end.DONE)
+                continue
+
+            if committed and stop == self._turn_quantum:
+                self._account_spec_steps(c, item.meter, steps, native)
+                if c == self.active:
+                    self._scalar_float._fpcsr = fpcsr
+                else:
+                    self._fpcsrs[c] = fpcsr
+                if item.fresh:
+                    self._native_workers[c] = _NativeWorker(
+                        context=item.context,
+                        meter=item.meter,
+                        root_id=item.root_id,
+                        return_snapshot=(),
+                        capture_checkpoint=0,
+                        had_pointer_capture=False,
+                    )
+                self._record_native_worker_peaks(c, native)
+                scheduler.end_turn(turn_end.QUANTUM)
+                continue
+
+            if committed and stop == self._turn_spec_boundary:
+                self._account_spec_steps(c, item.meter, steps, native)
+                if item.fresh:
+                    self._native_workers[c] = _NativeWorker(
+                        context=item.context,
+                        meter=item.meter,
+                        root_id=item.root_id,
+                        return_snapshot=(),
+                        capture_checkpoint=0,
+                        had_pointer_capture=False,
+                    )
+                self._finish_worker_turn_remainder(c, fpcsr)
+                self.apply_wakes()
+                native.mark_spec_opaque()
+                break
+
+            # Conflict rollback (or empty fresh launch): run sequentially.
+            self._worker_turn(c, signals_taken=True)
+            self.apply_wakes()
+            native.mark_spec_opaque()
+            break
+
+        if core0_suspended is not None:
+            return ("UPDATED", out_core0, out_after_sleep)
+        return ("DONE", None, False)
+
+    def _finish_micro_turn_remainder(self, core: int, fpcsr: int) -> None:
+        runtime = self.runtime
+        scheduler = self.scheduler
+        turn_end = self._turn_end
+        cluster = self.cluster_for(core)
+        assert cluster is not None
+        worker = self._native_workers[core]
+        assert worker is not None
+        native = runtime._native_execution
+        assert native is not None
+        self.switch_to(core)
+        self._scalar_float._fpcsr = fpcsr
+        meter = worker.meter
+        before = meter.steps
+        active_context = worker.context
+        suspended = None
+        ended = False
+        fault_code: int | None = None
+        try:
+            budget = scheduler.turn_left
+            stop, _steps = native.run_core_turn(
+                core, meter, budget, allow_idle=True
+            )
+            if stop == self._turn_done:
+                self._native_workers[core] = None
+                native.finish_core(core, active_context)
+                suspended = None
+            elif stop in (self._turn_quantum, self._turn_spin, self._turn_idle):
+                self._record_native_worker_peaks(core, native)
+                taken = meter.steps - before
+                scheduler.account(taken)
+                self.other_steps += taken
+                if stop == self._turn_quantum:
+                    scheduler.end_turn(turn_end.QUANTUM)
+                elif stop == self._turn_spin:
+                    scheduler.end_turn(turn_end.SPIN)
+                else:
+                    scheduler.end_turn(turn_end.SLEEP, None)
+                ended = True
+            else:
+                evicted = self._evict_native_worker(core)
+                remaining = budget - (meter.steps - before)
+                if remaining > 0:
+                    suspended = runtime._resume_scheduled(evicted, remaining)
+                else:
+                    suspended = evicted
+        except PrivilegeFault:
+            fault_code = -22
+            suspended = None
+        except DivideByZeroFault:
+            fault_code = -10
+            suspended = None
+        except AlignmentFault:
+            fault_code = -23
+            suspended = None
+        except GuestMemoryError:
+            fault_code = -9
+            suspended = None
+        except (
+            StackFault,
+            StackOverflow,
+            StackUnderflow,
+            IllegalInstructionFault,
+            ForthAbort,
+            ExecutionError,
+        ):
+            fault_code = -21
+            suspended = None
+        finally:
+            self._record_worker_peaks(core, active_context)
+            if not ended:
+                taken = meter.steps - before
+                scheduler.account(taken)
+                self.other_steps += taken
+                if fault_code is not None:
+                    cluster.set_priv_level(0)
+                    cluster.clear_barrier_pending_ack(core)
+                    if cluster.crc_owner == core:
+                        cluster.crc_owner = None
+                    if cluster.sha_owner == core:
+                        cluster.sha_owner = None
+                    self._micro_results[core] = u64(fault_code)
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                elif suspended is None:
+                    cluster.clear_barrier_pending_ack(core)
+                    if active_context.data.depth() > 0:
+                        self._micro_results[core] = u64(active_context.data.peek())
+                    else:
+                        self._micro_results[core] = 0
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                else:
+                    self._suspensions[core] = suspended
+                    if suspended.cursor.host_yield:
+                        scheduler.end_turn(
+                            turn_end.SPIN
+                            if runtime._turn_end_requested
+                            else turn_end.QUANTUM
+                        )
+                    else:
+                        scheduler.end_turn(
+                            turn_end.SLEEP, runtime._idle_deadline_ms
+                        )
+            runtime._turn_end_requested = False
+            self.switch_to(0)
+
+    def _finish_worker_turn_remainder(self, core: int, fpcsr: int) -> None:
+        if core >= self.full_cores:
+            self._finish_micro_turn_remainder(core, fpcsr)
+            return
+        runtime = self.runtime
+        scheduler = self.scheduler
+        turn_end = self._turn_end
+        worker = self._native_workers[core]
+        assert worker is not None
+        native = runtime._native_execution
+        assert native is not None
+        self.switch_to(core)
+        self._scalar_float._fpcsr = fpcsr
+        meter = worker.meter
+        before = meter.steps
+        active_context = worker.context
+        suspended = None
+        ended = False
+        try:
+            budget = scheduler.turn_left
+            stop, _steps = native.run_core_turn(
+                core, meter, budget, allow_idle=True
+            )
+            if stop == self._turn_done:
+                self._native_workers[core] = None
+                native.finish_core(core, active_context)
+                suspended = None
+            elif stop in (self._turn_quantum, self._turn_spin, self._turn_idle):
+                self._record_native_worker_peaks(core, native)
+                taken = meter.steps - before
+                scheduler.account(taken)
+                self.other_steps += taken
+                if stop == self._turn_quantum:
+                    scheduler.end_turn(turn_end.QUANTUM)
+                elif stop == self._turn_spin:
+                    scheduler.end_turn(turn_end.SPIN)
+                else:
+                    scheduler.end_turn(turn_end.SLEEP, None)
+                ended = True
+            else:
+                evicted = self._evict_native_worker(core)
+                remaining = budget - (meter.steps - before)
+                if remaining > 0:
+                    suspended = runtime._resume_scheduled(evicted, remaining)
+                else:
+                    suspended = evicted
+        except ForthAbort:
+            suspended = None
+        finally:
+            self._record_worker_peaks(core, active_context)
+            if not ended:
+                taken = meter.steps - before
+                scheduler.account(taken)
+                self.other_steps += taken
+                if suspended is None:
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                else:
+                    self._suspensions[core] = suspended
+                    if suspended.cursor.host_yield:
+                        scheduler.end_turn(
+                            turn_end.SPIN
+                            if runtime._turn_end_requested
+                            else turn_end.QUANTUM
+                        )
+                    else:
+                        scheduler.end_turn(
+                            turn_end.SLEEP, runtime._idle_deadline_ms
+                        )
+            runtime._turn_end_requested = False
+            self.switch_to(0)
+
+    def _micro_worker_turn(self, core: int, *, signals_taken: bool = False) -> None:
         """Run one turn of a microcore kernel with fault-to-result-code recovery."""
 
         runtime = self.runtime
@@ -978,7 +1609,8 @@ class HostedCores:
         active_context = None
         fault_code: int | None = None
         try:
-            self.take_signals(core)
+            if not signals_taken:
+                self.take_signals(core)
             budget = scheduler.turn_left
             native = runtime._native_execution
             if (
@@ -1140,9 +1772,9 @@ class HostedCores:
             runtime._turn_end_requested = False
             self.switch_to(0)
 
-    def _worker_turn(self, core: int) -> None:
+    def _worker_turn(self, core: int, *, signals_taken: bool = False) -> None:
         if core >= self.full_cores:
-            self._micro_worker_turn(core)
+            self._micro_worker_turn(core, signals_taken=signals_taken)
             return
         runtime = self.runtime
         scheduler = self.scheduler
@@ -1155,7 +1787,8 @@ class HostedCores:
         ended = False
         active_context = None
         try:
-            self.take_signals(core)
+            if not signals_taken:
+                self.take_signals(core)
             budget = scheduler.turn_left
             native = runtime._native_execution
             if (

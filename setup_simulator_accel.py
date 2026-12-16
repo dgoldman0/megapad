@@ -82,6 +82,7 @@ setup(
                  "simulator/accel/tacc_service_bindings.h",
                  "simulator/accel/platform_bindings.h",
                  "simulator/accel/core_scheduler.h",
+                 "simulator/accel/parallel_rounds.h",
                  "shared/accel/mmio_device.h", "shared/accel/mailbox.h",
                  "shared/accel/audio_input.h", "shared/accel/audio_input_bindings.h",
                  "shared/accel/spinlock_bank.h",

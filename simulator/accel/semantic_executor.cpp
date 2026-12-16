@@ -16,6 +16,7 @@
 #include "collected.h"
 #include "guest_memory.h"
 #include "dictionary.h"
+#include "parallel_rounds.h"
 
 namespace megapad::walker {
 void register_bindings(pybind11::module_& module);
@@ -97,11 +98,12 @@ constexpr Cell MMIO_LIMIT_ADDR = 0xFFFF'FF80'0000'0000ULL;
 
 // Why a native turn (or interval) stopped.
 enum TurnStop : uint32_t {
-    TURN_PYTHON = 0,   // stopped at OP_STOP, Python device, fault, or non-native op
-    TURN_QUANTUM = 1,  // spent the turn's step budget
-    TURN_SPIN = 2,     // SPIN@ found a lock held by another core
-    TURN_IDLE = 3,     // IDL executed with no signal pending
-    TURN_DONE = 4,     // OP_RETURN popped the turn's root continuation
+    TURN_PYTHON = 0,        // stopped at OP_STOP, Python device, fault, or non-native op
+    TURN_QUANTUM = 1,       // spent the turn's step budget
+    TURN_SPIN = 2,          // SPIN@ found a lock held by another core
+    TURN_IDLE = 3,          // IDL executed with no signal pending
+    TURN_DONE = 4,          // OP_RETURN popped the turn's root continuation
+    TURN_SPEC_BOUNDARY = 5, // speculative prefix ended at device/Python/odd-quantum boundary
 };
 
 
@@ -690,7 +692,7 @@ struct RunState {
     bool uart_rx_ready = false;
     uint32_t stop_reason = TURN_PYTHON;
     Cell root_dispatch_id = 0;
-    std::unordered_map<Cell, CoreContinuation>* native_continuations = nullptr;
+    const std::unordered_map<Cell, CoreContinuation>* native_continuations = nullptr;
     Cell pointer_captures = 0;
     // The step allowance, and the cost of the operation being executed, for
     // callbacks that run inline within one operation.
@@ -943,6 +945,7 @@ public:
         if (pointer_ < window_.low || pointer_ > window_.high ||
             window_.high - pointer_ < Cell{8} * count)
             return false;
+        max_read_ = pointer_ + Cell{8} * count;
         switch (count) {
         case 4: std::memcpy(&values[3], window_.at(pointer_ + 24), sizeof(Cell)); [[fallthrough]];
         case 3: std::memcpy(&values[2], window_.at(pointer_ + 16), sizeof(Cell)); [[fallthrough]];
@@ -982,10 +985,16 @@ public:
 
     // Cells from the pointer to the window's end, once inputs() has passed.
     Cell depth() const noexcept { return (window_.high - pointer_) / 8; }
-    bool deep(Cell index, Cell& value) const noexcept {
-        std::memcpy(&value, window_.at(pointer_ + index * 8), sizeof(Cell));
+    bool deep(Cell index, Cell& value) noexcept {
+        const Cell addr = pointer_ + index * 8;
+        if (addr + 8 > max_read_) max_read_ = addr + 8;
+        std::memcpy(&value, window_.at(addr), sizeof(Cell));
         return true;
     }
+
+    Cell max_read() const noexcept { return max_read_; }
+    Cell after_pop() const noexcept { return after_pop_; }
+    unsigned produced() const noexcept { return produced_; }
 
     std::array<Cell, 4> values;
     std::array<Cell, 6> result;
@@ -996,6 +1005,7 @@ private:
     unsigned consumed_ = 0;
     unsigned produced_ = 0;
     Cell after_pop_ = 0;
+    Cell max_read_ = 0;
 };
 // The two stacks' accessors are distinct types, so that a path can tell
 // whose pointer an accessor has moved.
@@ -1026,12 +1036,177 @@ struct DirectCell {
 };
 #endif
 
+// Speculative stack accessor over SpecMemory (used by SpeculativePath).
+// Fast path operates in-place on a single 4 KiB SpecPage; cross-page accesses
+// resolve per cell through SpecMemory::resolve_stack_cell.
+class SpecStackOperation {
+public:
+    SpecStackOperation(megapad::parallel::SpecMemory& memory, bool is_return,
+                       Cell floor, Cell empty, Cell pointer) noexcept
+        : memory_(memory), is_return_(is_return), floor_(floor), empty_(empty),
+          pointer_(pointer) {}
+
+    bool inputs(unsigned count) {
+        consumed_ = count;
+        if (pointer_ < floor_ || pointer_ > empty_ ||
+            empty_ - pointer_ < Cell{8} * count)
+            return false;
+        if (count == 0) return true;
+        // Fast path: all input cells sit in one 4 KiB page.
+        const Cell span_bytes = Cell{8} * count;
+        if ((pointer_ & megapad::parallel::SPEC_PAGE_MASK) + span_bytes <=
+                megapad::parallel::SPEC_PAGE_SIZE) {
+            megapad::parallel::SpecPage* page = nullptr;
+            unsigned off = 0;
+            if (!memory_.resolve_stack_cell(is_return_, pointer_, page, off))
+                return false;
+            switch (count) {
+            case 4: values[3] = page->read_aligned_cell(off + 24); [[fallthrough]];
+            case 3: values[2] = page->read_aligned_cell(off + 16); [[fallthrough]];
+            case 2: values[1] = page->read_aligned_cell(off + 8); [[fallthrough]];
+            case 1: values[0] = page->read_aligned_cell(off); [[fallthrough]];
+            default: return true;
+            }
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            megapad::parallel::SpecPage* page = nullptr;
+            unsigned off = 0;
+            if (!memory_.resolve_stack_cell(is_return_, pointer_ + Cell{8} * i, page, off))
+                return false;
+            values[i] = page->read_aligned_cell(off);
+        }
+        return true;
+    }
+
+    bool outputs(unsigned count) {
+        produced_ = count;
+        after_pop_ = pointer_ + Cell{8} * consumed_;
+        if (after_pop_ - floor_ < Cell{8} * count)
+            return false;
+        if (count == 0) return true;
+        const Cell dest = after_pop_ - Cell{8} * count;
+        const Cell span_bytes = Cell{8} * count;
+        if ((dest & megapad::parallel::SPEC_PAGE_MASK) + span_bytes <=
+                megapad::parallel::SPEC_PAGE_SIZE) {
+            megapad::parallel::SpecPage* page = nullptr;
+            unsigned off = 0;
+            if (!memory_.resolve_stack_cell(is_return_, dest, page, off))
+                return false;
+            out_single_page_ = page;
+            out_single_off_ = off;
+            return true;
+        }
+        out_single_page_ = nullptr;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!memory_.resolve_stack_cell(
+                    is_return_, after_pop_ - Cell{8} * (i + 1),
+                    out_pages_[i], out_offs_[i]))
+                return false;
+        }
+        return true;
+    }
+
+    Cell apply() noexcept {
+        if (produced_ != 0) {
+            if (out_single_page_ != nullptr) {
+                const unsigned base = out_single_off_ + 8u * (produced_ - 1u);
+                switch (produced_) {
+                case 6: out_single_page_->write_aligned_cell(base - 40, result[5]); [[fallthrough]];
+                case 5: out_single_page_->write_aligned_cell(base - 32, result[4]); [[fallthrough]];
+                case 4: out_single_page_->write_aligned_cell(base - 24, result[3]); [[fallthrough]];
+                case 3: out_single_page_->write_aligned_cell(base - 16, result[2]); [[fallthrough]];
+                case 2: out_single_page_->write_aligned_cell(base - 8, result[1]); [[fallthrough]];
+                case 1: out_single_page_->write_aligned_cell(base, result[0]); [[fallthrough]];
+                default: break;
+                }
+            } else {
+                for (unsigned i = 0; i < produced_; ++i)
+                    out_pages_[i]->write_aligned_cell(out_offs_[i], result[i]);
+            }
+        }
+        pointer_ = after_pop_ - Cell{8} * produced_;
+        return pointer_;
+    }
+
+    Cell pass(unsigned cells) noexcept {
+        pointer_ += Cell{8} * cells;
+        return pointer_;
+    }
+
+    Cell depth() const noexcept { return (empty_ - pointer_) / 8; }
+
+    bool deep(Cell index, Cell& value) {
+        megapad::parallel::SpecPage* page = nullptr;
+        unsigned off = 0;
+        if (!memory_.resolve_stack_cell(is_return_, pointer_ + index * 8, page, off))
+            return false;
+        value = page->read_aligned_cell(off);
+        return true;
+    }
+
+    std::array<Cell, 4> values;
+    std::array<Cell, 6> result;
+
+private:
+    megapad::parallel::SpecMemory& memory_;
+    bool is_return_;
+    Cell floor_;
+    Cell empty_;
+    Cell pointer_;
+    unsigned consumed_ = 0;
+    unsigned produced_ = 0;
+    Cell after_pop_ = 0;
+    megapad::parallel::SpecPage* out_single_page_ = nullptr;
+    unsigned out_single_off_ = 0;
+    std::array<megapad::parallel::SpecPage*, 6> out_pages_{};
+    std::array<unsigned, 6> out_offs_{};
+};
+
+struct SpecDataOp : SpecStackOperation { using SpecStackOperation::SpecStackOperation; };
+struct SpecReturnOp : SpecStackOperation { using SpecStackOperation::SpecStackOperation; };
+
 class NativeProgram {
 public:
+    struct SpecTask {
+        int core = 0;
+        Cell budget = 0;
+        bool fresh = false;
+        Cell xt = 0;
+        StackState data{};
+        StackState returns{};
+        Cell cookie = 0;
+        Cell root_dispatch_id = 0;
+        bool has_initial_arg = false;
+        Cell initial_arg = 0;
+        Cell fpcsr = 0;
+        int task_id = 0;
+        bool mpu_active = false;
+        Cell mpu_base = 0;
+        Cell mpu_limit = 0;
+        Cell mpu_hbw_base = 0;
+        Cell mpu_hbw_limit = 0;
+        bool platform_mmio = false;
+    };
+
+    struct SpecLane {
+        SpecTask task;
+        megapad::parallel::SpecMemory memory;
+        RunState state;
+        uint32_t stop_reason = TURN_PYTHON;
+        bool valid = false;
+        bool has_fresh_root = false;
+        Cell fresh_root_addr = 0;
+        CoreContinuation fresh_root{};
+    };
+
     NativeProgram(const py::iterable& regions, Cell page_size,
                   py::object continuation_type, const py::iterable& dense_regions)
         : page_size_(page_size), continuation_type_(std::move(continuation_type)),
           regions_(megapad::guest::build_regions(regions, page_size, dense_regions)) {}
+
+    ~NativeProgram() {
+        spec_pool_.shutdown();
+    }
 
     // An overlaid plan belongs to a word with a Python execution overlay. It
     // runs only where Python enters it, after the overlay declined; a native
@@ -1079,12 +1254,15 @@ public:
         plans_.insert_or_assign(xt, std::move(plan));
         if (overlaid) overlaid_.insert(xt);
         else overlaid_.erase(xt);
+        plans_dirty_ = true;
     }
 
     void clear() {
         plans_.clear();
         overlaid_.clear();
         does_.clear();
+        plans_dirty_ = false;
+        active_spec_lanes_ = 0;
         for (CoreSlot& slot : core_slots_) {
             for (auto& kv : slot.continuations)
                 kv.second.plan = nullptr;
@@ -1111,6 +1289,7 @@ public:
     // Afterwards the program holds no plan, routine or region: a run finds
     // nothing planned and returns to Python at once.
     void gc_clear() noexcept {
+        spec_pool_.shutdown();
         clear();
         for (CoreSlot& slot : core_slots_) {
             slot.resident = false;
@@ -1364,7 +1543,7 @@ public:
                 }
 #endif
                 if (state.ip >= plan->size()) break;
-                if (!step(general, (*plan)[state.ip], budget)) break;
+                if (!step<true>(general, (*plan)[state.ip], budget)) break;
                 if (state.stop_reason != TURN_PYTHON ||
                     state.machine_handoff != MACHINE_NONE)
                     break;
@@ -1482,6 +1661,170 @@ public:
         const Cell ds = (slot.data.empty - slot.data.min_pointer) / 8;
         const Cell rs = (slot.returns.empty - slot.returns.min_pointer) / 8;
         return {ds, rs};
+    }
+
+    bool is_dense() const noexcept {
+        if (regions_.empty()) return false;
+        for (const Region& r : regions_)
+            if (r.dense == nullptr) return false;
+        return true;
+    }
+
+    // Pre-bind every OP_CALL and DoesEntry plan pointer before releasing the
+    // GIL so speculative worker threads perform only read-only accesses on
+    // plans_ and Instruction records.
+    void bind_all_calls() {
+        if (!plans_dirty_) return;
+        for (auto& kv : plans_) {
+            for (Instruction& ins : kv.second) {
+                if (ins.opcode == OP_CALL && ins.target == nullptr) {
+                    const auto found = plans_.find(ins.a);
+                    if (found != plans_.end() && overlaid_.count(ins.a) == 0)
+                        ins.target = &found->second;
+                }
+            }
+        }
+        for (DoesEntry& entry : does_) {
+            if (entry.plan == nullptr) {
+                const auto found = plans_.find(entry.xt);
+                if (found != plans_.end())
+                    entry.plan = &found->second;
+            }
+        }
+        plans_dirty_ = false;
+    }
+
+    void speculate_round(const py::iterable& task_specs, unsigned lanes) {
+        if (!is_dense())
+            throw py::value_error("speculative parallel rounds require dense guest memory");
+        if (lanes != 1 && lanes != 2 && lanes != 4)
+            throw py::value_error("parallel lanes must be 1, 2, or 4");
+        bind_all_calls();
+        std::size_t count = 0;
+        for (py::handle item : task_specs) {
+            auto spec = py::cast<py::tuple>(item);
+            if (spec.size() != 17)
+                throw py::value_error("speculative task spec must have 17 elements");
+            if (count >= spec_lanes_.size())
+                spec_lanes_.push_back(std::make_unique<SpecLane>());
+            SpecLane& lane = *spec_lanes_[count];
+            SpecTask& t = lane.task;
+            t.core = spec[0].cast<int>();
+            if (t.core < 0 || t.core >= static_cast<int>(core_slots_.size()))
+                throw py::value_error("core ID is outside native slot table");
+            t.budget = spec[1].cast<Cell>();
+            t.fresh = spec[2].cast<bool>();
+            t.xt = spec[3].cast<Cell>();
+            if (t.fresh) {
+                const auto ds = spec[4].cast<std::array<Cell, 3>>();
+                const auto rs = spec[5].cast<std::array<Cell, 4>>();
+                t.data = StackState{ds[0], ds[1], ds[2], ds[2]};
+                t.returns = StackState{rs[0], rs[1], rs[2], rs[2]};
+                t.cookie = rs[3];
+            } else {
+                const CoreSlot& slot = core_slots_[static_cast<std::size_t>(t.core)];
+                if (!slot.resident)
+                    throw py::value_error("non-fresh speculative core slot is not resident");
+                t.xt = slot.xt;
+                t.data = slot.data;
+                t.returns = slot.returns;
+                t.cookie = slot.cookie;
+            }
+            t.root_dispatch_id = spec[6].cast<Cell>();
+            t.has_initial_arg = spec[7].cast<bool>();
+            t.initial_arg = spec[8].cast<Cell>();
+            t.fpcsr = spec[9].cast<Cell>();
+            t.task_id = spec[10].cast<int>();
+            t.mpu_active = spec[11].cast<bool>();
+            t.mpu_base = spec[12].cast<Cell>();
+            t.mpu_limit = spec[13].cast<Cell>();
+            t.mpu_hbw_base = spec[14].cast<Cell>();
+            t.mpu_hbw_limit = spec[15].cast<Cell>();
+            t.platform_mmio = spec[16].cast<bool>();
+            lane.valid = false;
+            lane.stop_reason = TURN_PYTHON;
+            lane.has_fresh_root = false;
+            ++count;
+        }
+        active_spec_lanes_ = count;
+        committed_writes_.clear();
+        opaque_write_ = false;
+        if (count == 0) return;
+        ++parallel_rounds_;
+        speculative_lanes_ += count;
+
+        py::gil_scoped_release release;
+        spec_pool_.run(count, lanes, [&](std::size_t idx) {
+            run_speculative_lane(*spec_lanes_[idx]);
+        });
+    }
+
+    py::tuple commit_speculated_lane(std::size_t lane_idx) {
+        if (lane_idx >= active_spec_lanes_)
+            throw py::value_error("speculated lane index out of range");
+        SpecLane& lane = *spec_lanes_[lane_idx];
+        const SpecTask& task = lane.task;
+        if (!lane.valid)
+            return py::make_tuple(false, static_cast<uint32_t>(TURN_PYTHON), Cell{0}, task.fpcsr);
+        if (opaque_write_ || lane.memory.conflicts_with(committed_writes_)) {
+            ++speculative_rollbacks_;
+            lane.valid = false;
+            return py::make_tuple(false, static_cast<uint32_t>(TURN_PYTHON), Cell{0}, task.fpcsr);
+        }
+        if (task.fresh && lane.state.steps == 0 && lane.stop_reason == TURN_SPEC_BOUNDARY) {
+            lane.valid = false;
+            return py::make_tuple(false, static_cast<uint32_t>(TURN_SPEC_BOUNDARY),
+                                  Cell{0}, task.fpcsr);
+        }
+        lane.memory.commit_writes(regions_, committed_writes_);
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(task.core)];
+        if (task.fresh) {
+            slot.continuations.clear();
+            slot.core_id = task.core;
+            slot.task_id = task.task_id;
+            slot.root_dispatch_id = task.root_dispatch_id;
+            slot.pointer_captures = 0;
+            if (lane.has_fresh_root)
+                slot.continuations.emplace(lane.fresh_root_addr, lane.fresh_root);
+        }
+        lane.state.changed.for_each([&](Cell addr, const ContinuationUpdate& upd) {
+            if (upd.caller == 0) {
+                slot.continuations.erase(addr);
+            } else {
+                slot.continuations[addr] = CoreContinuation{
+                    upd.caller, upd.ip, upd.raw, upd.plan, false, 0};
+            }
+        });
+        slot.xt = lane.state.xt;
+        slot.ip = lane.state.ip;
+        slot.data = lane.state.data;
+        slot.returns = lane.state.returns;
+        slot.cookie = lane.state.cookie;
+        slot.fpcsr = lane.state.fpcsr;
+        slot.pointer_captures += lane.state.pointer_captures;
+        slot.resident = (lane.stop_reason != TURN_DONE);
+        ++speculative_commits_;
+        if (lane.stop_reason == TURN_QUANTUM || lane.stop_reason == TURN_DONE)
+            ++speculative_full_commits_;
+        const uint32_t stop = lane.stop_reason;
+        const Cell steps = lane.state.steps;
+        const Cell fpcsr = lane.state.fpcsr;
+        lane.valid = false;
+        return py::make_tuple(true, stop, steps, fpcsr);
+    }
+
+    void mark_spec_opaque() noexcept {
+        opaque_write_ = true;
+    }
+
+    py::dict parallel_stats() const {
+        py::dict d;
+        d["parallel_rounds"] = parallel_rounds_;
+        d["speculative_lanes"] = speculative_lanes_;
+        d["speculative_commits"] = speculative_commits_;
+        d["speculative_full_commits"] = speculative_full_commits_;
+        d["speculative_rollbacks"] = speculative_rollbacks_;
+        return d;
     }
 
     // Whether a core holds the BIOS's filesystem lock, in which case the disk
@@ -2222,6 +2565,7 @@ private:
     // performs every operation the program knows.
     struct GeneralPath {
         static constexpr bool complete = true;
+        static constexpr bool handles_root_return = true;
         using Memory = Scalar;
 
         GeneralPath(NativeProgram& program, MemoryRun& memory, RunState& state,
@@ -2229,6 +2573,9 @@ private:
             : program(program), memory(memory), s(state), continuations(continuations),
               plan(plan), ip(state.ip), xt(state.xt), cookie(state.cookie),
               steps(state.steps) {}
+
+        Cell core_id() const noexcept { return static_cast<Cell>(program.core_id_); }
+        Cell task_id() const noexcept { return program.task_identity(); }
 
         StackOperation data() noexcept { return StackOperation(memory, s.data); }
         StackOperation returns() noexcept { return StackOperation(memory, s.returns); }
@@ -2318,9 +2665,11 @@ private:
     // cannot prove from these it declines, and the general path decides.
     struct DirectPath {
         static constexpr bool complete = false;
+        static constexpr bool handles_root_return = false;
         using Memory = DirectCell;
 
-        DirectPath(RunState& state, const MemoryRun& memory, Plan* plan) noexcept
+        DirectPath(RunState& state, const MemoryRun& memory, Plan* plan,
+                   Cell core_id, Cell task_id) noexcept
             : s(state), plan(plan), code(plan->data()), size(plan->size()),
               ip(state.ip), xt(state.xt), cookie(state.cookie), steps(state.steps),
               memory_(memory),
@@ -2328,7 +2677,11 @@ private:
               return_window_(
                   memory.stack_window(true, state.returns.floor, state.returns.empty)),
               data_pointer_(state.data.pointer), return_pointer_(state.returns.pointer),
-              data_min_(state.data.min_pointer), return_min_(state.returns.min_pointer) {}
+              data_min_(state.data.min_pointer), return_min_(state.returns.min_pointer),
+              core_id_(core_id), task_id_(task_id) {}
+
+        Cell core_id() const noexcept { return core_id_; }
+        Cell task_id() const noexcept { return task_id_; }
 
         // Give the run's state what this path has completed.
         void publish() noexcept {
@@ -2406,8 +2759,357 @@ private:
         Cell return_pointer_;
         Cell data_min_;
         Cell return_min_;
+        Cell core_id_;
+        Cell task_id_;
     };
 #endif
+
+#ifdef MEGAFORTH_DIRECT_PATH
+    // Fast speculative path: runs stack operations directly on materialized
+    // 4 KiB SpecPage buffers through WindowOperation and batch-records stack
+    // read/write cell masks once at publish(). Any cross-4KiB-page stack step,
+    // unseen return continuation, or uncached EXECUTE target declines without
+    // effect to SpeculativePath, which handles that step and returns here.
+    struct SpecDirectPath {
+        static constexpr bool complete = false;
+        static constexpr bool handles_root_return = false;
+        using Memory = megapad::parallel::SpecMemory::SpecCell;
+
+        struct BoundWindow {
+            MemoryRun::StackWindow window{};
+            megapad::parallel::SpecPage* page = nullptr;
+            Cell page_base = 0;
+        };
+
+        static BoundWindow bind_stack(const std::vector<Region>& regions,
+                                      megapad::parallel::SpecMemory& memory,
+                                      const StackState& st) {
+            BoundWindow out;
+            if (st.empty <= st.floor) return out;
+            const Cell probe = st.pointer < st.empty ? st.pointer : st.empty - 8;
+            std::size_t reg_idx = 0;
+            Cell offset = 0;
+            if (!memory.find_region(probe, 8, reg_idx, offset)) return out;
+            const Cell page_offset = offset & ~megapad::parallel::SPEC_PAGE_MASK;
+            megapad::parallel::SpecPage* page = memory.get_page(reg_idx, page_offset);
+            page->materialize();
+            const Cell pbase = regions[reg_idx].base + page_offset;
+            const Cell pend = pbase + page->valid_len;
+            const Cell low = std::max(st.floor, pbase);
+            const Cell high = std::min(st.empty, pend);
+            if (low >= high) return out;
+            out.window = MemoryRun::StackWindow{
+                low, high,
+                reinterpret_cast<std::uintptr_t>(page->data) - static_cast<std::uintptr_t>(pbase)};
+            out.page = page;
+            out.page_base = pbase;
+            return out;
+        }
+
+        SpecDirectPath(const NativeProgram& program, SpecLane& lane, Plan* plan)
+            : lane_(lane), s(lane.state), plan(plan),
+              code(plan->data()), size(plan->size()),
+              ip(lane.state.ip), xt(lane.state.xt), cookie(lane.state.cookie),
+              steps(lane.state.steps),
+              data_bound_(bind_stack(program.regions_, lane.memory, lane.state.data)),
+              ret_bound_(bind_stack(program.regions_, lane.memory, lane.state.returns)),
+              data_pointer_(lane.state.data.pointer),
+              return_pointer_(lane.state.returns.pointer),
+              data_min_(lane.state.data.min_pointer),
+              return_min_(lane.state.returns.min_pointer),
+              data_init_(lane.state.data.pointer),
+              data_read_hi_(lane.state.data.pointer),
+              data_write_lo_(MASK),
+              data_write_hi_(0),
+              ret_init_(lane.state.returns.pointer),
+              ret_read_hi_(lane.state.returns.pointer),
+              ret_write_lo_(MASK),
+              ret_write_hi_(0),
+              core_id_(static_cast<Cell>(lane.task.core)),
+              task_id_(lane.task.core == 0 ? static_cast<Cell>(lane.task.task_id) : Cell{0}) {}
+
+        void publish() noexcept {
+            if (data_bound_.page != nullptr) {
+                const unsigned rlo = data_init_ < data_read_hi_
+                    ? static_cast<unsigned>(data_init_ - data_bound_.page_base) : 0u;
+                const unsigned rhi = data_init_ < data_read_hi_
+                    ? static_cast<unsigned>(data_read_hi_ - data_bound_.page_base) : 0u;
+                const unsigned wlo = data_write_lo_ < data_write_hi_
+                    ? static_cast<unsigned>(data_write_lo_ - data_bound_.page_base) : 0u;
+                const unsigned whi = data_write_lo_ < data_write_hi_
+                    ? static_cast<unsigned>(data_write_hi_ - data_bound_.page_base) : 0u;
+                data_bound_.page->mark_stack_ranges(rlo, rhi, wlo, whi);
+            }
+            if (ret_bound_.page != nullptr) {
+                const unsigned rlo = ret_init_ < ret_read_hi_
+                    ? static_cast<unsigned>(ret_init_ - ret_bound_.page_base) : 0u;
+                const unsigned rhi = ret_init_ < ret_read_hi_
+                    ? static_cast<unsigned>(ret_read_hi_ - ret_bound_.page_base) : 0u;
+                const unsigned wlo = ret_write_lo_ < ret_write_hi_
+                    ? static_cast<unsigned>(ret_write_lo_ - ret_bound_.page_base) : 0u;
+                const unsigned whi = ret_write_lo_ < ret_write_hi_
+                    ? static_cast<unsigned>(ret_write_hi_ - ret_bound_.page_base) : 0u;
+                ret_bound_.page->mark_stack_ranges(rlo, rhi, wlo, whi);
+            }
+            s.ip = ip;
+            s.xt = xt;
+            s.cookie = cookie;
+            s.steps = steps;
+            s.data.pointer = data_pointer_;
+            s.data.note_pointer(data_min_);
+            s.returns.pointer = return_pointer_;
+            s.returns.note_pointer(return_min_);
+        }
+
+        Cell core_id() const noexcept { return core_id_; }
+        Cell task_id() const noexcept { return task_id_; }
+
+        DataWindow data() const noexcept { return DataWindow(data_bound_.window, data_pointer_); }
+        ReturnWindow returns() const noexcept {
+            return ReturnWindow(ret_bound_.window, return_pointer_);
+        }
+        void commit(DataWindow& cells) noexcept {
+            if (cells.max_read() > data_read_hi_) data_read_hi_ = cells.max_read();
+            data_pointer_ = cells.apply();
+            if (cells.produced() != 0) {
+                if (data_pointer_ < data_write_lo_) data_write_lo_ = data_pointer_;
+                if (cells.after_pop() > data_write_hi_) data_write_hi_ = cells.after_pop();
+            }
+            if (data_pointer_ < data_min_) data_min_ = data_pointer_;
+        }
+        void commit(ReturnWindow& cells) noexcept {
+            if (cells.max_read() > ret_read_hi_) ret_read_hi_ = cells.max_read();
+            return_pointer_ = cells.apply();
+            if (cells.produced() != 0) {
+                if (return_pointer_ < ret_write_lo_) ret_write_lo_ = return_pointer_;
+                if (cells.after_pop() > ret_write_hi_) ret_write_hi_ = cells.after_pop();
+            }
+            if (return_pointer_ < return_min_) return_min_ = return_pointer_;
+        }
+        void release(DataWindow& cells, unsigned count) noexcept {
+            data_pointer_ = cells.pass(count);
+            if (data_pointer_ > data_read_hi_) data_read_hi_ = data_pointer_;
+        }
+        void release(ReturnWindow& cells, unsigned count) noexcept {
+            return_pointer_ = cells.pass(count);
+            if (return_pointer_ > ret_read_hi_) ret_read_hi_ = return_pointer_;
+        }
+        Cell sp() const noexcept { return data_pointer_; }
+        Cell rp() const noexcept { return return_pointer_; }
+        void begin(Cell) noexcept {}
+        void count(Cell taken) noexcept { steps += taken; }
+        bool ordinary(Cell address, unsigned width, bool, Memory& cell) {
+            return lane_.memory.resolve_ordinary(address, width, cell);
+        }
+        SlotKind kind(Cell slot, Cell raw, ContinuationUpdate& value) const noexcept {
+            const ContinuationUpdate* known = s.changed.find(slot);
+            if (known == nullptr) return PYTHON_BOUNDARY;
+            value = *known;
+            if (value.caller == 0) return USER_CELL;
+            return value.raw == raw ? CONTINUATION : PYTHON_BOUNDARY;
+        }
+        Plan* callee(const Instruction& operation, Cell target_xt) const noexcept {
+            return operation.a == target_xt ? operation.target : nullptr;
+        }
+        Plan* caller(const ContinuationUpdate& continuation) const noexcept {
+            return continuation.plan;
+        }
+        void enter(Plan* target) noexcept {
+            plan = target;
+            code = target->data();
+            size = target->size();
+        }
+        Plan* does_plan(const DoesEntry& entry) const noexcept { return entry.plan; }
+
+        SpecLane& lane_;
+        RunState& s;
+        Plan* plan;
+        Instruction* code;
+        Cell size;
+        Cell ip;
+        Cell xt;
+        Cell cookie;
+        Cell steps;
+
+    private:
+        BoundWindow data_bound_;
+        BoundWindow ret_bound_;
+        Cell data_pointer_;
+        Cell return_pointer_;
+        Cell data_min_;
+        Cell return_min_;
+        Cell data_init_;
+        Cell data_read_hi_;
+        Cell data_write_lo_;
+        Cell data_write_hi_;
+        Cell ret_init_;
+        Cell ret_read_hi_;
+        Cell ret_write_lo_;
+        Cell ret_write_hi_;
+        Cell core_id_;
+        Cell task_id_;
+    };
+#endif
+
+    // Speculative execution path for Stage 8b parallel rounds: runs with the
+    // GIL released against private copy-on-write SpecMemory and read-only
+    // plans_. Any device access, MMIO, spinlock, IDL, bulk/tile/CRC/disk op,
+    // MPU block, or fault declines without side effects and ends speculation
+    // cleanly at TURN_SPEC_BOUNDARY.
+    struct SpeculativePath {
+        static constexpr bool complete = false;
+        static constexpr bool handles_root_return = true;
+        using Memory = megapad::parallel::SpecMemory::SpecCell;
+
+        SpeculativePath(const NativeProgram& program, SpecLane& lane, Plan* plan) noexcept
+            : program_(program), lane_(lane), s(lane.state), plan(plan),
+              code(plan->data()), size(plan->size()),
+              ip(lane.state.ip), xt(lane.state.xt), cookie(lane.state.cookie),
+              steps(lane.state.steps),
+              data_floor_(lane.state.data.floor), data_empty_(lane.state.data.empty),
+              return_floor_(lane.state.returns.floor), return_empty_(lane.state.returns.empty),
+              data_pointer_(lane.state.data.pointer),
+              return_pointer_(lane.state.returns.pointer),
+              data_min_(lane.state.data.min_pointer),
+              return_min_(lane.state.returns.min_pointer),
+              core_id_(static_cast<Cell>(lane.task.core)),
+              task_id_(lane.task.core == 0 ? static_cast<Cell>(lane.task.task_id) : Cell{0}) {}
+
+        void publish() noexcept {
+            s.ip = ip;
+            s.xt = xt;
+            s.cookie = cookie;
+            s.steps = steps;
+            s.data.pointer = data_pointer_;
+            s.data.note_pointer(data_min_);
+            s.returns.pointer = return_pointer_;
+            s.returns.note_pointer(return_min_);
+        }
+
+        Cell core_id() const noexcept { return core_id_; }
+        Cell task_id() const noexcept { return task_id_; }
+
+        SpecDataOp data() noexcept {
+            return SpecDataOp(lane_.memory, false, data_floor_, data_empty_, data_pointer_);
+        }
+        SpecReturnOp returns() noexcept {
+            return SpecReturnOp(lane_.memory, true, return_floor_, return_empty_, return_pointer_);
+        }
+        void commit(SpecDataOp& cells) noexcept {
+            data_pointer_ = cells.apply();
+            if (data_pointer_ < data_min_) data_min_ = data_pointer_;
+        }
+        void commit(SpecReturnOp& cells) noexcept {
+            return_pointer_ = cells.apply();
+            if (return_pointer_ < return_min_) return_min_ = return_pointer_;
+        }
+        void release(SpecDataOp& cells, unsigned count) noexcept {
+            data_pointer_ = cells.pass(count);
+        }
+        void release(SpecReturnOp& cells, unsigned count) noexcept {
+            return_pointer_ = cells.pass(count);
+        }
+        Cell sp() const noexcept { return data_pointer_; }
+        Cell rp() const noexcept { return return_pointer_; }
+        void begin(Cell) noexcept {}
+        void count(Cell taken) noexcept { steps += taken; }
+        bool ordinary(Cell address, unsigned width, bool, Memory& cell) {
+            return lane_.memory.resolve_ordinary(address, width, cell);
+        }
+
+        SlotKind kind(Cell slot, Cell raw, ContinuationUpdate& value) {
+            if (const auto* changed = s.changed.find(slot)) {
+                value = *changed;
+                if (value.caller == 0) return USER_CELL;
+                return value.raw == raw ? CONTINUATION : PYTHON_BOUNDARY;
+            }
+            if (lane_.has_fresh_root) {
+                if (slot == lane_.fresh_root_addr) {
+                    const CoreContinuation& rec = lane_.fresh_root;
+                    if (rec.raw != raw || rec.dispatch_id != s.root_dispatch_id)
+                        return PYTHON_BOUNDARY;
+                    value = ContinuationUpdate{rec.caller, rec.ip, rec.raw, nullptr};
+                    return ROOT_CONTINUATION;
+                }
+                s.changed.set(slot, ContinuationUpdate{});
+                return USER_CELL;
+            }
+            if (s.native_continuations != nullptr) {
+                const auto it = s.native_continuations->find(slot);
+                if (it == s.native_continuations->end()) {
+                    s.changed.set(slot, ContinuationUpdate{});
+                    return USER_CELL;
+                }
+                const CoreContinuation& rec = it->second;
+                if (rec.caller == 0 && !rec.is_root) {
+                    s.changed.set(slot, ContinuationUpdate{});
+                    return USER_CELL;
+                }
+                if (rec.raw != raw)
+                    return PYTHON_BOUNDARY;
+                if (rec.is_root) {
+                    if (rec.dispatch_id != s.root_dispatch_id)
+                        return PYTHON_BOUNDARY;
+                    value = ContinuationUpdate{rec.caller, rec.ip, rec.raw, nullptr};
+                    return ROOT_CONTINUATION;
+                }
+                value = ContinuationUpdate{rec.caller, rec.ip, rec.raw, rec.plan};
+                return CONTINUATION;
+            }
+            return PYTHON_BOUNDARY;
+        }
+
+        // Read-only callee lookup (never mutates Instruction).
+        Plan* callee(const Instruction& operation, Cell target_xt) const noexcept {
+            if (operation.target != nullptr && operation.a == target_xt)
+                return operation.target;
+            const auto found = program_.plans_.find(target_xt);
+            if (found == program_.plans_.end() || program_.overlaid_.count(target_xt) != 0)
+                return nullptr;
+            return const_cast<Plan*>(&found->second);
+        }
+
+        Plan* caller(const ContinuationUpdate& continuation) const noexcept {
+            if (continuation.plan != nullptr) return continuation.plan;
+            const auto found = program_.plans_.find(continuation.caller);
+            return found == program_.plans_.end() ? nullptr : const_cast<Plan*>(&found->second);
+        }
+
+        void enter(Plan* target) noexcept {
+            plan = target;
+            code = target->data();
+            size = target->size();
+        }
+
+        Plan* does_plan(const DoesEntry& entry) const noexcept {
+            if (entry.plan != nullptr) return entry.plan;
+            const auto found = program_.plans_.find(entry.xt);
+            return found == program_.plans_.end() ? nullptr : const_cast<Plan*>(&found->second);
+        }
+
+        const NativeProgram& program_;
+        SpecLane& lane_;
+        RunState& s;
+        Plan* plan;
+        Instruction* code;
+        Cell size;
+        Cell ip;
+        Cell xt;
+        Cell cookie;
+        Cell steps;
+
+    private:
+        Cell data_floor_;
+        Cell data_empty_;
+        Cell return_floor_;
+        Cell return_empty_;
+        Cell data_pointer_;
+        Cell return_pointer_;
+        Cell data_min_;
+        Cell return_min_;
+        Cell core_id_;
+        Cell task_id_;
+    };
 
     // The top ``count`` return cells an accessor has read are all the user's.
     // Like the accessors, it names each cell by a constant.
@@ -2601,7 +3303,7 @@ private:
             ContinuationUpdate continuation;
             if (!returns.inputs(1)) return false;
             const SlotKind slot_kind = path.kind(path.rp(), returns.values[0], continuation);
-            if constexpr (Path::complete) {
+            if constexpr (Path::handles_root_return) {
                 if (slot_kind == ROOT_CONTINUATION) {
                     path.release(returns, 1);
                     path.s.stop_reason = TURN_DONE;
@@ -2713,11 +3415,11 @@ private:
             return leave(1);
         case OP_COREID:
             if (!stack.inputs(0)) return false;
-            out[0] = static_cast<Cell>(core_id_);
+            out[0] = path.core_id();
             return leave(1);
         case OP_TASK_ID:
             if (!stack.inputs(0)) return false;
-            out[0] = task_identity();
+            out[0] = path.task_id();
             return leave(1);
         case OP_NCORES:
             if (!path.s.platform_mmio || total_cores_ <= 0 || !stack.inputs(0)) return false;
@@ -3272,15 +3974,26 @@ private:
     // Run ``operation``, the one at the instruction pointer, or the pair it
     // heads. False leaves everything as it was: the operation is one this
     // program stops at, or the allowance does not cover it, or the path
-    // cannot perform it.
-    template <class Path>
+    // cannot perform it. When ``QuantumMode`` is true (worker/scheduler turns
+    // with no hard step watchdog), an operation that starts strictly before
+    // ``limit`` completes even when it costs two ticks at ``left == 1``, and a
+    // fused pair runs whenever its first half finishes strictly before
+    // ``limit``, matching Python's outer quantum check to the single step.
+    template <bool QuantumMode = false, class Path>
     bool step(Path& path, Instruction& operation, Cell limit) {
         const Cell left = limit - path.steps;
         const Cell own = cost(operation.opcode);
-        if (operation.opcode == OP_STOP || own > left) return false;
-        if (operation.fused != OP_STOP && own + cost(operation.fused) <= left &&
-            fused_effect(path, operation, *(&operation + 1)))
-            return true;
+        if constexpr (QuantumMode) {
+            if (operation.opcode == OP_STOP) return false;
+            if (operation.fused != OP_STOP && own < left &&
+                fused_effect(path, operation, *(&operation + 1)))
+                return true;
+        } else {
+            if (operation.opcode == OP_STOP || own > left) return false;
+            if (operation.fused != OP_STOP && own + cost(operation.fused) <= left &&
+                fused_effect(path, operation, *(&operation + 1)))
+                return true;
+        }
         path.begin(own);
         return effect(path, operation);
     }
@@ -3295,7 +4008,7 @@ private:
     // out of line would force the values it reaches into memory.
     [[gnu::flatten]] Plan* run_direct(RunState& state, const MemoryRun& memory, Plan* plan,
                                       const Cell limit) {
-        DirectPath path(state, memory, plan);
+        DirectPath path(state, memory, plan, static_cast<Cell>(core_id_), task_identity());
         // No operation costs more than a primitive's steps, so no fused pair
         // costs more than twice that. With that many steps left, step's
         // checks of the allowance cannot fail and the compiler drops them.
@@ -3311,7 +4024,132 @@ private:
         path.publish();
         return path.plan;
     }
+
+    [[gnu::flatten]] Plan* run_speculative_direct(SpecLane& lane, Plan* plan,
+                                                  const Cell budget) {
+        SpecDirectPath path(*this, lane, plan);
+        try {
+            while (path.steps < budget && path.ip < path.size &&
+                   step<true>(path, path.code[path.ip], budget)) {}
+        } catch (...) {
+            path.publish();
+            throw;
+        }
+        path.publish();
+        return path.plan;
+    }
 #endif
+
+    void run_speculative_loop(SpecLane& lane, Plan* plan, Cell budget) {
+        while (lane.state.steps < budget && plan != nullptr &&
+               lane.state.stop_reason == TURN_PYTHON) {
+#ifdef MEGAFORTH_DIRECT_PATH
+            plan = run_speculative_direct(lane, plan, budget);
+            if (lane.state.steps >= budget || plan == nullptr ||
+                lane.state.stop_reason != TURN_PYTHON)
+                break;
+#endif
+            if (lane.state.ip >= plan->size()) break;
+            SpeculativePath general(*this, lane, plan);
+            const bool ok = step<true>(general, general.code[general.ip], budget);
+            general.publish();
+            plan = general.plan;
+            if (!ok) break;
+        }
+    }
+
+    void run_speculative_lane(SpecLane& lane) noexcept {
+        const SpecTask& task = lane.task;
+        try {
+            if (!task.data.valid() || !task.returns.valid() ||
+                !(task.data.empty <= task.returns.floor ||
+                  task.returns.empty <= task.data.floor)) {
+                lane.stop_reason = TURN_SPEC_BOUNDARY;
+                lane.valid = false;
+                return;
+            }
+            lane.memory.reset(
+                regions_, task.returns.floor, task.returns.empty,
+                task.mpu_active, task.mpu_base, task.mpu_limit,
+                task.mpu_hbw_base, task.mpu_hbw_limit);
+            RunState& s = lane.state;
+            if (task.fresh) {
+                s = RunState{task.xt, 0, 0, task.data, task.returns, task.cookie, task.fpcsr};
+                s.root_dispatch_id = task.root_dispatch_id;
+                s.native_continuations = nullptr;
+                if (task.has_initial_arg) {
+                    if (s.data.pointer - s.data.floor < 8) {
+                        lane.stop_reason = TURN_SPEC_BOUNDARY;
+                        lane.valid = false;
+                        return;
+                    }
+                    megapad::parallel::SpecPage* page = nullptr;
+                    unsigned off = 0;
+                    if (!lane.memory.resolve_stack_cell(false, s.data.pointer - 8, page, off)) {
+                        lane.stop_reason = TURN_SPEC_BOUNDARY;
+                        lane.valid = false;
+                        return;
+                    }
+                    page->write_aligned_cell(off, task.initial_arg);
+                    s.data.pointer -= 8;
+                    s.data.note_pointer(s.data.pointer);
+                }
+                if (s.returns.pointer - s.returns.floor < 8) {
+                    lane.stop_reason = TURN_SPEC_BOUNDARY;
+                    lane.valid = false;
+                    return;
+                }
+                Cell raw = 0;
+                if (!next_continuation_cookie(s.cookie, task.xt, raw)) {
+                    lane.stop_reason = TURN_SPEC_BOUNDARY;
+                    lane.valid = false;
+                    return;
+                }
+                const Cell target = s.returns.pointer - 8;
+                megapad::parallel::SpecPage* rpage = nullptr;
+                unsigned roff = 0;
+                if (!lane.memory.resolve_stack_cell(true, target, rpage, roff)) {
+                    lane.stop_reason = TURN_SPEC_BOUNDARY;
+                    lane.valid = false;
+                    return;
+                }
+                rpage->write_aligned_cell(roff, raw);
+                s.returns.pointer = target;
+                s.returns.note_pointer(target);
+                lane.has_fresh_root = true;
+                lane.fresh_root_addr = target;
+                lane.fresh_root = CoreContinuation{
+                    task.xt, 0, raw, nullptr, true, task.root_dispatch_id};
+            } else {
+                const CoreSlot& slot = core_slots_[static_cast<std::size_t>(task.core)];
+                s = RunState{slot.xt, slot.ip, 0, slot.data, slot.returns,
+                             slot.cookie, task.fpcsr};
+                s.root_dispatch_id = slot.root_dispatch_id;
+                s.native_continuations = &slot.continuations;
+                lane.has_fresh_root = false;
+            }
+            s.platform_mmio = task.platform_mmio && platform_ != nullptr;
+            s.step_limit = task.budget;
+
+            const auto found = plans_.find(s.xt);
+            if (found == plans_.end() || overlaid_.count(s.xt) != 0) {
+                lane.stop_reason = TURN_SPEC_BOUNDARY;
+                lane.valid = true;
+                return;
+            }
+            run_speculative_loop(lane, &found->second, task.budget);
+            if (s.stop_reason == TURN_DONE)
+                lane.stop_reason = TURN_DONE;
+            else if (s.steps >= task.budget)
+                lane.stop_reason = TURN_QUANTUM;
+            else
+                lane.stop_reason = TURN_SPEC_BOUNDARY;
+            lane.valid = true;
+        } catch (...) {
+            lane.stop_reason = TURN_SPEC_BOUNDARY;
+            lane.valid = false;
+        }
+    }
 
     Cell page_size_;
     Cell direct_steps_ = 0;
@@ -3358,6 +4196,17 @@ private:
     Cell field_operand_address_ = 0;
     Cell field_result_address_ = 0;
     bool field_raw_dirty_ = false;
+    bool plans_dirty_ = false;
+    megapad::parallel::SpecPool spec_pool_;
+    std::vector<std::unique_ptr<SpecLane>> spec_lanes_;
+    std::size_t active_spec_lanes_ = 0;
+    megapad::parallel::CommittedWrites committed_writes_;
+    bool opaque_write_ = false;
+    Cell parallel_rounds_ = 0;
+    Cell speculative_lanes_ = 0;
+    Cell speculative_commits_ = 0;
+    Cell speculative_full_commits_ = 0;
+    Cell speculative_rollbacks_ = 0;
 };
 }  // namespace
 
@@ -3373,12 +4222,13 @@ PYBIND11_MODULE(_megaforth_native, module) {
     megapad::platform::register_bindings(module);
     megapad::dictionary::register_bindings(module);
     megapad::walker::register_bindings(module);
-    module.attr("SEMANTIC_API_VERSION") = 21;
+    module.attr("SEMANTIC_API_VERSION") = 22;
     module.attr("TURN_PYTHON") = py::int_(static_cast<uint32_t>(TURN_PYTHON));
     module.attr("TURN_QUANTUM") = py::int_(static_cast<uint32_t>(TURN_QUANTUM));
     module.attr("TURN_SPIN") = py::int_(static_cast<uint32_t>(TURN_SPIN));
     module.attr("TURN_IDLE") = py::int_(static_cast<uint32_t>(TURN_IDLE));
     module.attr("TURN_DONE") = py::int_(static_cast<uint32_t>(TURN_DONE));
+    module.attr("TURN_SPEC_BOUNDARY") = py::int_(static_cast<uint32_t>(TURN_SPEC_BOUNDARY));
     module.attr("MACHINE_STOPPED_CALL") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_CALL));
     module.attr("MACHINE_STOPPED_RESUME") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_RESUME));
     module.attr("MACHINE_CALLBACK") = py::int_(static_cast<uint32_t>(MACHINE_CALLBACK));
@@ -3433,6 +4283,13 @@ PYBIND11_MODULE(_megaforth_native, module) {
         .def("core_resident", &NativeProgram::core_resident, py::arg("core"))
         .def("core_call_chain", &NativeProgram::core_call_chain, py::arg("core"))
         .def("core_peaks", &NativeProgram::core_peaks, py::arg("core"))
+        .def("is_dense", &NativeProgram::is_dense)
+        .def("speculate_round", &NativeProgram::speculate_round,
+             py::arg("tasks"), py::arg("lanes"))
+        .def("commit_speculated_lane", &NativeProgram::commit_speculated_lane,
+             py::arg("lane_idx"))
+        .def("mark_spec_opaque", &NativeProgram::mark_spec_opaque)
+        .def("parallel_stats", &NativeProgram::parallel_stats)
         .def("snapshot_stack", &NativeProgram::snapshot_stack,
              py::arg("bounds"), py::arg("continuations") = py::none())
         .def("run", &NativeProgram::run, py::arg("xt"), py::arg("ip"),

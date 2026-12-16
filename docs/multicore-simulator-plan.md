@@ -738,6 +738,51 @@ Two parts, reviewed apart from the stages before them:
   on 1, 2 or 4 host lanes with the interpreter lock released, under the
   commit rule of section 4.8.
 
+  Built on 2026-12-16:
+  - `simulator/accel/parallel_rounds.h` implements private 4 KiB
+    copy-on-write `SpecPage` shadows with 512-bit per-page cell read/write
+    masks and per-byte write masks, `CommittedWrites` conflict checking and
+    byte-exact commits, and `SpecPool` (persistent worker pool where the
+    calling thread runs lane 0 and at most `lanes - 1` helper threads are
+    spawned lazily and joined on `~NativeProgram()` and `gc_clear()`).
+  - `simulator/accel/semantic_executor.cpp` (`SEMANTIC_API_VERSION = 22`)
+    adds `TURN_SPEC_BOUNDARY`, `QuantumMode` exact quantum stepping (matching
+    Python's outer quantum check to the single step without odd-quantum
+    boundary breaks), pre-bound read-only call/DOES targets (`bind_all_calls`),
+    `SpecDirectPath` (direct `WindowOperation` stack windows on materialized
+    4 KiB shadow pages with batch read/write range recording at `publish()`),
+    `SpeculativePath` fallback, and `is_dense`, `speculate_round`,
+    `commit_speculated_lane`, `mark_spec_opaque`, and `parallel_stats`.
+    `simulator/accel/core_scheduler.h` exposes `CoreScheduler.next_core`.
+  - `simulator/runtime.py`, `simulator/native_execution.py`, and
+    `simulator/cores.py` add `parallel_lanes` (`0`, `1`, `2`, `4`, or
+    `MEGAFORTH_PARALLEL_LANES`, defaulting on dense multicore machines to 4
+    lanes for 4+ cores and 2 lanes for 2–3 cores, 0 on sparse memory),
+    orchestrate GIL-released speculative batches across full cores (including
+    core 0 in `run_word`) and microcores, and commit in ascending core order
+    with sequential rollback on read-after-write conflicts or prior opaque
+    remainders.
+  - Tests: `tests/simulator/test_parallel_rounds.py` verifies disjoint 4-core
+    and 12-microcore workloads (0 rollbacks), forced RAW conflicts, WAR/WAW
+    zero-rollback commits, byte-exact sub-cell `C!` merges and sub-cell RAW
+    rollbacks, spinlock counters, odd cross-page unaligned scalars, microcore
+    U-mode MPU `-22` fault recovery inside parallel rounds, seeded generated
+    multicore programs, all 13 Stage 3 KDOS multicore cases on dense memory
+    across 1, 2, and 4 lanes bit-for-bit against Python, and thread-pool GC
+    teardown.
+  - Simulator-only parallel speedup (measured alone holding both slots on an
+    8-core / 16-thread i9-11980HK with dense guest memory; strictly a
+    simulator improvement, separate from MegaPad device performance):
+    - 4 full cores (~104.1M steps, 397 parallel rounds, 1,587/1,587 full
+      commits, 0 rollbacks): `lanes=0` 254.9 ms (2.45 ns/step, 1.00x),
+      `lanes=1` 228.5 ms (2.19 ns/step, 1.12x), `lanes=2` 129.2 ms
+      (1.24 ns/step, 1.97x), `lanes=4` 125.2 ms (1.20 ns/step, 2.04x).
+    - 12 microcores across 3 clusters (~156.0M steps, 199 parallel rounds,
+      2,388/2,388 full commits, 0 rollbacks): `lanes=0` 301.6 ms
+      (1.93 ns/step, 1.00x), `lanes=1` 303.3 ms (1.94 ns/step, 0.99x),
+      `lanes=2` 160.4 ms (1.03 ns/step, 1.88x), `lanes=4` 99.8 ms
+      (0.64 ns/step, 3.02x).
+
 Tests: every multicore case of stages 3 and 4, and generated multicore
 programs, run on one, two and four lanes and must equal the sequential
 scheduler bit for bit in memory, output, core state and step counts; cases

@@ -870,6 +870,7 @@ class MegaForthRuntime:
         install_core_words: bool = True,
         execution_backend: str | None = None,
         turn_quantum_steps: int = TURN_QUANTUM_STEPS,
+        parallel_lanes: int | None = None,
     ) -> None:
         selected_backend = (
             os.environ.get("MEGAFORTH_EXECUTOR", "python")
@@ -877,6 +878,22 @@ class MegaForthRuntime:
         )
         if selected_backend not in ("python", "native", "auto"):
             raise ValueError("execution backend must be python, native, or auto")
+        resolved_parallel_lanes = parallel_lanes
+        if resolved_parallel_lanes is None:
+            env_lanes = os.environ.get("MEGAFORTH_PARALLEL_LANES")
+            if env_lanes:
+                try:
+                    resolved_parallel_lanes = int(env_lanes)
+                except ValueError as exc:
+                    raise ValueError(
+                        "MEGAFORTH_PARALLEL_LANES must be 0, 1, 2, or 4"
+                    ) from exc
+        if resolved_parallel_lanes is not None and (
+            isinstance(resolved_parallel_lanes, bool)
+            or not isinstance(resolved_parallel_lanes, int)
+            or resolved_parallel_lanes not in (0, 1, 2, 4)
+        ):
+            raise ValueError("parallel_lanes must be 0, 1, 2, or 4")
         self._native_execution = None
         if memory is not None and not isinstance(memory, SparseAddressSpace):
             raise TypeError("memory must be a SparseAddressSpace or None")
@@ -1244,6 +1261,7 @@ class MegaForthRuntime:
                 full_cores=num_full,
                 clusters=clusters,
                 quantum=turn_quantum_steps,
+                parallel_lanes=resolved_parallel_lanes,
             )
 
     @property
