@@ -2787,6 +2787,48 @@ module tb_cluster;
             check64("SHA.DOUT H[i] by value", sha_word, {32'd0, sha_abc[i]});
         end
 
+        // Cluster-shared IVT base (Finding 23), latched bit-8 hardware barrier,
+        // and sub-qword byte scratchpad access across all 4 micro-cores.
+        for (i = 0; i < 4096; i = i + 1) mem[i] = 8'h00;
+        mem[ 0] = 8'hD0; mem[ 1] = 8'h20; mem[ 2] = 8'h66; mem[ 3] = 8'h00;
+        mem[ 4] = 8'h04; mem[ 5] = 8'h32; mem[ 6] = 8'h1D; mem[ 7] = 8'hF0;
+        mem[ 8] = 8'h60; mem[ 9] = 8'h10; mem[10] = 8'h20; mem[11] = 8'h04;
+        mem[12] = 8'h00; mem[13] = 8'h00; mem[14] = 8'h00; mem[15] = 8'h00;
+        mem[16] = 8'h00; mem[17] = 8'h00; mem[18] = 8'hD9; mem[19] = 8'h04;
+        mem[20] = 8'hF0; mem[21] = 8'h60; mem[22] = 8'h20; mem[23] = 8'h05;
+        mem[24] = 8'h00; mem[25] = 8'h00; mem[26] = 8'h00; mem[27] = 8'h00;
+        mem[28] = 8'hFE; mem[29] = 8'hFF; mem[30] = 8'hFF; mem[31] = 8'h60;
+        mem[32] = 8'h50; mem[33] = 8'hA5; mem[34] = 8'h57; mem[35] = 8'h25;
+        mem[36] = 8'h60; mem[37] = 8'h10; mem[38] = 8'h01; mem[39] = 8'hD9;
+        mem[40] = 8'h74; mem[41] = 8'hD1; mem[42] = 8'h75; mem[43] = 8'hF0;
+        mem[44] = 8'h60; mem[45] = 8'h40; mem[46] = 8'h00; mem[47] = 8'h01;
+        mem[48] = 8'h00; mem[49] = 8'h00; mem[50] = 8'h00; mem[51] = 8'h00;
+        mem[52] = 8'h00; mem[53] = 8'h00; mem[54] = 8'h74; mem[55] = 8'h14;
+        mem[56] = 8'h66; mem[57] = 8'h10; mem[58] = 8'h00; mem[59] = 8'h31;
+        mem[60] = 8'hEC; mem[61] = 8'hD5; mem[62] = 8'h04; mem[63] = 8'hF2;
+        mem[64] = 8'h78; mem[65] = 8'h45; mem[66] = 8'hD6; mem[67] = 8'h73;
+        mem[68] = 8'hF2; mem[69] = 8'h78; mem[70] = 8'h56; mem[71] = 8'hF0;
+        mem[72] = 8'h60; mem[73] = 8'h20; mem[74] = 8'h05; mem[75] = 8'h00;
+        mem[76] = 8'h00; mem[77] = 8'h00; mem[78] = 8'h00; mem[79] = 8'hFE;
+        mem[80] = 8'hFF; mem[81] = 8'hFF; mem[82] = 8'hF2; mem[83] = 8'h56;
+        mem[84] = 8'h62; mem[85] = 8'h02;
+        micro_reset = {N{1'b0}};
+        rst = 1'b1;
+        repeat (4) @(posedge clk);
+        rst = 1'b0;
+        wait_all_halt(40000);
+        check_mc0_state("shared IVT/barrier/SPAD: mc0 halts", CPU_HALT);
+        check_mc1_state("shared IVT/barrier/SPAD: mc1 halts", CPU_HALT);
+        check_mc2_state("shared IVT/barrier/SPAD: mc2 halts", CPU_HALT);
+        check_mc3_state("shared IVT/barrier/SPAD: mc3 halts", CPU_HALT);
+        check64("mc1 sees shared IVTBASE", uut.mc[1].u_micro.R[20], 64'h420);
+        check64("mc1 sees shared CL_IVTBASE", uut.mc[1].u_micro.R[21], 64'h420);
+        check64("mc1 reads SPAD byte[5]", uut.mc[1].u_micro.R[22], 64'hA5);
+        check64("mc2 sees shared IVTBASE", uut.mc[2].u_micro.R[20], 64'h420);
+        check64("mc2 reads SPAD byte[5]", uut.mc[2].u_micro.R[22], 64'hA5);
+        check64("mc3 sees shared IVTBASE", uut.mc[3].u_micro.R[20], 64'h420);
+        check64("mc3 reads SPAD byte[5]", uut.mc[3].u_micro.R[22], 64'hA5);
+
         // =================================================================
         $display("===========================================");
         if (fail_count == 0)

@@ -652,8 +652,10 @@ the simulator.
 
 ### Stage 6. The RTL microcore (3e)
 
-Section 7. The registers and REX were done on 2026-12-11; the stacks wait
-for the kernel contract, as section 7 says.
+Section 7. Complete (registers and REX 2026-12-11; 4 KiB per-microcore stack
+zones, `microcore_entry`, cluster-shared IVT base Finding 23, latched bit-8
+barrier, and byte/half/word SPAD lanes 2026-12-16 alongside Part 3g,
+[microcore-kernel-contract.md](microcore-kernel-contract.md)).
 
 ### Stage 7. Clusters and microcore kernels (3a)
 
@@ -1156,14 +1158,11 @@ emulator or the tests.
     `tests/test_sha2_instructions.py` holds the emulator's four backends to
     FIPS 180-4. `SHA.PAD`, `SHA.FINAL` and SHA-384/512 remain the RTL's
     documented gaps (`docs/simulator-contract.md`).
-23. **A microcore's IVT base is shared in the RTL and private in the
-    emulator (run on the emulator, read from the RTL).** CSRW IVTBASE from
-    any microcore writes the cluster's one `cl_ivt_base` in
-    `mp64_cluster.v`; in the emulator's `MicroCluster` it sets only the
-    writing core's base, which its siblings and the cluster do not see.
-    Kernel traps depend on it, so the kernel contract should settle it.
-    It stays as it is while findings 20 to 22 and 24 are settled
-    (2026-12-11): the kernel contract (release plan Part 3g) decides it.
+23. **Settled (2026-12-16, Part 3g):** `CSRW IVTBASE` (`0x04`) and
+    `CSRW CL_IVTBASE` (`0x73`) from any microcore now both update the cluster's
+    single `cl_ivt_base` and synchronize every sibling microcore across RTL
+    (`mp64_cluster.v`), Python emulator, and native emulator
+    ([microcore-kernel-contract.md](microcore-kernel-contract.md) §2).
 24. **A fault while fetching a prefixed body loses the prefix (run on the
     emulator, read from the RTL microcore).** The RTL microcore's
     instruction-fetch bus error and the emulator's both save the body's

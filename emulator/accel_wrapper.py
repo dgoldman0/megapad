@@ -1399,6 +1399,9 @@ class Megapad64Micro(Megapad64):
         """Enter the reduced-core trap frame without full-core privilege."""
         if self.ivt_base == 0:
             raise TrapError(ivec_id)
+        if self._cluster is not None:
+            self._cluster.set_priv_level(0)
+        self.priv_level = 0
         self.push64(self.flags_pack())
         self.push64(self.pc)
         self.flag_i = 0

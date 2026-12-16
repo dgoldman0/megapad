@@ -610,7 +610,7 @@ module mp64_cluster #(
                     CSR_CL_IVTBASE:    mc_cl_csr_rdata[gi*64 +: 64] = cl_ivt_base;
                     CSR_IVTBASE:       mc_cl_csr_rdata[gi*64 +: 64] = cl_ivt_base;
                     CSR_BARRIER_ARRIVE:mc_cl_csr_rdata[gi*64 +: 64] = {{(64-N){1'b0}}, barrier_arrive};
-                    CSR_BARRIER_STATUS:mc_cl_csr_rdata[gi*64 +: 64] = {{(63-N){1'b0}}, barrier_done, barrier_arrive};
+                    CSR_BARRIER_STATUS:mc_cl_csr_rdata[gi*64 +: 64] = {55'd0, barrier_done, {(8-N){1'b0}}, barrier_arrive};
                     CSR_CRC_ACC:       mc_cl_csr_rdata[gi*64 +: 64] = cl_crc_acc;
                     CSR_CRC_MODE:      mc_cl_csr_rdata[gi*64 +: 64] = {61'd0, cl_crc_mode};
                     CSR_SHA_MODE:      mc_cl_csr_rdata[gi*64 +: 64] = {62'd0, cl_sha_mode};
@@ -707,18 +707,41 @@ module mp64_cluster #(
                                arb_next_addr >= cl_mpu_limit)));
 
     // ====================================================================
-    // Scratchpad Memory (1 KiB = 128 × 64-bit)
+    // Scratchpad Memory (1 KiB = 128 × 64-bit, byte/half/word/dword lanes)
     // ====================================================================
     reg [63:0] spad_mem [0:MP64_CLUSTER_SPAD_DEPTH-1];
     reg [63:0] spad_rdata;
 
     wire [6:0] spad_word_addr = mc_addr[arb_grant][9:3];
+    wire [2:0] spad_byte_off  = mc_addr[arb_grant][2:0];
 
     always @(posedge clk) begin
         if (arb_busy && arb_spad) begin
-            if (mc_bus_wen[arb_grant])
-                spad_mem[spad_word_addr] <= mc_wdata_u[arb_grant];
-            spad_rdata <= spad_mem[spad_word_addr];
+            if (mc_bus_wen[arb_grant]) begin
+                case (mc_sz[arb_grant])
+                    BUS_BYTE:
+                        spad_mem[spad_word_addr][spad_byte_off*8 +: 8] <=
+                            mc_wdata_u[arb_grant][7:0];
+                    BUS_HALF:
+                        spad_mem[spad_word_addr][{spad_byte_off[2:1], 4'd0} +: 16] <=
+                            mc_wdata_u[arb_grant][15:0];
+                    BUS_WORD:
+                        spad_mem[spad_word_addr][{spad_byte_off[2], 5'd0} +: 32] <=
+                            mc_wdata_u[arb_grant][31:0];
+                    default:
+                        spad_mem[spad_word_addr] <= mc_wdata_u[arb_grant];
+                endcase
+            end
+            case (mc_sz[arb_grant])
+                BUS_BYTE:
+                    spad_rdata <= {56'd0, spad_mem[spad_word_addr][spad_byte_off*8 +: 8]};
+                BUS_HALF:
+                    spad_rdata <= {48'd0, spad_mem[spad_word_addr][{spad_byte_off[2:1], 4'd0} +: 16]};
+                BUS_WORD:
+                    spad_rdata <= {32'd0, spad_mem[spad_word_addr][{spad_byte_off[2], 5'd0} +: 32]};
+                default:
+                    spad_rdata <= spad_mem[spad_word_addr];
+            endcase
         end
     end
 
@@ -1811,26 +1834,37 @@ module mp64_cluster #(
     // Hardware Barrier Register
     // ====================================================================
     // N-bit arrive mask.  CSRW BARRIER_ARRIVE → sets writer's bit.
-    // When all bits set → auto-clears, sets barrier_done for 1 cycle.
+    // When all N bits are set → auto-clears arrive mask and latches
+    // barrier_done (bit 8 of CSR_BARRIER_STATUS) until a new arrival starts
+    // the next barrier round or cluster reset clears it.
 
-    wire barrier_all = (barrier_arrive == {N{1'b1}});
+    reg [N-1:0] barrier_arrive_next;
+    reg         barrier_any_write;
+    integer     bi;
+
+    always @(*) begin
+        barrier_arrive_next = barrier_arrive;
+        barrier_any_write   = 1'b0;
+        for (bi = 0; bi < N; bi = bi + 1) begin
+            if (mc_cl_csr_wen[bi] &&
+                mc_cl_csr_addr[bi*8 +: 8] == CSR_BARRIER_ARRIVE) begin
+                barrier_arrive_next[bi] = 1'b1;
+                barrier_any_write       = 1'b1;
+            end
+        end
+    end
 
     always @(posedge clk) begin
         if (cl_rst) begin
             barrier_arrive <= {N{1'b0}};
             barrier_done   <= 1'b0;
-        end else begin
-            if (barrier_all && !barrier_done) begin
+        end else if (barrier_any_write) begin
+            if (barrier_arrive_next == {N{1'b1}}) begin
                 barrier_done   <= 1'b1;
                 barrier_arrive <= {N{1'b0}};
             end else begin
-                barrier_done <= 1'b0;
-            end
-
-            for (mi = 0; mi < N; mi = mi + 1) begin
-                if (mc_cl_csr_wen[mi] &&
-                    mc_cl_csr_addr[mi*8 +: 8] == CSR_BARRIER_ARRIVE)
-                    barrier_arrive[mi] <= 1'b1;
+                barrier_done   <= 1'b0;
+                barrier_arrive <= barrier_arrive_next;
             end
         end
     end

@@ -6306,6 +6306,23 @@ class TestBIOSTACC(unittest.TestCase):
         after the unchanged full-TACC dictionary tail."""
         labels = self._labels
         chain = (
+            ("d_krn_sha256_release", "d_krn_sha256_word"),
+            ("d_krn_sha256_word", "d_krn_sha256_block"),
+            ("d_krn_sha256_block", "d_krn_sha256_init"),
+            ("d_krn_sha256_init", "d_krn_crc_finraw"),
+            ("d_krn_crc_finraw", "d_krn_crc_fin"),
+            ("d_krn_crc_fin", "d_krn_crc_q"),
+            ("d_krn_crc_q", "d_krn_crc_b"),
+            ("d_krn_crc_b", "d_krn_crc_seed"),
+            ("d_krn_crc_seed", "d_krn_crc_init"),
+            ("d_krn_crc_init", "d_kernel_result_fetch"),
+            ("d_kernel_result_fetch", "d_kernel_status"),
+            ("d_kernel_status", "d_kernel_wait"),
+            ("d_kernel_wait", "d_kernel_run"),
+            ("d_kernel_run", "d_kernel_q"),
+            ("d_kernel_q", "d_semi_kernel"),
+            ("d_semi_kernel", "d_kernel_colon"),
+            ("d_kernel_colon", "d_stack_fault_base"),
             ("d_stack_fault_base", "d_stack_bounds_fetch"),
             ("d_stack_bounds_fetch", "d_stack_floor_store"),
             ("d_stack_floor_store", "d_ipi_pending"),
@@ -6357,7 +6374,7 @@ class TestBIOSTACC(unittest.TestCase):
             ("d_caller_span_status", "d_entropy_ready"),
         )
         self.assertEqual(
-            labels["latest_entry"], labels["d_stack_fault_base"])
+            labels["latest_entry"], labels["d_krn_sha256_release"])
         for current, previous in chain:
             link = int.from_bytes(
                 self._code[labels[current]:labels[current] + 8],
@@ -6374,7 +6391,7 @@ class TestBIOSTACC(unittest.TestCase):
                 self._code[address:address + 8],
                 "little",
             )
-        self.assertEqual(len(seen), 572)
+        self.assertEqual(len(seen), 589)
 
     def test_tacc_wrapper_encodings(self):
         """Thin words begin with the locked architectural instruction bytes."""
@@ -17471,7 +17488,7 @@ class TestBIOSSHA2(unittest.TestCase):
                 self._bios_harness.bios_code[address:address + 8],
                 "little",
             )
-        self.assertEqual(len(seen), 572)
+        self.assertEqual(len(seen), 589)
         self.assertNotIn("d_sha256_status_fetch", labels)
         self.assertNotIn("d_sha256_dout_fetch", labels)
         self.assertNotIn("sha_blk_buf", labels)
@@ -19133,8 +19150,25 @@ class TestBIOSEntropyFill(unittest.TestCase):
         changing any older dictionary link."""
         labels = self._bios_labels
         self.assertEqual(
-            labels["latest_entry"], labels["d_stack_fault_base"])
+            labels["latest_entry"], labels["d_krn_sha256_release"])
         for current, previous in (
+            ("d_krn_sha256_release", "d_krn_sha256_word"),
+            ("d_krn_sha256_word", "d_krn_sha256_block"),
+            ("d_krn_sha256_block", "d_krn_sha256_init"),
+            ("d_krn_sha256_init", "d_krn_crc_finraw"),
+            ("d_krn_crc_finraw", "d_krn_crc_fin"),
+            ("d_krn_crc_fin", "d_krn_crc_q"),
+            ("d_krn_crc_q", "d_krn_crc_b"),
+            ("d_krn_crc_b", "d_krn_crc_seed"),
+            ("d_krn_crc_seed", "d_krn_crc_init"),
+            ("d_krn_crc_init", "d_kernel_result_fetch"),
+            ("d_kernel_result_fetch", "d_kernel_status"),
+            ("d_kernel_status", "d_kernel_wait"),
+            ("d_kernel_wait", "d_kernel_run"),
+            ("d_kernel_run", "d_kernel_q"),
+            ("d_kernel_q", "d_semi_kernel"),
+            ("d_semi_kernel", "d_kernel_colon"),
+            ("d_kernel_colon", "d_stack_fault_base"),
             ("d_stack_fault_base", "d_stack_bounds_fetch"),
             ("d_stack_bounds_fetch", "d_stack_floor_store"),
             ("d_stack_floor_store", "d_ipi_pending"),

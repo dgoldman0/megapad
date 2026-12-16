@@ -5393,6 +5393,12 @@ class Megapad64Micro(Megapad64):
                             f"{names[n]} (1802 SCRT) not available on micro-core")
         return super()._exec_sys(n)
 
+    def _trap(self, ivec: int):
+        if self._cluster is not None:
+            self._cluster.set_priv_level(0)
+        self.priv_level = 0
+        super()._trap(ivec)
+
     def _reset_state(self):
         """Cancel only this caller's staged request, not shared TACC state."""
         if self._cluster is not None:
@@ -5543,8 +5549,16 @@ class Megapad64Micro(Megapad64):
             return self._cluster.crc_acc if self._cluster else 0
         if addr == CSR_CRC_MODE:
             return self._cluster.crc_mode if self._cluster else 0
+        if addr == CSR_IVT_BASE:
+            if self._cluster:
+                return self._cluster.cl_ivt_base
+            return super().csr_read(addr)
+        if addr == CSR_PRIV:
+            if self._cluster:
+                return self._cluster.cl_priv_level
+            return super().csr_read(addr)
         if addr in (CSR_FLAGS, CSR_PSEL, CSR_XSEL, CSR_SPSEL,
-                    CSR_IVT_BASE, CSR_IE, CSR_PRIV, CSR_FPCSR,
+                    CSR_IE, CSR_FPCSR,
                     CSR_COREID, CSR_NCORES, CSR_MBOX, CSR_IPIACK,
                     CSR_IVEC_ID, CSR_TRAP_ADDR, CSR_MEGAPAD_SZ,
                     CSR_PERF_CYCLES, CSR_PERF_STALLS,
@@ -5596,8 +5610,14 @@ class Megapad64Micro(Megapad64):
         val = u64(val)
         if addr in (CSR_CRC_ACC, CSR_CRC_MODE):
             return
+        if addr == CSR_IVT_BASE:
+            if self._cluster:
+                self._cluster.set_ivt_base(val)
+                self.ivt_base = self._cluster.cl_ivt_base
+                return
+            return super().csr_write(addr, val)
         if addr in (CSR_FLAGS, CSR_PSEL, CSR_XSEL, CSR_SPSEL,
-                    CSR_IVT_BASE, CSR_IE, CSR_PRIV, CSR_FPCSR,
+                    CSR_IE, CSR_PRIV, CSR_FPCSR,
                     CSR_IVEC_ID, CSR_PERF_CTRL,
                     CSR_MBOX, CSR_IPIACK):
             return super().csr_write(addr, val)
@@ -5634,6 +5654,10 @@ class Megapad64Micro(Megapad64):
                     CSR_CL_IVTBASE):
             if self._cluster:
                 self._cluster.bist_csr_write(addr, val)
+                self.priv_level = self._cluster.cl_priv_level
+                self.mpu_base = self._cluster.cl_mpu_base
+                self.mpu_limit = self._cluster.cl_mpu_limit
+                self.ivt_base = self._cluster.cl_ivt_base
             return
         # All other CSR writes silently ignored
 

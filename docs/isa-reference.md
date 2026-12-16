@@ -1306,9 +1306,9 @@ when the operands are unordered; test VS first or use `FLE`.
 | `0x70` | **ICACHE_CTRL** | 64 | RW | Bit 0: enable, Bit 1: invalidate all (auto-clear) |
 | `0x71` | **ICACHE_HITS** | 64 | R | I-cache hit counter (since last invalidate) |
 | `0x72` | **ICACHE_MISSES** | 64 | R | I-cache miss counter (since last invalidate) |
-| `0x73` | **CL_IVTBASE** | 64 | RW cluster | Shared interrupt-vector base for the caller's micro-core cluster |
-| `0x74` | **BARRIER_ARRIVE** | N | RW cluster | Read the N-bit arrival mask; a write marks the calling micro-core as arrived regardless of data |
-| `0x75` | **BARRIER_STATUS** | 64 | R cluster | Cluster arrival vector plus done indication; current backends disagree on the done bit and lifetime |
+| `0x73` | **CL_IVTBASE** | 64 | RW cluster | Shared interrupt-vector base for the caller's micro-core cluster; aliased with `IVTBASE` (`0x04`) across all micro-cores in the cluster |
+| `0x74` | **BARRIER_ARRIVE** | N | RW cluster | Read the N-bit arrival mask; a write marks the calling micro-core as arrived regardless of data (clears any latched `BARRIER_STATUS` bit 8 from the previous round) |
+| `0x75` | **BARRIER_STATUS** | 64 | R cluster | Bits `[N-1:0]` = current arrival mask; bit 8 (`0x100`) = latched `barrier_done`, set when all N micro-cores have arrived and held until the next `BARRIER_ARRIVE` write or cluster reset |
 | | | | | |
 | `0x80` | **CRC_ACC** | 64 | RW full / R micro | Running or finalized CRC accumulator; micro-core writes are ignored |
 | `0x81` | **CRC_MODE** | 64 | RW full / R micro | 0/1/2/4/5/6 select a complete CRC mode; every other complete value becomes 0 on full-core writes, and micro-core writes are ignored |
@@ -1366,16 +1366,14 @@ saved in `TRAP_ADDR`.  Supervisor mode (`PRIV == 0`) is never checked —
 all addresses are accessible.
 
 Micro-cores use cluster-shared `CL_PRIV`, `CL_MPU_BASE`, and `CL_MPU_LIMIT`
-state in the RTL. Its scalar arbiter always permits MMIO and cluster-local
-scratchpad, blocks HBW in user mode, and otherwise enforces the half-open
-cluster window. Full cores do not own that cluster domain: current full-core
-CSR reads return zero and writes are ignored.
-
-Backend parity remains open. The Python cluster model retains and forwards the
-three CSRs but explicitly omits scalar MPU enforcement, while the current RTL
-and Python paths do not enforce the documented supervisor-only restriction on
-cluster-state writes. These are implementation discrepancies, not additional
-portable privilege guarantees.
+state in both the RTL and the emulator. Scalar accesses always permit MMIO and
+cluster-local scratchpad (which supports byte, halfword, word, and doubleword
+lanes identically across backends), block HBW in user mode, and otherwise
+enforce the half-open cluster window `[CL_MPU_BASE, CL_MPU_LIMIT)` when
+`CL_PRIV = 1` and `CL_MPU_LIMIT > CL_MPU_BASE`. A violation traps
+`IVEC_PRIV_FAULT` (vector 15) and returns `CL_PRIV` to supervisor mode (`0`)
+before pushing the trap frame. Full cores do not own that cluster domain:
+full-core CSR reads return zero and writes are ignored.
 
 ### Stack Bounds
 

@@ -495,9 +495,9 @@ class MicroCluster:
         self.bist_fail_data = 0
 
         # Cluster-level MPU (shared across all micro-cores in cluster)
-        self.cl_priv_level = 0   # 0 = supervisor, 1 = user
-        self.cl_mpu_base = 0     # inclusive lower bound
-        self.cl_mpu_limit = 0    # exclusive upper bound
+        self._cl_priv_level = 0  # 0 = supervisor, 1 = user
+        self._cl_mpu_base = 0    # inclusive lower bound
+        self._cl_mpu_limit = 0   # exclusive upper bound
         self.cl_ivt_base = 0     # shared IVT base address
 
         # Cluster-shared CRC state. MODE, INIT, or SEED acquires the
@@ -809,12 +809,66 @@ class MicroCluster:
             self._sha_locked = False
             self._sha_owner = None
 
+    @property
+    def cl_priv_level(self) -> int:
+        return self._cl_priv_level
+
+    @cl_priv_level.setter
+    def cl_priv_level(self, val: int) -> None:
+        self.set_priv_level(val)
+
+    @property
+    def cl_mpu_base(self) -> int:
+        return self._cl_mpu_base
+
+    @cl_mpu_base.setter
+    def cl_mpu_base(self, val: int) -> None:
+        self.set_mpu_base(val)
+
+    @property
+    def cl_mpu_limit(self) -> int:
+        return self._cl_mpu_limit
+
+    @cl_mpu_limit.setter
+    def cl_mpu_limit(self, val: int) -> None:
+        self.set_mpu_limit(val)
+
+    def set_priv_level(self, val: int) -> None:
+        """Set cluster privilege level (0=S, 1=U) and sync every microcore."""
+        level = int(val) & 1
+        self._cl_priv_level = level
+        for mc in getattr(self, "cores", ()):
+            mc.priv_level = level
+
+    def set_mpu_base(self, val: int) -> None:
+        """Set cluster MPU lower bound and sync every microcore."""
+        masked = int(val) & ((1 << 64) - 1)
+        self._cl_mpu_base = masked
+        for mc in getattr(self, "cores", ()):
+            mc.mpu_base = masked
+
+    def set_mpu_limit(self, val: int) -> None:
+        """Set cluster MPU upper bound and sync every microcore."""
+        masked = int(val) & ((1 << 64) - 1)
+        self._cl_mpu_limit = masked
+        for mc in getattr(self, "cores", ()):
+            mc.mpu_limit = masked
+
+    def set_ivt_base(self, val: int) -> None:
+        """Set the cluster's single shared IVT base and sync every microcore."""
+        masked = val & ((1 << 64) - 1)
+        self.cl_ivt_base = masked
+        for mc in getattr(self, "cores", ()):
+            mc.ivt_base = masked
+
     # -- Barrier --
 
     def barrier_arrive_core(self, global_core_id: int):
         """A micro-core signals barrier arrival."""
         local = global_core_id - self.id_base
         if 0 <= local < self.n:
+            if self.barrier_done:
+                self.barrier_done = False
             self.barrier_arrive |= (1 << local)
             if self.barrier_arrive == self._barrier_all:
                 self.barrier_done = True
@@ -862,7 +916,7 @@ class MicroCluster:
         elif addr == CSR_CL_MPU_LIMIT:
             self.cl_mpu_limit = val & ((1 << 64) - 1)
         elif addr == CSR_CL_IVTBASE:
-            self.cl_ivt_base = val & ((1 << 64) - 1)
+            self.set_ivt_base(val)
 
     def _bist_spad(self) -> bool:
         """March C- test on scratchpad memory."""
@@ -1156,10 +1210,12 @@ class MicroCluster:
                 mc._reset_state()
                 mc.halted = False
                 mc.idle = False
-            # Reset cluster MPU to supervisor / open
+            # Reset cluster MPU and shared IVT base to supervisor / open
             self.cl_priv_level = 0
             self.cl_mpu_base = 0
             self.cl_mpu_limit = 0
+            self.set_ivt_base(0)
+            self.barrier_reset()
         self.enabled = en
         if not en:
             self.reset_shared_resources()
@@ -2352,6 +2408,22 @@ class MegapadSystem:
                                     f"Bus timeout @ {addr:#018x}")
             if cluster and (addr >> 32) == 0xFFFF_FE00:
                 return cluster.spad_read8(addr & 0xFFFF_FFFF)
+            if cluster and cluster.cl_priv_level:
+                if hbw_size > 0 and HBW_BASE <= addr < hbw_end:
+                    cpu.trap_addr = addr
+                    raise TrapError(
+                        IVEC_PRIV_FAULT,
+                        f"Cluster user-mode HBW read @ {addr:#018x}",
+                    )
+                if (
+                    cluster.cl_mpu_limit > cluster.cl_mpu_base
+                    and (addr < cluster.cl_mpu_base or addr >= cluster.cl_mpu_limit)
+                ):
+                    cpu.trap_addr = addr
+                    raise TrapError(
+                        IVEC_PRIV_FAULT,
+                        f"Cluster MPU read fault @ {addr:#018x}",
+                    )
             if vram_size > 0 and vram_base <= addr < vram_end:
                 return vram_mem[addr - vram_base]
             if hbw_size > 0 and HBW_BASE <= addr < hbw_end:
@@ -2398,6 +2470,22 @@ class MegapadSystem:
                 if native_state is not None:
                     native_state.icache_invalidate_span(addr, 1)
                 return
+            if cluster and cluster.cl_priv_level:
+                if hbw_size > 0 and HBW_BASE <= addr < hbw_end:
+                    cpu.trap_addr = addr
+                    raise TrapError(
+                        IVEC_PRIV_FAULT,
+                        f"Cluster user-mode HBW write @ {addr:#018x}",
+                    )
+                if (
+                    cluster.cl_mpu_limit > cluster.cl_mpu_base
+                    and (addr < cluster.cl_mpu_base or addr >= cluster.cl_mpu_limit)
+                ):
+                    cpu.trap_addr = addr
+                    raise TrapError(
+                        IVEC_PRIV_FAULT,
+                        f"Cluster MPU write fault @ {addr:#018x}",
+                    )
             if vram_size > 0 and vram_base <= addr < vram_end:
                 vram_mem[addr - vram_base] = val & 0xFF
                 if native_state is not None:

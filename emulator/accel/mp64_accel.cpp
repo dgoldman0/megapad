@@ -28020,6 +28020,7 @@ static void run_parallel_core_round(
                 continue;
             if (remaining_steps[index] == 0) {
                 if (
+                    round_credit[index] < round_quantum &&
                     earlier_reservation_unfinished(
                         index)
                 ) {

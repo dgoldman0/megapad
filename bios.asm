@@ -90,12 +90,12 @@ boot:
     csrr r0, 0x20                       ; R0 = COREID (CSR 0x20)
 
     ; ---- This full core's zone top in R2 (see the stack layout above) ----
-    ; Microcores keep R2 as reset left it: their stacks and entry come with
-    ; the kernel contract.
+    ; Microcores branch to microcore_entry, where they derive their 4 KiB
+    ; spill/return stack zone from COREID, NUM_FULL, and BANK0_SIZE.
     ldi64 r11, 0xFFFF_FF00_0000_0348    ; SysInfo NUM_FULL
     ldn r1, r11
     cmp r0, r1
-    brcs .boot_gate                     ; C=1: COREID >= NUM_FULL
+    brcs .boot_micro_core               ; C=1: COREID >= NUM_FULL
     ldi64 r11, 0xFFFF_FF00_0000_0308    ; SysInfo BANK0_SIZE
     ldn r2, r11
     ldi64 r11, 0x100000
@@ -116,6 +116,9 @@ boot:
     ; then restore the normal R3 program-counter selector at the far entry.
     ldi64 r10, secondary_core_entry
     sep r10                             ; cores 1-3 jump away
+.boot_micro_core:
+    ldi64 r10, microcore_entry
+    sep r10                             ; microcores 4-15 jump away
 .boot_primary_core:
 
     ; ---- Core 0 continues normal BIOS boot ----
@@ -683,6 +686,9 @@ forth_quit_no_callback:
     ldi64 r11, var_here
     str r11, r0
 forth_quit_no_restore:
+    ; Roll back any unfinished KERNEL: definition (prevent dict leak)
+    ldi64 r11, krn_abort_cleanup
+    call.l r11
     ; Reset interpret-mode IF depth
     ldi r0, 0
     ldi64 r11, var_interp_if_depth
@@ -772,6 +778,9 @@ interp_undefined:
     ldi64 r11, var_here
     str r11, r0
 interp_undef_no_restore:
+    ; Roll back any unfinished KERNEL: definition
+    ldi64 r11, krn_abort_cleanup
+    call.l r11
     ; Reset STATE to interpret mode (recover from compile-mode errors);
     ; the unfinished definition is never published
     ldi r1, 0
@@ -818,6 +827,14 @@ interp_found_word:
     ldn r11, r11
     cmpi r11, 0
     breq interp_found_run     ; STATE=0: interpret
+    ldi64 r11, var_kernel_compiling
+    ldn r0, r11
+    cmpi r0, 0
+    breq .interp_found_normal_compile
+    ldi64 r11, krn_interp_word
+    call.l r11
+    ret.l
+.interp_found_normal_compile:
     mov r0, r1
     andi r0, 0x80
     brne interp_found_run_flush
@@ -846,6 +863,14 @@ interp_found_number:
     ldn r11, r11
     cmpi r11, 0
     breq interp_number_push
+    ldi64 r11, var_kernel_compiling
+    ldn r0, r11
+    cmpi r0, 0
+    breq .interp_num_normal
+    ldi64 r11, krn_compile_literal
+    call.l r11
+    ret.l
+.interp_num_normal:
     ldi64 r11, jit_compile_literal
     call.l r11
     ret.l
@@ -16994,6 +17019,2251 @@ worker_xt_table:
     .dq 0                               ; micro-core 14
     .dq 0                               ; micro-core 15
 
+; Per-core microcore kernel argument and result tables (16 cores max).
+; KERNEL-RUN writes micro_arg_table[core] before signalling; microcore_idle_loop
+; writes micro_result_table[core] (kernel return value or negative fault code)
+; before clearing worker_xt_table[core].
+micro_arg_table:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+micro_result_table:
+    .dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
+; =====================================================================
+;  Microcore Entry, IVT, Fault/IPI Handlers, and Kernel Runtime (Part 3g/3e)
+; =====================================================================
+;  Every instruction in this runtime uses only the reduced microcore ISA
+;  (no D/Q/T/MEMALU/port I/O/EXT.DICT).  Register convention inside kernels:
+;    R2       = this microcore's 4 KiB stack zone top Z (preserved)
+;    R3       = PC (PSEL=3)
+;    R14      = data-stack spill pointer (starts at R31 = Z - 0x800)
+;    R15      = return stack pointer (starts at Z; 2 KiB [Z - 0x800, Z))
+;    R20..R27 = 8-slot register-held data stack (R20 = TOS, R21 = NOS, ...)
+;    R28      = number of items currently held in R20..R27 (0..8)
+;    R29      = innermost DO..LOOP index
+;    R30      = innermost DO..LOOP limit
+;    R31      = data-stack spill base Z - 0x800 (2 KiB [Z - 0x1000, Z - 0x800))
+; =====================================================================
+
+microcore_entry:
+    ldi64 r3, .microcore_body
+    sep r3
+.microcore_body:
+    ; Compute 4 KiB stack zone top Z = T - NUM_FULL*64KiB - (COREID - NUM_FULL)*4KiB
+    ; where T = min(BANK0_SIZE, 1 MiB).
+    ldi64 r11, 0xFFFF_FF00_0000_0308    ; SysInfo BANK0_SIZE
+    ldn r2, r11
+    ldi64 r11, 0x100000
+    cmp r2, r11
+    brcc .mc_zone_t_ok
+    mov r2, r11
+.mc_zone_t_ok:
+    ldi64 r11, 0xFFFF_FF00_0000_0348    ; SysInfo NUM_FULL
+    ldn r1, r11                         ; R1 = NUM_FULL
+    mov r7, r1
+    ldi r9, 16
+    shl r7, r9                          ; NUM_FULL * 64 KiB
+    sub r2, r7                          ; T - NUM_FULL * 64 KiB
+    csrr r0, 0x20                       ; R0 = COREID
+    sub r0, r1                          ; R0 = micro_idx = COREID - NUM_FULL
+    ldi r9, 12
+    shl r0, r9                          ; micro_idx * 4 KiB
+    sub r2, r0                          ; R2 = Z (zone top)
+
+    ; Set return stack and spill pointers
+    mov r15, r2
+    ldi64 r11, 0x800
+    mov r31, r2
+    sub r31, r11                        ; R31 = spill base = Z - 0x800
+    mov r14, r31
+    ldi r28, 0
+
+    ; Install cluster-shared microcore IVT base (Finding 23)
+    ldi64 r0, micro_ivt_table
+    csrw 0x04, r0
+
+    ; Clear this microcore's worker slot and result slot
+    csrr r0, 0x20
+    lsli r0, 3
+    ldi64 r11, worker_xt_table
+    add r11, r0
+    ldi r1, 0
+    str r11, r1
+    ldi64 r11, micro_result_table
+    add r11, r0
+    str r11, r1
+
+    ei
+
+microcore_idle_loop:
+    idl
+
+    ; Woken by IPI — read worker_xt_table[COREID]
+    csrr r0, 0x20
+    lsli r0, 3
+    ldi64 r11, worker_xt_table
+    add r11, r0
+    ldn r1, r11                         ; R1 = kernel XT
+    cmpi r1, 0
+    lbreq microcore_idle_loop
+
+    ; Verify kernel magic header before entering register-stack code:
+    ;   [xt+0..1] == 0x0830 (br +8), [xt+2..9] == "KRNLMP64", [xt+10] == 0xFF
+    mov r10, r1                         ; save XT
+    mov r9, r11                         ; save &worker_xt_table[COREID]
+    ld.h r7, r10
+    ldi64 r12, 0x0830
+    cmp r7, r12
+    lbrne .mc_reject_non_kernel
+    mov r12, r10
+    addi r12, 2
+    ; Read 8-byte magic byte-by-byte (xt+2 need not be 8-byte aligned)
+    ldi r7, 0
+    ldi r13, 0
+.mc_magic_loop:
+    mov r11, r12
+    add r11, r13
+    ld.b r11, r11
+    mov r0, r13
+    lsli r0, 3
+    shl r11, r0
+    or r7, r11
+    addi r13, 1
+    cmpi r13, 8
+    brne .mc_magic_loop
+    ldi64 r12, 0x4B524E4C4D503634
+    cmp r7, r12
+    lbrne .mc_reject_non_kernel
+    mov r12, r10
+    addi r12, 10
+    ld.b r7, r12
+    ldi r12, 0xFF
+    cmp r7, r12
+    lbrne .mc_reject_non_kernel
+
+    ; Fresh stacks and register-held data stack with initial argument in R20
+    mov r15, r2
+    ldi64 r11, 0x800
+    mov r31, r2
+    sub r31, r11
+    mov r14, r31
+    csrr r0, 0x20
+    lsli r0, 3
+    ldi64 r11, micro_arg_table
+    add r11, r0
+    ldn r20, r11                        ; R20 = caller argument (TOS)
+    ldi r21, 0
+    ldi r22, 0
+    ldi r23, 0
+    ldi r24, 0
+    ldi r25, 0
+    ldi r26, 0
+    ldi r27, 0
+    ldi r28, 1                          ; depth = 1
+    ldi r29, 0
+    ldi r30, 0
+
+    ; Save &worker_xt_table[COREID] on return stack
+    subi r15, 8
+    str r15, r9
+
+    ; Enter compiled kernel body at xt + 11
+    mov r0, r10
+    addi r0, 11
+    call.l r0
+
+    ; Kernel returned: publish R20 (or 0 if stack is empty) to micro_result_table[COREID]
+    ldi r1, 0
+    cmpi r28, 0
+    brne .mc_has_result
+    cmp r14, r31
+    breq .mc_store_result
+.mc_has_result:
+    mov r1, r20
+.mc_store_result:
+    csrr r0, 0x20
+    lsli r0, 3
+    ldi64 r11, micro_result_table
+    add r11, r0
+    str r11, r1
+
+    ; Clear worker_xt_table[COREID] and return to idle
+    ldn r11, r15
+    addi r15, 8
+    ldi r1, 0
+    str r11, r1
+    lbr microcore_idle_loop
+
+.mc_reject_non_kernel:
+    ; Refused non-kernel XT dispatched to microcore: report -21 and clear slot
+    csrr r0, 0x20
+    lsli r0, 3
+    ldi64 r11, micro_result_table
+    add r11, r0
+    ldi64 r1, 0xFFFFFFFFFFFFFFEB        ; -21 (ILLEGAL_OP)
+    str r11, r1
+    ldi r1, 0
+    str r9, r1
+    lbr microcore_idle_loop
+
+; Microcore IPI handler (IVT slot 8) — uses MMIO mailbox so it works identically
+; on RTL (which has no CSR mailbox path on microcores) and on the emulator.
+micro_ipi_handler:
+    subi r15, 8
+    str r15, r0
+    subi r15, 8
+    str r15, r1
+    subi r15, 8
+    str r15, r7
+    subi r15, 8
+    str r15, r9
+    subi r15, 8
+    str r15, r11
+    subi r15, 8
+    str r15, r12
+
+    ; Read pending bits: MMIO MBOX_STATUS (bits 0..7) OR CSR MBOX (0 on RTL, full mask on emu)
+    ldi64 r11, 0xFFFF_FF00_0000_0509    ; MBOX_STATUS
+    ld.b r7, r11
+    csrr r0, 0x22
+    or r7, r0
+
+    ; Only a full core (IDs 0..NUM_FULL-1) dispatches a kernel XT
+    ldi64 r11, 0xFFFF_FF00_0000_0348    ; SysInfo NUM_FULL
+    ldn r9, r11
+    ldi r1, 1
+    shl r1, r9
+    subi r1, 1
+    and r1, r7
+    cmpi r1, 0
+    breq .mc_ipi_ack
+
+    ; Read 64-bit XT from MMIO MBOX_DATA (0x500..0x507)
+    ldi64 r11, 0xFFFF_FF00_0000_0500
+    ldi r0, 0
+    ldi r12, 0
+.mc_ipi_read:
+    mov r1, r11
+    add r1, r12
+    ld.b r1, r1
+    mov r9, r12
+    lsli r9, 3
+    shl r1, r9
+    or r0, r1
+    addi r12, 1
+    cmpi r12, 8
+    brne .mc_ipi_read
+
+    ; Store XT into worker_xt_table[COREID]
+    csrr r1, 0x20
+    lsli r1, 3
+    ldi64 r11, worker_xt_table
+    add r11, r1
+    str r11, r0
+
+.mc_ipi_ack:
+    ldi64 r11, 0xFFFF_FF00_0000_050A    ; MBOX_ACK
+.mc_ipi_ack_loop:
+    cmpi r7, 0
+    breq .mc_ipi_done
+    ctz r9, r7
+    st.b r11, r9
+    mov r0, r7
+    subi r0, 1
+    and r7, r0
+    br .mc_ipi_ack_loop
+
+.mc_ipi_done:
+    ldn r12, r15
+    addi r15, 8
+    ldn r11, r15
+    addi r15, 8
+    ldn r9, r15
+    addi r15, 8
+    ldn r7, r15
+    addi r15, 8
+    ldn r1, r15
+    addi r15, 8
+    ldn r0, r15
+    addi r15, 8
+    rti
+
+micro_noop_irq:
+    rti
+
+; Microcore fault handler: map IVEC_ID to negative Forth result code, store in
+; micro_result_table[COREID], clear worker_xt_table[COREID], reset stacks, and
+; resume microcore_idle_loop with interrupts enabled.
+micro_fault_handler:
+    csrr r0, 0x24                       ; CSR_IVEC_ID
+    ldi64 r1, 0xFFFFFFFFFFFFFFEB        ; default -21 (ILLEGAL_OP)
+    cmpi r0, 3                          ; IVEC_ALIGN_FAULT
+    brne .mcf_not_align
+    ldi64 r1, 0xFFFFFFFFFFFFFFE9        ; -23
+    br .mcf_record
+.mcf_not_align:
+    cmpi r0, 4                          ; IVEC_DIV_ZERO
+    brne .mcf_not_div0
+    ldi64 r1, 0xFFFFFFFFFFFFFFF6        ; -10
+    br .mcf_record
+.mcf_not_div0:
+    cmpi r0, 5                          ; IVEC_BUS_FAULT
+    brne .mcf_not_bus
+    ldi64 r1, 0xFFFFFFFFFFFFFFF7        ; -9
+    br .mcf_record
+.mcf_not_bus:
+    cmpi r0, 15                         ; IVEC_PRIV_FAULT
+    brne .mcf_record
+    ldi64 r1, 0xFFFFFFFFFFFFFFEA        ; -22
+.mcf_record:
+    ldi r7, 0
+    csrw 0x6D, r7                       ; ensure cluster supervisor mode
+    csrr r0, 0x20                       ; COREID
+    lsli r0, 3
+    ldi64 r11, micro_result_table
+    add r11, r0
+    str r11, r1                         ; store negative fault code
+    ldi64 r11, worker_xt_table
+    add r11, r0
+    ldi r7, 0
+    str r11, r7                         ; mark idle
+    ; Reset stacks & register cache
+    mov r15, r2
+    ldi64 r11, 0x800
+    mov r31, r2
+    sub r31, r11
+    mov r14, r31
+    ldi r28, 0
+    ei
+    ldi64 r3, microcore_idle_loop
+    sep r3
+
+micro_ivt_table:
+    .dq 0                               ; [0] RESET
+    .dq micro_fault_handler             ; [1] NMI
+    .dq micro_fault_handler             ; [2] ILLEGAL_OP
+    .dq micro_fault_handler             ; [3] ALIGN_FAULT
+    .dq micro_fault_handler             ; [4] DIV_ZERO
+    .dq micro_fault_handler             ; [5] BUS_FAULT
+    .dq micro_fault_handler             ; [6] SW_TRAP
+    .dq micro_noop_irq                  ; [7] TIMER
+    .dq micro_ipi_handler               ; [8] IPI
+    .dq micro_fault_handler             ; [9] reserved
+    .dq micro_fault_handler             ; [10] reserved
+    .dq micro_fault_handler             ; [11] STACK_FAULT
+    .dq micro_fault_handler             ; [12] reserved
+    .dq micro_fault_handler             ; [13] reserved
+    .dq micro_fault_handler             ; [14] reserved
+    .dq micro_fault_handler             ; [15] PRIV_FAULT
+
+; =====================================================================
+;  Microcore Register-Stack Kernel Runtime Helpers (100% microcore ISA)
+; =====================================================================
+
+_krn_stack_fault:
+    illegal
+
+; Push R0 onto register stack R20..R27 (spills R27 to [R14-8] only if R28==8).
+; Clobbers: R11, R13.  Preserves R0, R1, R7, R9, R10, R12, R29, R30, R31.
+_krn_push_r0:
+    cmpi r28, 8
+    brne .kpush_no_spill
+    ldi64 r11, 0x1000
+    mov r13, r2
+    sub r13, r11                        ; R13 = Z - 0x1000 (spill floor)
+    cmp r14, r13                        ; C=0 => R14 < floor, Z=1 => R14 == floor
+    lbreq _krn_stack_fault
+    lbrcc _krn_stack_fault
+    subi r14, 8
+    str r14, r27
+    br .kpush_shift
+.kpush_no_spill:
+    addi r28, 1
+.kpush_shift:
+    mov r27, r26
+    mov r26, r25
+    mov r25, r24
+    mov r24, r23
+    mov r23, r22
+    mov r22, r21
+    mov r21, r20
+    mov r20, r0
+    ret.l
+
+; Pop TOS (R20) into R0, shifting R21..R27 up (refills R27 from R14 if spilled).
+; Clobbers: R0, R11.  Preserves R1, R7, R9, R10, R12, R13, R29, R30, R31.
+_krn_pop_r0:
+    cmpi r28, 0
+    brne .kpop_ok
+    cmp r14, r31
+    lbreq _krn_stack_fault              ; stack underflow
+.kpop_ok:
+    mov r0, r20
+    mov r20, r21
+    mov r21, r22
+    mov r22, r23
+    mov r23, r24
+    mov r24, r25
+    mov r25, r26
+    mov r26, r27
+    cmp r14, r31                        ; C=1 => R14 >= R31 (no spilled cells)
+    brcs .kpop_no_refill
+    ldn r27, r14
+    addi r14, 8
+    ret.l
+.kpop_no_refill:
+    subi r28, 1
+    ret.l
+
+; Pop TOS -> R1, NOS -> R0.
+_krn_pop2_r0_r1:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    mov r1, r0
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    ret.l
+
+; --- Stack manipulation ---
+_krn_dup:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    mov r0, r20
+    lbr _krn_push_r0
+
+_krn_drop:
+    lbr _krn_pop_r0
+
+_krn_swap:
+    cmpi r28, 2
+    lbrcc _krn_stack_fault
+    mov r0, r20
+    mov r20, r21
+    mov r21, r0
+    ret.l
+
+_krn_over:
+    cmpi r28, 2
+    lbrcc _krn_stack_fault
+    mov r0, r21
+    lbr _krn_push_r0
+
+_krn_rot:
+    cmpi r28, 3
+    lbrcc _krn_stack_fault
+    mov r0, r22
+    mov r22, r21
+    mov r21, r20
+    mov r20, r0
+    ret.l
+
+_krn_neg_rot:
+    cmpi r28, 3
+    lbrcc _krn_stack_fault
+    mov r0, r20
+    mov r20, r21
+    mov r21, r22
+    mov r22, r0
+    ret.l
+
+_krn_nip:
+    cmpi r28, 2
+    lbrcc _krn_stack_fault
+    mov r1, r20
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    mov r20, r1
+    ret.l
+
+_krn_tuck:
+    ldi64 r11, _krn_swap
+    call.l r11
+    lbr _krn_over
+
+_krn_qdup:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    cmpi r20, 0
+    breq .kqdup_done
+    mov r0, r20
+    lbr _krn_push_r0
+.kqdup_done:
+    ret.l
+
+_krn_2dup:
+    ldi64 r11, _krn_over
+    call.l r11
+    lbr _krn_over
+
+_krn_2drop:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    lbr _krn_pop_r0
+
+_krn_2swap:
+    cmpi r28, 4
+    lbrcc _krn_stack_fault
+    mov r0, r20
+    mov r20, r22
+    mov r22, r0
+    mov r0, r21
+    mov r21, r23
+    mov r23, r0
+    ret.l
+
+_krn_2over:
+    cmpi r28, 4
+    lbrcc _krn_stack_fault
+    mov r0, r23
+    ldi64 r11, _krn_push_r0
+    call.l r11
+    mov r0, r23                         ; was r22 before push
+    lbr _krn_push_r0
+
+_krn_pick:
+    ldi64 r11, _krn_pop_r0              ; R0 = u
+    call.l r11
+    cmp r0, r28
+    brcc .kpick_in_regs                 ; C=0 => u < R28
+    cmpi r28, 8
+    lbrne _krn_stack_fault              ; no spilled cells => out of range
+    ldi64 r11, 264                      ; max 8 regs + 256 spilled cells
+    cmp r0, r11
+    lbrcs _krn_stack_fault              ; u >= 264 => out of range
+    subi r0, 8
+    lsli r0, 3
+    add r0, r14
+    cmp r0, r31
+    lbrcs _krn_stack_fault              ; addr >= R31 => out of range
+    ldn r0, r0
+    lbr _krn_push_r0
+.kpick_in_regs:
+    cmpi r0, 0
+    brne .kpick1
+    mov r0, r20
+    lbr _krn_push_r0
+.kpick1:
+    cmpi r0, 1
+    brne .kpick2
+    mov r0, r21
+    lbr _krn_push_r0
+.kpick2:
+    cmpi r0, 2
+    brne .kpick3
+    mov r0, r22
+    lbr _krn_push_r0
+.kpick3:
+    cmpi r0, 3
+    brne .kpick4
+    mov r0, r23
+    lbr _krn_push_r0
+.kpick4:
+    cmpi r0, 4
+    brne .kpick5
+    mov r0, r24
+    lbr _krn_push_r0
+.kpick5:
+    cmpi r0, 5
+    brne .kpick6
+    mov r0, r25
+    lbr _krn_push_r0
+.kpick6:
+    cmpi r0, 6
+    brne .kpick7
+    mov r0, r26
+    lbr _krn_push_r0
+.kpick7:
+    mov r0, r27
+    lbr _krn_push_r0
+
+_krn_depth:
+    mov r0, r31
+    sub r0, r14
+    lsri r0, 3
+    add r0, r28
+    lbr _krn_push_r0
+
+; --- Arithmetic & Bitwise ---
+_krn_plus:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    add r0, r1
+    lbr _krn_push_r0
+
+_krn_minus:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    sub r0, r1
+    lbr _krn_push_r0
+
+_krn_star:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    mul r0, r1
+    lbr _krn_push_r0
+
+_krn_slash:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    mov r7, r0
+    div r7, r1                          ; R7 = quot, R0 = rem
+    mov r0, r7
+    lbr _krn_push_r0
+
+_krn_mod:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    mod r0, r1
+    lbr _krn_push_r0
+
+_krn_slashmod:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    mov r7, r0
+    div r7, r1                          ; R7 = quot, R0 = rem
+    ldi64 r11, _krn_push_r0             ; push rem (NOS)
+    call.l r11
+    mov r0, r7
+    lbr _krn_push_r0                    ; push quot (TOS)
+
+_krn_negate:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    neg r20, r20
+    ret.l
+
+_krn_abs:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    mov r0, r20
+    ldi r1, 63
+    shr r0, r1
+    cmpi r0, 0
+    breq .kabs_done
+    neg r20, r20
+.kabs_done:
+    ret.l
+
+_krn_min:
+    ldi64 r11, _krn_pop2_r0_r1          ; R0=a, R1=b
+    call.l r11
+    mov r7, r0
+    mov r9, r1
+    cmp r7, r9
+    csrr r0, 0x00
+    mov r1, r0
+    lsri r1, 2
+    andi r1, 1
+    lsri r0, 3
+    andi r0, 1
+    xor r1, r0
+    cmpi r1, 0
+    brne .kmin_a                        ; a < b
+    mov r0, r9
+    lbr _krn_push_r0
+.kmin_a:
+    mov r0, r7
+    lbr _krn_push_r0
+
+_krn_max:
+    ldi64 r11, _krn_pop2_r0_r1          ; R0=a, R1=b
+    call.l r11
+    mov r7, r0
+    mov r9, r1
+    cmp r7, r9
+    csrr r0, 0x00
+    mov r1, r0
+    lsri r1, 2
+    andi r1, 1
+    lsri r0, 3
+    andi r0, 1
+    xor r1, r0
+    cmpi r1, 0
+    breq .kmax_a                        ; a >= b
+    mov r0, r9
+    lbr _krn_push_r0
+.kmax_a:
+    mov r0, r7
+    lbr _krn_push_r0
+
+_krn_1plus:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    addi r20, 1
+    ret.l
+
+_krn_1minus:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    subi r20, 1
+    ret.l
+
+_krn_2star:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    lsli r20, 1
+    ret.l
+
+_krn_2slash:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    asri r20, 1
+    ret.l
+
+_krn_cell_plus:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    addi r20, 8
+    ret.l
+
+_krn_cells:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    lsli r20, 3
+    ret.l
+
+_krn_and:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    and r0, r1
+    lbr _krn_push_r0
+
+_krn_or:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    or r0, r1
+    lbr _krn_push_r0
+
+_krn_xor:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    xor r0, r1
+    lbr _krn_push_r0
+
+_krn_invert:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldi64 r0, 0xFFFFFFFFFFFFFFFF
+    xor r20, r0
+    ret.l
+
+_krn_lshift:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    shl r0, r1
+    lbr _krn_push_r0
+
+_krn_rshift:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    shr r0, r1
+    lbr _krn_push_r0
+
+; --- Comparisons & Flags ---
+_krn_equal:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r0, r1
+    ldi r0, 0
+    brne .keq_push
+    dec r0
+.keq_push:
+    lbr _krn_push_r0
+
+_krn_not_equal:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r0, r1
+    ldi r0, 0
+    breq .kne_push
+    dec r0
+.kne_push:
+    lbr _krn_push_r0
+
+_krn_less:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r0, r1
+    csrr r7, 0x00
+    mov r11, r7
+    lsri r11, 2
+    andi r11, 1
+    lsri r7, 3
+    andi r7, 1
+    xor r7, r11
+    ldi r0, 0
+    cmpi r7, 0
+    breq .klt_push
+    dec r0
+.klt_push:
+    lbr _krn_push_r0
+
+_krn_greater:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r1, r0                          ; b < a <=> a > b
+    csrr r7, 0x00
+    mov r11, r7
+    lsri r11, 2
+    andi r11, 1
+    lsri r7, 3
+    andi r7, 1
+    xor r7, r11
+    ldi r0, 0
+    cmpi r7, 0
+    breq .kgt_push
+    dec r0
+.kgt_push:
+    lbr _krn_push_r0
+
+_krn_lte:
+    ldi64 r11, _krn_greater
+    call.l r11
+    lbr _krn_invert
+
+_krn_gte:
+    ldi64 r11, _krn_less
+    call.l r11
+    lbr _krn_invert
+
+_krn_u_lt:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r0, r1
+    ldi r0, 0
+    brcs .kult_push
+    dec r0
+.kult_push:
+    lbr _krn_push_r0
+
+_krn_u_gt:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    cmp r1, r0
+    ldi r0, 0
+    brcs .kugt_push
+    dec r0
+.kugt_push:
+    lbr _krn_push_r0
+
+_krn_0eq:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldi r0, 0
+    cmpi r20, 0
+    brne .k0eq_done
+    dec r0
+.k0eq_done:
+    mov r20, r0
+    ret.l
+
+_krn_0ne:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldi r0, 0
+    cmpi r20, 0
+    breq .k0ne_done
+    dec r0
+.k0ne_done:
+    mov r20, r0
+    ret.l
+
+_krn_0lt:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    mov r0, r20
+    ldi r1, 63
+    sar r0, r1                          ; sign-extend bit 63 to 0 or -1
+    mov r20, r0
+    ret.l
+
+_krn_0gt:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldi r0, 0
+    cmpi r20, 0
+    breq .k0gt_done
+    mov r1, r20
+    ldi r7, 63
+    shr r1, r7
+    cmpi r1, 0
+    brne .k0gt_done
+    dec r0
+.k0gt_done:
+    mov r20, r0
+    ret.l
+
+_krn_true:
+    ldi64 r0, 0xFFFFFFFFFFFFFFFF
+    lbr _krn_push_r0
+
+_krn_false:
+    ldi r0, 0
+    lbr _krn_push_r0
+
+; --- Memory & SPAD ---
+_krn_fetch:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldn r20, r20
+    ret.l
+
+_krn_store:
+    ldi64 r11, _krn_pop2_r0_r1          ; R0=val, R1=addr
+    call.l r11
+    str r1, r0
+    ret.l
+
+_krn_plus_store:
+    ldi64 r11, _krn_pop2_r0_r1          ; R0=n, R1=addr
+    call.l r11
+    ldn r7, r1
+    add r7, r0
+    str r1, r7
+    ret.l
+
+_krn_cfetch:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ld.b r20, r20
+    ret.l
+
+_krn_cstore:
+    ldi64 r11, _krn_pop2_r0_r1          ; R0=c, R1=addr
+    call.l r11
+    st.b r1, r0
+    ret.l
+
+_krn_wfetch:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ld.h r20, r20
+    ret.l
+
+_krn_wstore:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    st.h r1, r0
+    ret.l
+
+_krn_lfetch:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ld.w r20, r20
+    ret.l
+
+_krn_lstore:
+    ldi64 r11, _krn_pop2_r0_r1
+    call.l r11
+    st.w r1, r0
+    ret.l
+
+_krn_spad:
+    ldi64 r0, 0xFFFF_FE00_0000_0000
+    lbr _krn_push_r0
+
+; --- Core, Cluster, Barrier, Spinlock, Cluster MPU ---
+_krn_coreid:
+    csrr r0, 0x20
+    lbr _krn_push_r0
+
+_krn_ncores:
+    csrr r0, 0x21
+    lbr _krn_push_r0
+
+_krn_n_full:
+    ldi64 r11, 0xFFFF_FF00_0000_0348
+    ldn r0, r11
+    lbr _krn_push_r0
+
+_krn_micro_q:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    ldi64 r11, 0xFFFF_FF00_0000_0348
+    ldn r1, r11
+    cmp r20, r1
+    ldi r0, 0
+    brcc .kmicroq_done
+    dec r0
+.kmicroq_done:
+    mov r20, r0
+    ret.l
+
+_krn_barrier_arrive:
+    ldi r0, 1
+    csrw 0x74, r0
+    ret.l
+
+_krn_barrier_status:
+    csrr r0, 0x75
+    lbr _krn_push_r0
+
+_krn_spin_fetch:
+    cmpi r28, 0
+    lbreq _krn_stack_fault
+    mov r0, r20
+    lsli r0, 2
+    ldi64 r11, 0xFFFF_FF00_0000_0600
+    add r11, r0
+    ld.b r20, r11
+    ret.l
+
+_krn_spin_release:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    lsli r0, 2
+    ldi64 r11, 0xFFFF_FF00_0000_0600
+    add r11, r0
+    addi r11, 1
+    ldi r1, 1
+    st.b r11, r1
+    ret.l
+
+_krn_cl_priv_store:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    csrw 0x6D, r0
+    ret.l
+
+_krn_cl_priv_fetch:
+    csrr r0, 0x6D
+    lbr _krn_push_r0
+
+_krn_cl_mpu_base_store:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    csrw 0x6E, r0
+    ret.l
+
+_krn_cl_mpu_base_fetch:
+    csrr r0, 0x6E
+    lbr _krn_push_r0
+
+_krn_cl_mpu_limit_store:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    csrw 0x6F, r0
+    ret.l
+
+_krn_cl_mpu_limit_fetch:
+    csrr r0, 0x6F
+    lbr _krn_push_r0
+
+; --- Loop Helpers (innermost loop index in R29, limit in R30) ---
+_krn_do_enter:
+    ldn r10, r15                        ; save return addr in R10
+    addi r15, 8
+    subi r15, 8
+    str r15, r30                        ; save outer limit
+    subi r15, 8
+    str r15, r29                        ; save outer index
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    mov r29, r0                         ; R29 = index (TOS)
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    mov r30, r0                         ; R30 = limit (NOS)
+    subi r15, 8
+    str r15, r10
+    ret.l
+
+_krn_do_exit:
+    ldn r10, r15                        ; save return addr in R10
+    addi r15, 8
+    ldn r29, r15                        ; restore outer index
+    addi r15, 8
+    ldn r30, r15                        ; restore outer limit
+    addi r15, 8
+    subi r15, 8
+    str r15, r10
+    ret.l
+
+_krn_i:
+    mov r0, r29
+    lbr _krn_push_r0
+
+_krn_j:
+    ; [R15+0] = return address of _krn_j; [R15+8] = outer R29
+    mov r11, r15
+    addi r11, 8
+    ldn r0, r11
+    lbr _krn_push_r0
+
+; --- Cluster Hardware CRC & SHA-256 Kernel Primitives ---
+_krn_crc_init:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    cmpi r0, 0
+    breq .kcrc_m0
+    cmpi r0, 1
+    breq .kcrc_m1
+    cmpi r0, 2
+    breq .kcrc_m2
+    cmpi r0, 4
+    breq .kcrc_m4
+    cmpi r0, 5
+    breq .kcrc_m5
+    cmpi r0, 6
+    breq .kcrc_m6
+    illegal
+.kcrc_m0:
+    crc.mode 0
+    br .kcrc_go
+.kcrc_m1:
+    crc.mode 1
+    br .kcrc_go
+.kcrc_m2:
+    crc.mode 2
+    br .kcrc_go
+.kcrc_m4:
+    crc.mode 4
+    br .kcrc_go
+.kcrc_m5:
+    crc.mode 5
+    br .kcrc_go
+.kcrc_m6:
+    crc.mode 6
+.kcrc_go:
+    crc.init
+    ret.l
+
+_krn_crc_seed:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    crc.seed r0, r0
+    ret.l
+
+_krn_crc_b:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    crc.b r0, r0
+    ret.l
+
+_krn_crc_q:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    crc.q r0, r0
+    ret.l
+
+_krn_crc_fin:
+    crc.fin r0, r0
+    lbr _krn_push_r0
+
+_krn_crc_finraw:
+    crc.finraw r0, r0
+    lbr _krn_push_r0
+
+_krn_sha256_init:
+    sha.init 0
+    ret.l
+
+_krn_sha256_block:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    csrw 0x16, r0                       ; TSRC0 = 64-byte block address
+    sha.round
+    ret.l
+
+_krn_sha256_word:
+    ldi64 r11, _krn_pop_r0
+    call.l r11
+    mov r1, r0
+    sha.dout r0, r1
+    lbr _krn_push_r0
+
+_krn_sha256_release:
+    sha.release
+    ret.l
+
+; =====================================================================
+;  Host-Side Microcore Kernel Query, Dispatch & Compiler Words (Core 0)
+; =====================================================================
+
+; Guard for kernel-only crypto words if invoked directly on a full core.
+w_krn_only_trap:
+    illegal
+
+; krn_is_kernel: R0 = XT -> R0 = 1 if valid compiled microcore kernel, else 0.
+; Preserves R9, R10, R12, R13.  Clobbers R0, R1, R7, R11.
+krn_is_kernel:
+    subi r15, 8
+    str r15, r12
+    subi r15, 8
+    str r15, r13
+    cmpi r0, 0
+    breq .kik_no
+    mov r12, r0
+    ld.h r7, r12
+    ldi64 r11, 0x0830
+    cmp r7, r11
+    brne .kik_no
+    addi r12, 2
+    ldi r7, 0
+    ldi r13, 0
+.kik_loop:
+    mov r11, r12
+    add r11, r13
+    ld.b r11, r11
+    mov r1, r13
+    lsli r1, 3
+    shl r11, r1
+    or r7, r11
+    addi r13, 1
+    cmpi r13, 8
+    brne .kik_loop
+    ldi64 r11, 0x4B524E4C4D503634
+    cmp r7, r11
+    brne .kik_no
+    mov r12, r0
+    addi r12, 10
+    ld.b r7, r12
+    ldi r11, 0xFF
+    cmp r7, r11
+    brne .kik_no
+    ldi r0, 1
+    br .kik_ret
+.kik_no:
+    ldi r0, 0
+.kik_ret:
+    ldn r13, r15
+    addi r15, 8
+    ldn r12, r15
+    addi r15, 8
+    ret.l
+
+; KERNEL? ( xt -- flag )
+w_kernel_q:
+    ldn r0, r14
+    ldi64 r11, krn_is_kernel
+    call.l r11
+    cmpi r0, 0
+    breq .wkq_false
+    ldi64 r0, 0xFFFFFFFFFFFFFFFF
+.wkq_false:
+    str r14, r0
+    ret.l
+
+; KERNEL-RUN ( arg xt core -- status )
+;   0  = ok, launched
+;  -1  = invalid or disabled microcore
+;  -2  = xt is not a compiled microcore kernel
+;  -3  = microcore is busy
+w_kernel_run:
+    ldn r12, r14                        ; R12 = core
+    addi r14, 8
+    ldn r10, r14                        ; R10 = xt
+    addi r14, 8
+    ldn r13, r14                        ; R13 = arg (slot will receive status)
+
+    ; Check NUM_FULL <= core < NCORES (unsigned)
+    ldi64 r11, 0xFFFF_FF00_0000_0348    ; SysInfo NUM_FULL
+    ldn r1, r11                         ; R1 = NUM_FULL
+    cmp r12, r1
+    lbrcc .wkr_bad_core                 ; core < NUM_FULL
+    csrr r7, 0x21                       ; NCORES
+    cmp r12, r7
+    lbrcs .wkr_bad_core                 ; core >= NCORES
+
+    ; Check cluster (core - NUM_FULL) >> 2 is enabled in CLUSTER_EN
+    mov r0, r12
+    sub r0, r1
+    lsri r0, 2                          ; cluster index
+    ldi r7, 1
+    shl r7, r0
+    ldi64 r11, 0xFFFF_FF00_0000_0318    ; SysInfo CLUSTER_EN
+    ldn r0, r11
+    and r0, r7
+    cmpi r0, 0
+    lbreq .wkr_bad_core
+
+    ; Check xt is a compiled microcore kernel
+    mov r0, r10
+    ldi64 r11, krn_is_kernel
+    call.l r11
+    cmpi r0, 0
+    lbreq .wkr_not_kernel
+
+    ; Check worker_xt_table[core] == 0 (idle)
+    mov r0, r12
+    lsli r0, 3
+    ldi64 r11, worker_xt_table
+    add r11, r0
+    ldn r7, r11
+    cmpi r7, 0
+    lbrne .wkr_busy
+
+    ; Store arg, clear result, pre-write worker_xt_table[core], send IPI
+    ldi64 r7, micro_arg_table
+    add r7, r0
+    str r7, r13
+    ldi64 r7, micro_result_table
+    add r7, r0
+    ldi r1, 0
+    str r7, r1
+    str r11, r10                        ; worker_xt_table[core] = xt
+
+    ; Push ( xt core ) and call w_ipi_send
+    subi r14, 8
+    str r14, r10
+    subi r14, 8
+    str r14, r12
+    ldi64 r11, w_ipi_send
+    call.l r11
+
+    ldi r0, 0
+    str r14, r0
+    ret.l
+
+.wkr_bad_core:
+    ldi64 r0, 0xFFFFFFFFFFFFFFFF        ; -1
+    str r14, r0
+    ret.l
+.wkr_not_kernel:
+    ldi64 r0, 0xFFFFFFFFFFFFFFFE        ; -2
+    str r14, r0
+    ret.l
+.wkr_busy:
+    ldi64 r0, 0xFFFFFFFFFFFFFFFD        ; -3
+    str r14, r0
+    ret.l
+
+; KERNEL-WAIT ( core -- result )
+w_kernel_wait:
+    ldn r12, r14                        ; R12 = core
+    ldi64 r11, 0xFFFF_FF00_0000_0348    ; NUM_FULL
+    ldn r1, r11
+    cmp r12, r1
+    lbrcc .wkw_bad
+    csrr r7, 0x21                       ; NCORES
+    cmp r12, r7
+    lbrcs .wkw_bad
+    mov r9, r12
+    sub r9, r1
+    lsri r9, 2                          ; cluster index
+    ldi r13, 1
+    shl r13, r9                         ; cluster bit
+    mov r10, r12
+    lsli r10, 3                         ; core * 8
+.wkw_spin:
+    ldi64 r11, 0xFFFF_FF00_0000_0318    ; CLUSTER_EN
+    ldn r0, r11
+    and r0, r13
+    cmpi r0, 0
+    lbreq .wkw_bad                      ; cluster disabled while waiting
+    ldi64 r11, worker_xt_table
+    add r11, r10
+    ldn r0, r11
+    cmpi r0, 0
+    brne .wkw_spin
+    ldi64 r11, micro_result_table
+    add r11, r10
+    ldn r0, r11
+    str r14, r0
+    ret.l
+.wkw_bad:
+    ldi64 r0, 0xFFFFFFFFFFFFFFFF        ; -1
+    str r14, r0
+    ret.l
+
+; KERNEL-STATUS ( core -- xt|0 )
+w_kernel_status:
+    ldn r0, r14
+    csrr r7, 0x21
+    cmp r0, r7
+    lbrcs .wks_zero
+    lsli r0, 3
+    ldi64 r11, worker_xt_table
+    add r11, r0
+    ldn r0, r11
+    str r14, r0
+    ret.l
+.wks_zero:
+    ldi r0, 0
+    str r14, r0
+    ret.l
+
+; KERNEL-RESULT@ ( core -- result )
+w_kernel_result_fetch:
+    ldn r0, r14
+    csrr r7, 0x21
+    cmp r0, r7
+    lbrcs .wkrf_zero
+    lsli r0, 3
+    ldi64 r11, micro_result_table
+    add r11, r0
+    ldn r0, r11
+    str r14, r0
+    ret.l
+.wkrf_zero:
+    ldi r0, 0
+    str r14, r0
+    ret.l
+
+; =====================================================================
+;  BIOS JIT Microcore Kernel Compiler (KERNEL: ... ;KERNEL)
+; =====================================================================
+
+; Roll back an aborted or errored KERNEL: definition cleanly.
+krn_abort_cleanup:
+    ldi64 r11, var_kernel_compiling
+    ldn r0, r11
+    cmpi r0, 0
+    breq .kac_done
+    ldi r1, 0
+    str r11, r1
+    ldi64 r11, var_kernel_saved_here
+    ldn r0, r11
+    cmpi r0, 0
+    breq .kac_no_here
+    ldi64 r7, var_here
+    str r7, r0
+    str r11, r1
+.kac_no_here:
+    ldi64 r11, var_state
+    str r11, r1
+    ldi64 r11, var_compile_active
+    str r11, r1
+    ldi64 r11, var_def_entry
+    str r11, r1
+    ldi64 r11, var_leave_count
+    str r11, r1
+    ldi64 r11, var_leave_base
+    str r11, r1
+.kac_done:
+    ret.l
+
+; krn_emit_u64: emit 64-bit value R1 little-endian at HERE (8 bytes).
+; Preserves R9, R10.  Clobbers R0, R1, R7, R11, R12.
+krn_emit_u64:
+    ldi64 r11, var_here
+    ldn r0, r11
+    ldi r7, 8
+    ldi64 r11, dict_preflight
+    call.l r11
+    ldi r12, 0
+.ke64_loop:
+    st.b r0, r1
+    inc r0
+    lsri r1, 8
+    addi r12, 1
+    cmpi r12, 8
+    brne .ke64_loop
+    ldi64 r11, var_here
+    str r11, r0
+    ret.l
+
+; krn_emit_call: emit `ldi64 r11, target; call.l r11` (13 bytes, 100% microcore ISA).
+; Input: R1 = target address.  Preserves R9, R10.
+krn_emit_call:
+    subi r15, 8
+    str r15, r1
+    ldi r1, 0xF0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x60
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xB0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldn r1, r15
+    addi r15, 8
+    ldi64 r11, krn_emit_u64
+    call.l r11
+    ldi r1, 0x0D                        ; call.l r11
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x0B
+    ldi64 r11, compile_byte
+    call.l r11
+    ret.l
+
+; krn_compile_literal: R1 = 64-bit value -> emit push onto microcore register stack.
+krn_compile_literal:
+    subi r15, 8
+    str r15, r1
+    ; Check if 0 <= R1 <= 255 -> compact 3-byte `ldi r0, imm8`
+    ldi64 r0, 256
+    cmp r1, r0
+    brcs .kcl_wide
+    ldi r1, 0x60                        ; ldi r0, imm8
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldn r1, r15
+    addi r15, 8
+    ldi64 r11, compile_byte
+    call.l r11
+    br .kcl_push
+.kcl_wide:
+    ldi r1, 0xF0                        ; ldi64 r0, imm64
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x60
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldn r1, r15
+    addi r15, 8
+    ldi64 r11, krn_emit_u64
+    call.l r11
+.kcl_push:
+    ldi64 r1, _krn_push_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ret.l
+
+; KERNEL: ( "<spaces>name" -- )  begin compiling a microcore kernel word
+w_kernel_colon:
+    ; Core 0 only
+    csrr r0, 0x20
+    cmpi r0, 0
+    breq .wkc_core0
+    illegal
+.wkc_core0:
+    ; Reject if already compiling
+    ldi64 r11, var_state
+    ldn r11, r11
+    cmpi r11, 0
+    breq .wkc_not_compiling
+    ldi64 r10, str_nested_def
+    ldi64 r11, print_str
+    call.l r11
+    ldi64 r11, quit_keep_stack
+    call.l r11
+.wkc_not_compiling:
+    ; Save HERE before creating header so errors roll back cleanly
+    ldi64 r11, var_here
+    ldn r0, r11
+    ldi64 r11, var_kernel_saved_here
+    str r11, r0
+
+    ; Build dictionary header using w_colon (sets var_def_entry, var_state=1)
+    ldi64 r11, w_colon
+    call.l r11
+    ; If w_colon failed (e.g. no name), var_state stays 0
+    ldi64 r11, var_state
+    ldn r0, r11
+    cmpi r0, 0
+    brne .wkc_emit_hdr
+    ldi r1, 0
+    ldi64 r11, var_kernel_saved_here
+    str r11, r1
+    ret.l
+
+.wkc_emit_hdr:
+    ; Emit 11-byte kernel signature: br +8 (30 08), "KRNLMP64" (8B), illegal (FF)
+    ldi r1, 0x30
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x08
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r1, 0x4B524E4C4D503634
+    ldi64 r11, krn_emit_u64
+    call.l r11
+    ldi r1, 0xFF
+    ldi64 r11, compile_byte
+    call.l r11
+
+    ; Enter kernel compile mode
+    ldi r1, 1
+    ldi64 r11, var_kernel_compiling
+    str r11, r1
+    ldi r1, 0
+    ldi64 r11, var_leave_base
+    str r11, r1
+    ldi64 r11, var_leave_count
+    str r11, r1
+    ret.l
+
+; ;KERNEL (IMMEDIATE) — finish and publish a microcore kernel word
+w_semi_kernel:
+    ldi64 r11, var_kernel_compiling
+    ldn r0, r11
+    cmpi r0, 0
+    brne .wsk_ok
+    ldi64 r10, str_krn_not_compiling
+    ldi64 r11, print_str
+    call.l r11
+    ldi64 r11, quit_keep_stack
+    call.l r11
+.wsk_ok:
+    ldi r1, 0
+    ldi64 r11, var_kernel_compiling
+    str r11, r1
+    ldi64 r11, var_kernel_saved_here
+    str r11, r1
+    ; Delegate ret.l emission, STATE=0, and dictionary publication to w_semicolon
+    lbr w_semicolon
+
+; Reject a forbidden word inside KERNEL: ... ;KERNEL
+krn_compile_reject:
+    ldi64 r11, krn_abort_cleanup
+    call.l r11
+    ldi64 r10, str_krn_forbidden
+    ldi64 r11, print_str
+    call.l r11
+    ldi64 r11, quit_keep_stack
+    call.l r11
+
+; krn_interp_word: called by interp_found_word when var_kernel_compiling != 0.
+;   Input: R9 = dictionary entry, R1 = flags byte.
+;   Returns: R0 = 0 (compiled) or R0 = 1, R9 = code pointer to execute (;KERNEL / comments).
+krn_interp_word:
+    ; Check ;KERNEL and comments (\ and () — execute directly
+    ldi64 r0, d_semi_kernel
+    cmp r9, r0
+    lbreq .kiw_run
+    ldi64 r0, d_backslash
+    cmp r9, r0
+    lbreq .kiw_run
+    ldi64 r0, d_paren
+    cmp r9, r0
+    lbreq .kiw_run
+
+    ; Check admitted IMMEDIATE control-flow / return-stack words
+    ldi64 r0, d_if
+    cmp r9, r0
+    lbreq .kiw_if
+    ldi64 r0, d_else
+    cmp r9, r0
+    lbreq .kiw_else
+    ldi64 r0, d_then
+    cmp r9, r0
+    lbreq .kiw_then
+    ldi64 r0, d_begin
+    cmp r9, r0
+    lbreq .kiw_begin
+    ldi64 r0, d_until
+    cmp r9, r0
+    lbreq .kiw_until
+    ldi64 r0, d_while
+    cmp r9, r0
+    lbreq .kiw_while
+    ldi64 r0, d_repeat
+    cmp r9, r0
+    lbreq .kiw_repeat
+    ldi64 r0, d_again
+    cmp r9, r0
+    lbreq .kiw_again
+    ldi64 r0, d_do
+    cmp r9, r0
+    lbreq .kiw_do
+    ldi64 r0, d_qdo
+    cmp r9, r0
+    lbreq .kiw_qdo
+    ldi64 r0, d_loop
+    cmp r9, r0
+    lbreq .kiw_loop
+    ldi64 r0, d_plus_loop
+    cmp r9, r0
+    lbreq .kiw_plus_loop
+    ldi64 r0, d_leave
+    cmp r9, r0
+    lbreq .kiw_leave
+    ldi64 r0, d_unloop
+    cmp r9, r0
+    lbreq .kiw_unloop
+    ldi64 r0, d_exit
+    cmp r9, r0
+    lbreq .kiw_exit
+    ldi64 r0, d_recurse
+    cmp r9, r0
+    lbreq .kiw_recurse
+    ldi64 r0, d_to_r
+    cmp r9, r0
+    lbreq .kiw_to_r
+    ldi64 r0, d_r_from
+    cmp r9, r0
+    lbreq .kiw_r_from
+    ldi64 r0, d_r_fetch
+    cmp r9, r0
+    lbreq .kiw_r_fetch
+
+    ; Any other IMMEDIATE word is forbidden inside a kernel
+    mov r0, r1
+    andi r0, 0x80
+    lbrne krn_compile_reject
+
+    ; Scan krn_vocab_table for admitted primitive
+    ldi64 r13, krn_vocab_table
+.kiw_scan:
+    ldn r0, r13
+    cmpi r0, 0
+    breq .kiw_not_table
+    cmp r0, r9
+    breq .kiw_table_hit
+    addi r13, 16
+    br .kiw_scan
+.kiw_table_hit:
+    addi r13, 8
+    ldn r1, r13                         ; R1 = _krn_* helper address
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_not_table:
+    ; Check if R9 is a previously compiled KERNEL: word
+    subi r15, 8
+    str r15, r9                         ; save dict entry
+    ldi64 r11, entry_to_code
+    call.l r11                          ; R9 = code address
+    mov r10, r9
+    mov r0, r9
+    ldi64 r11, krn_is_kernel
+    call.l r11
+    ldn r9, r15                         ; restore dict entry
+    addi r15, 8
+    cmpi r0, 0
+    breq .kiw_check_const
+    ; Call target kernel entry at code + 11
+    mov r1, r10
+    addi r1, 11
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_check_const:
+    ; Check if R9 is a CONSTANT, VARIABLE, or CREATE address (compile-time literal)
+    ldi64 r11, jit_push_value
+    call.l r11
+    cmpi r0, 0
+    lbreq krn_compile_reject
+    ldi64 r11, krn_compile_literal
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_run:
+    ldi64 r11, entry_to_code
+    call.l r11
+    ldi r0, 1
+    ret.l
+
+; --- Kernel Control-Flow Emitters ---
+.kiw_if:
+    ldi64 r1, _krn_pop_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ; cmpi r0, 0 = 66 00 00
+    ldi r1, 0x66
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ; lbreq <fixup>
+    ldi64 r11, var_here
+    ldn r0, r11
+    ldi r7, 3
+    ldi64 r11, dict_preflight
+    call.l r11
+    ldi r7, 0x41
+    st.b r0, r7
+    inc r0
+    subi r14, 8
+    str r14, r0                         ; push fixup addr
+    ldi r7, 0
+    st.b r0, r7
+    inc r0
+    st.b r0, r7
+    inc r0
+    ldi64 r11, var_here
+    str r11, r0
+    ldi r0, 0
+    ret.l
+
+.kiw_else:
+    ldi64 r11, w_else
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_then:
+    ldi64 r11, w_then
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_begin:
+    ldi64 r11, w_begin
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_until:
+    ldi64 r1, _krn_pop_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r1, 0x66
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldn r9, r14                         ; BEGIN target
+    addi r14, 8
+    ldi64 r11, var_here
+    ldn r0, r11
+    mov r1, r9
+    sub r1, r0
+    subi r1, 3
+    ldi64 r11, check_branch16
+    call.l r11
+    ldi r7, 3
+    ldi64 r11, dict_preflight
+    call.l r11
+    ldi r7, 0x41
+    st.b r0, r7
+    inc r0
+    mov r7, r1
+    lsri r7, 8
+    st.b r0, r7
+    inc r0
+    st.b r0, r1
+    inc r0
+    ldi64 r11, var_here
+    str r11, r0
+    ldi r0, 0
+    ret.l
+
+.kiw_while:
+    lbr .kiw_if
+
+.kiw_repeat:
+    ldi64 r11, w_repeat
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_again:
+    ldi64 r11, w_again
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_do:
+    ldi64 r1, _krn_do_enter
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi64 r11, var_here
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1                         ; push loop-target
+    ldi64 r11, var_leave_base
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1                         ; push saved parent leave_base
+    ldi64 r11, var_leave_count
+    ldn r1, r11
+    ldi64 r11, var_leave_base
+    str r11, r1
+    ldi r0, 0
+    ret.l
+
+.kiw_qdo:
+    ldi64 r1, _krn_do_enter
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ; cmp r29, r30 = F3 77 DE
+    ldi r1, 0xF3
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x77
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xDE
+    ldi64 r11, compile_byte
+    call.l r11
+    ; lbrne +16 = 42 00 10 (skips 13-byte call _krn_do_exit + 3-byte lbr)
+    ldi r1, 0x42
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x10
+    ldi64 r11, compile_byte
+    call.l r11
+    ; Zero-trip path: restore outer R29/R30 and jump to loop end
+    ldi64 r1, _krn_do_exit
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r1, 0x40
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r11, var_here
+    ldn r13, r11                        ; R13 = skip fixup addr
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ; Push loop-target = HERE
+    ldi64 r11, var_here
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1
+    ldi64 r11, var_leave_base
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1
+    ldi64 r11, var_leave_count
+    ldn r1, r11
+    ldi64 r11, var_leave_base
+    str r11, r1
+    ldi r11, 128
+    cmp r1, r11
+    lbrcs krn_compile_reject
+    mov r9, r1
+    lsli r9, 3
+    ldi64 r7, var_leave_fixups
+    add r7, r9
+    str r7, r13
+    ldi64 r11, var_leave_count
+    inc r1
+    str r11, r1
+    ldi r0, 0
+    ret.l
+
+.kiw_loop:
+    ; inc r29 = F4 1D; cmp r29, r30 = F3 77 DE
+    ldi r1, 0xF4
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x1D
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xF3
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x77
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xDE
+    ldi64 r11, compile_byte
+    call.l r11
+    br .kiw_loop_tail
+
+.kiw_plus_loop:
+    ldi64 r1, _krn_pop_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ; add r29, r0 = F2 70 D0; cmp r29, r30 = F3 77 DE
+    ldi r1, 0xF2
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x70
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xD0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xF3
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x77
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xDE
+    ldi64 r11, compile_byte
+    call.l r11
+
+.kiw_loop_tail:
+    ; Pop saved parent leave_base -> R12, loop-target -> R9
+    ldn r12, r14
+    addi r14, 8
+    ldn r9, r14
+    addi r14, 8
+    ; Emit lbrne <loop-target>
+    ldi64 r11, var_here
+    ldn r0, r11
+    ldi r7, 3
+    ldi64 r11, dict_preflight
+    call.l r11
+    ldi r7, 0x42                        ; LBRNE
+    st.b r0, r7
+    inc r0
+    mov r1, r9
+    sub r1, r0
+    subi r1, 2
+    ldi64 r11, check_branch16
+    call.l r11
+    mov r7, r1
+    lsri r7, 8
+    st.b r0, r7
+    inc r0
+    st.b r0, r1
+    inc r0
+    ldi64 r11, var_here
+    str r11, r0
+    ; Emit normal-exit restoration of outer R29/R30
+    subi r15, 8
+    str r15, r12
+    ldi64 r1, _krn_do_exit
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldn r12, r15
+    addi r15, 8
+    ; Resolve LEAVE / ?DO fixups to HERE (past _krn_do_exit)
+    ldi64 r11, var_here
+    ldn r0, r11
+    ldi64 r11, var_leave_base
+    ldn r7, r11
+    ldi64 r11, var_leave_count
+    ldn r1, r11
+    ldi64 r9, var_leave_fixups
+.kiw_leave_res:
+    cmp r7, r1
+    breq .kiw_leave_done
+    mov r11, r7
+    lsli r11, 3
+    add r11, r9
+    ldn r11, r11
+    mov r13, r0
+    sub r13, r11
+    subi r13, 2
+    mov r1, r13
+    lsri r1, 8
+    st.b r11, r1
+    inc r11
+    st.b r11, r13
+    inc r7
+    ldi64 r11, var_leave_count
+    ldn r1, r11
+    br .kiw_leave_res
+.kiw_leave_done:
+    ldi64 r11, var_leave_base
+    ldn r1, r11
+    ldi64 r11, var_leave_count
+    str r11, r1
+    ldi64 r11, var_leave_base
+    str r11, r12
+    ldi r0, 0
+    ret.l
+
+.kiw_leave:
+    ldi64 r1, _krn_do_exit
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r1, 0x40
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r11, var_here
+    ldn r13, r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x00
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r11, var_leave_count
+    ldn r1, r11
+    ldi r11, 128
+    cmp r1, r11
+    lbrcs krn_compile_reject
+    mov r9, r1
+    lsli r9, 3
+    ldi64 r7, var_leave_fixups
+    add r7, r9
+    str r7, r13
+    inc r1
+    ldi64 r11, var_leave_count
+    str r11, r1
+    ldi r0, 0
+    ret.l
+
+.kiw_unloop:
+    ldi64 r1, _krn_do_exit
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_exit:
+    ldi64 r11, compile_ret
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_recurse:
+    ldi64 r11, var_def_entry
+    ldn r9, r11
+    cmpi r9, 0
+    lbreq krn_compile_reject
+    ldi64 r11, entry_to_code
+    call.l r11
+    mov r1, r9
+    addi r1, 11
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_to_r:
+    ldi64 r1, _krn_pop_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ; subi r15, 8 (67 F0 08); str r15, r0 (54 F0)
+    ldi r1, 0x67
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xF0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x08
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x54
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xF0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_r_from:
+    ; ldn r0, r15 (50 0F); addi r15, 8 (62 F0 08)
+    ldi r1, 0x50
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x0F
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x62
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0xF0
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x08
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r1, _krn_push_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+.kiw_r_fetch:
+    ; ldn r0, r15 (50 0F)
+    ldi r1, 0x50
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi r1, 0x0F
+    ldi64 r11, compile_byte
+    call.l r11
+    ldi64 r1, _krn_push_r0
+    ldi64 r11, krn_emit_call
+    call.l r11
+    ldi r0, 0
+    ret.l
+
+; Admitted microcore kernel vocabulary table: [dict_entry : 8][helper : 8], 0-terminated.
+krn_vocab_table:
+    .dq d_dup,              _krn_dup
+    .dq d_drop,             _krn_drop
+    .dq d_swap,             _krn_swap
+    .dq d_over,             _krn_over
+    .dq d_rot,              _krn_rot
+    .dq d_neg_rot,          _krn_neg_rot
+    .dq d_nip,              _krn_nip
+    .dq d_tuck,             _krn_tuck
+    .dq d_qdup,             _krn_qdup
+    .dq d_2dup,             _krn_2dup
+    .dq d_2drop,            _krn_2drop
+    .dq d_2swap,            _krn_2swap
+    .dq d_2over,            _krn_2over
+    .dq d_pick,             _krn_pick
+    .dq d_depth,            _krn_depth
+    .dq d_plus,             _krn_plus
+    .dq d_minus,            _krn_minus
+    .dq d_star,             _krn_star
+    .dq d_slash,            _krn_slash
+    .dq d_mod,              _krn_mod
+    .dq d_slashmod,         _krn_slashmod
+    .dq d_negate,           _krn_negate
+    .dq d_abs,              _krn_abs
+    .dq d_min,              _krn_min
+    .dq d_max,              _krn_max
+    .dq d_1plus,            _krn_1plus
+    .dq d_1minus,           _krn_1minus
+    .dq d_two_star,         _krn_2star
+    .dq d_two_slash,        _krn_2slash
+    .dq d_cell_plus,        _krn_cell_plus
+    .dq d_cells,            _krn_cells
+    .dq d_and,              _krn_and
+    .dq d_or,               _krn_or
+    .dq d_xor,              _krn_xor
+    .dq d_invert,           _krn_invert
+    .dq d_lshift,           _krn_lshift
+    .dq d_rshift,           _krn_rshift
+    .dq d_equal,            _krn_equal
+    .dq d_not_equal,        _krn_not_equal
+    .dq d_less,             _krn_less
+    .dq d_greater,          _krn_greater
+    .dq d_lte,              _krn_lte
+    .dq d_gte,              _krn_gte
+    .dq d_u_lt,             _krn_u_lt
+    .dq d_u_gt,             _krn_u_gt
+    .dq d_0eq,              _krn_0eq
+    .dq d_zero_ne,          _krn_0ne
+    .dq d_0lt,              _krn_0lt
+    .dq d_zero_gt,          _krn_0gt
+    .dq d_true,             _krn_true
+    .dq d_false,            _krn_false
+    .dq d_fetch,            _krn_fetch
+    .dq d_store,            _krn_store
+    .dq d_plus_store,       _krn_plus_store
+    .dq d_cfetch,           _krn_cfetch
+    .dq d_cstore,           _krn_cstore
+    .dq d_wfetch,           _krn_wfetch
+    .dq d_wstore,           _krn_wstore
+    .dq d_lfetch,           _krn_lfetch
+    .dq d_lstore,           _krn_lstore
+    .dq d_spad,             _krn_spad
+    .dq d_coreid,           _krn_coreid
+    .dq d_ncores,           _krn_ncores
+    .dq d_n_full,           _krn_n_full
+    .dq d_micro_q,          _krn_micro_q
+    .dq d_barrier_arrive,   _krn_barrier_arrive
+    .dq d_barrier_status,   _krn_barrier_status
+    .dq d_spin_fetch,       _krn_spin_fetch
+    .dq d_spin_release,     _krn_spin_release
+    .dq d_cl_priv_store,    _krn_cl_priv_store
+    .dq d_cl_priv_fetch,    _krn_cl_priv_fetch
+    .dq d_cl_mpu_base_store,  _krn_cl_mpu_base_store
+    .dq d_cl_mpu_base_fetch,  _krn_cl_mpu_base_fetch
+    .dq d_cl_mpu_limit_store, _krn_cl_mpu_limit_store
+    .dq d_cl_mpu_limit_fetch, _krn_cl_mpu_limit_fetch
+    .dq d_i,                _krn_i
+    .dq d_j,                _krn_j
+    .dq d_krn_crc_init,     _krn_crc_init
+    .dq d_krn_crc_seed,     _krn_crc_seed
+    .dq d_krn_crc_b,        _krn_crc_b
+    .dq d_krn_crc_q,        _krn_crc_q
+    .dq d_krn_crc_fin,      _krn_crc_fin
+    .dq d_krn_crc_finraw,   _krn_crc_finraw
+    .dq d_krn_sha256_init,  _krn_sha256_init
+    .dq d_krn_sha256_block, _krn_sha256_block
+    .dq d_krn_sha256_word,  _krn_sha256_word
+    .dq d_krn_sha256_release, _krn_sha256_release
+    .dq 0, 0
+
 ; =====================================================================
 ;  Multicore Forth Words
 ; =====================================================================
@@ -26995,12 +29265,149 @@ d_stack_bounds_fetch:
     ret.l
 
 ; === STACK-FAULT-BASE ===
-latest_entry:
 d_stack_fault_base:
     .dq d_stack_bounds_fetch
     .db 16
     .ascii "STACK-FAULT-BASE"
     ldi64 r11, w_stack_fault_base
+    call.l r11
+    ret.l
+
+; === Microcore Kernel Words (Part 3g) ===
+d_kernel_colon:
+    .dq d_stack_fault_base
+    .db 7
+    .ascii "KERNEL:"
+    ldi64 r11, w_kernel_colon
+    call.l r11
+    ret.l
+
+d_semi_kernel:
+    .dq d_kernel_colon
+    .db 0x87                            ; IMMEDIATE | len 7
+    .ascii ";KERNEL"
+    ldi64 r11, w_semi_kernel
+    call.l r11
+    ret.l
+
+d_kernel_q:
+    .dq d_semi_kernel
+    .db 7
+    .ascii "KERNEL?"
+    ldi64 r11, w_kernel_q
+    call.l r11
+    ret.l
+
+d_kernel_run:
+    .dq d_kernel_q
+    .db 10
+    .ascii "KERNEL-RUN"
+    ldi64 r11, w_kernel_run
+    call.l r11
+    ret.l
+
+d_kernel_wait:
+    .dq d_kernel_run
+    .db 11
+    .ascii "KERNEL-WAIT"
+    ldi64 r11, w_kernel_wait
+    call.l r11
+    ret.l
+
+d_kernel_status:
+    .dq d_kernel_wait
+    .db 13
+    .ascii "KERNEL-STATUS"
+    ldi64 r11, w_kernel_status
+    call.l r11
+    ret.l
+
+d_kernel_result_fetch:
+    .dq d_kernel_status
+    .db 14
+    .ascii "KERNEL-RESULT@"
+    ldi64 r11, w_kernel_result_fetch
+    call.l r11
+    ret.l
+
+d_krn_crc_init:
+    .dq d_kernel_result_fetch
+    .db 12
+    .ascii "KRN-CRC-INIT"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_crc_seed:
+    .dq d_krn_crc_init
+    .db 12
+    .ascii "KRN-CRC-SEED"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_crc_b:
+    .dq d_krn_crc_seed
+    .db 9
+    .ascii "KRN-CRC-B"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_crc_q:
+    .dq d_krn_crc_b
+    .db 9
+    .ascii "KRN-CRC-Q"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_crc_fin:
+    .dq d_krn_crc_q
+    .db 11
+    .ascii "KRN-CRC-FIN"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_crc_finraw:
+    .dq d_krn_crc_fin
+    .db 14
+    .ascii "KRN-CRC-FINRAW"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_sha256_init:
+    .dq d_krn_crc_finraw
+    .db 15
+    .ascii "KRN-SHA256-INIT"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_sha256_block:
+    .dq d_krn_sha256_init
+    .db 16
+    .ascii "KRN-SHA256-BLOCK"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+d_krn_sha256_word:
+    .dq d_krn_sha256_block
+    .db 15
+    .ascii "KRN-SHA256-WORD"
+    ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+latest_entry:
+d_krn_sha256_release:
+    .dq d_krn_sha256_word
+    .db 18
+    .ascii "KRN-SHA256-RELEASE"
+    ldi64 r11, w_krn_only_trap
     call.l r11
     ret.l
 
@@ -27032,6 +29439,14 @@ var_fault_xt:
     .dq 0
 var_quit_xt:
     .dq 0
+var_kernel_compiling:
+    .dq 0
+var_kernel_saved_here:
+    .dq 0
+str_krn_forbidden:
+    .asciiz "kernel forbids word\r\n"
+str_krn_not_compiling:
+    .asciiz ";KERNEL outside KERNEL:\r\n"
 ; Caller-backed open-addressed dictionary index state.  Flags use the public
 ; DICT-INDEX@ bit assignments documented by w_dict_index_store above.
 var_dict_index_base:

@@ -98,6 +98,11 @@ EFFECT VRAM-BASE     ( -- a: addr )
 EFFECT VRAM-SIZE     ( -- u: u )
 EFFECT N-FULL        ( -- n: u )
 EFFECT MICRO?        ( id: u -- micro: flag )
+EFFECT KERNEL?       ( xt -- is-kernel: flag )
+EFFECT KERNEL-RUN    ( arg xt core: u -- status: n )
+EFFECT KERNEL-WAIT   ( core: u -- result: n )
+EFFECT KERNEL-STATUS ( core: u -- xt )
+EFFECT KERNEL-RESULT@ ( core: u -- result: n )
 
 \ ---------------------------------------------------------------------
 \  Relocation tracking

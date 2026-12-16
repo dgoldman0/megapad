@@ -2,11 +2,13 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Microcores: kernels, fetch traffic and QoS
 
-Status: direction accepted on 2026-10-27; no kernel is implemented. This
-note records why the microcores sit idle, the agreed way to give them work,
-two places where the RTL and boot fell short of the design (the RTL's closed
-on 2026-12-11), and ideas for keeping microcore memory traffic away from the
-full cores. It schedules no work.
+Status: Implemented on 2026-12-16 (Part 3g & Part 3e). See
+[microcore-kernel-contract.md](microcore-kernel-contract.md) for the complete
+frozen kernel ABI, admitted vocabulary, launch/completion words, fault codes,
+and cluster parity fixes (Finding 23 shared IVT base, latched bit-8 barrier,
+byte/half/word SPAD lanes, and cluster MPU parity). This note preserves the
+background analysis of why microcores sit idle under general Forth and the
+future fetch-traffic / QoS options.
 Akashic's side, the kernels it would run and where extra cores help Desk, is
 Akashic's `docs/concurrency/microcore-kernels.md`.
 
@@ -88,11 +90,12 @@ those is a bus access through its cluster's port.
   `tb_cluster.v` run them on the RTL and compare every register, FLAGS, the
   selectors, FPCSR and memory, and `tests/test_microcore_rex_program.py`
   holds the native and Python emulator to the same files.
-- **Stacks and entry.** Boot leaves microcores halted with no stack. The
-  kernel runtime must give each microcore a spill area and an entry
-  convention before any kernel runs. The original microcore notes leaned the
-  same way: each microcore owns its own stack region
-  ([IDEAS-scratchpad.md](IDEAS-scratchpad.md) §1, Open Questions).
+- **Stacks and entry (closed 2026-12-16, Part 3e/3g).** `bios.asm`
+  (`microcore_entry`) now assigns each microcore a disjoint 4 KiB zone below
+  the full-core stack zones (2 KiB return stack `[Z - 0x800, Z)` and 2 KiB
+  spill area `[Z - 0x1000, Z - 0x800)`), installs the cluster-shared
+  `micro_ivt_table` (Finding 23), and parks each microcore in
+  `microcore_idle_loop`.
 
 ## 4. Fetch traffic and QoS
 
@@ -152,13 +155,20 @@ simulation and analysis, and plot math. Akashic's
 shared kernel facility waits for independent consumers to prove a common
 contract.
 
-## 6. Open questions
+## 6. Resolved and Remaining Questions
 
-- The kernel vocabulary, and how the compiler checks a word against it.
-- Launch and completion: barrier, mailbox or scratchpad flag. The mailbox
-  now reaches microcores in the RTL.
-- Whether microcores can fetch from the scratchpad on every backend (idea 1).
-- Which fetch ideas to build, and in what order, once a first kernel is
-  measured.
-- Wiring the QoS sideband, and the default weights and limits for cluster
-  ports.
+- **Resolved (2026-12-16, Part 3g):** The kernel vocabulary, compile-time
+  checking (`KERNEL:` / `;KERNEL` / `KERNEL?`), register-held stack ABI
+  (`R20..R27` + 4 KiB zone), MMIO-mailbox launch/completion (`KERNEL-RUN`,
+  `KERNEL-WAIT`, `KERNEL-STATUS`, `KERNEL-RESULT@`), fault-to-result-code
+  recovery, cluster-shared `IVTBASE`/`CL_IVTBASE` (Finding 23), latched bit-8
+  barrier, and byte/half/word SPAD lane support are specified in
+  [microcore-kernel-contract.md](microcore-kernel-contract.md) and implemented
+  in `bios.asm`, `mp64_cluster.v`, and the emulator.
+- **Remaining future work:**
+  - Whether microcores can fetch instructions directly from the scratchpad on
+    every backend (idea 1).
+  - Which fetch-reduction ideas (ideas 2–3) to build once workloads are
+    measured.
+  - Wiring the main-bus QoS CSR sideband and choosing default cluster weights
+    and limits.

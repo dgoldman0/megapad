@@ -1333,6 +1333,34 @@ region the machine lacks reports a size of zero.
 | `VRAM-SIZE` | `( -- u )` | Its size in bytes, from +0x58 |
 | `MICRO?` | `( id -- flag )` | True when core id is a micro-core, that is when id is at least `N-FULL` |
 
+### Microcore Kernels (17 words)
+
+Kernel compilation, query, launch, completion, and cluster-shared CRC / SHA-256
+kernel primitives (Part 3g; see [microcore-kernel-contract.md](microcore-kernel-contract.md)).
+The `KRN-CRC-*` and `KRN-SHA256-*` words are compiled inline into microcore
+kernel definitions and trap with `ILLEGAL_OP` (`-21`) if invoked directly on a
+full core.
+
+| Word | Stack Effect | Imm | Description |
+|------|-------------|-----|-------------|
+| `KERNEL:` | `( "name" -- )` | | Begin compiling a microcore kernel word on core 0 using only the admitted microcore vocabulary and register-held data stack (`R20..R27`). Emits the 11-byte `"KRNLMP64"` self-protecting header so direct full-core execution traps `-21`. |
+| `;KERNEL` | `( -- )` | Y | Finish and publish the pending `KERNEL:` definition. |
+| `KERNEL?` | `( xt -- flag )` | | True (`-1`) if *xt* is a compiled microcore kernel word, false (`0`) otherwise. |
+| `KERNEL-RUN` | `( arg xt core -- status )` | | Dispatch compiled kernel *xt* with initial TOS *arg* to enabled microcore *core*. Status: `0` launched, `-1` invalid or disabled microcore, `-2` non-kernel *xt*, `-3` microcore busy. |
+| `KERNEL-WAIT` | `( core -- result )` | | Wait for microcore *core* to finish its current kernel and return its result cell (top of stack on normal return, or negative fault code `-9`/`-10`/`-21`/`-22`/`-23`). Returns `-1` if *core* is invalid or its cluster is disabled. |
+| `KERNEL-STATUS` | `( core -- xt )` | | Read the active kernel XT slot for *core* (`0` when idle or out of range). |
+| `KERNEL-RESULT@` | `( core -- result )` | | Read the last published kernel result cell for *core* (`0` if out of range). |
+| `KRN-CRC-INIT` | `( mode -- )` | | Microcore kernel only: select cluster CRC mode (`0/1/2/4/5/6`) and initialize the cluster-shared CRC engine (`crc.mode`, `crc.init`). |
+| `KRN-CRC-SEED` | `( seed -- )` | | Microcore kernel only: load a custom seed into the cluster-shared CRC engine (`crc.seed`). |
+| `KRN-CRC-B` | `( byte -- )` | | Microcore kernel only: feed one byte into the cluster-shared CRC engine (`crc.b`). |
+| `KRN-CRC-Q` | `( qword -- )` | | Microcore kernel only: feed one little-endian 64-bit word into the cluster-shared CRC engine (`crc.q`). |
+| `KRN-CRC-FIN` | `( -- crc )` | | Microcore kernel only: finalize (XOR-invert) and release the cluster-shared CRC engine (`crc.fin`). |
+| `KRN-CRC-FINRAW` | `( -- crc )` | | Microcore kernel only: return the raw accumulator and release the cluster-shared CRC engine (`crc.finraw`). |
+| `KRN-SHA256-INIT` | `( -- )` | | Microcore kernel only: acquire and initialize the cluster-shared SHA-256 engine (`sha.init 0`). |
+| `KRN-SHA256-BLOCK` | `( addr -- )` | | Microcore kernel only: compress the 64-byte message block at *addr* (`TSRC0 ← addr`, `sha.round`). |
+| `KRN-SHA256-WORD` | `( idx -- word )` | | Microcore kernel only: read 32-bit digest word *idx* (`0..7`) from the cluster-shared SHA-256 state (`sha.dout`). |
+| `KRN-SHA256-RELEASE` | `( -- )` | | Microcore kernel only: release ownership of the cluster-shared SHA-256 engine (`sha.release`). |
+
 ---
 
 ## Summary Statistics
@@ -1394,25 +1422,28 @@ catalogue's order.
 | Checked WOTS Chain | 1 |
 | Terminal Geometry | 6 |
 | Memory Regions and Core Types | 8 |
-| **Catalogued subtotal** | **513** |
+| Microcore Kernels | 17 |
+| **Catalogued subtotal** | **530** |
 
-The catalogue lists 513 of the 569 entries in the link chain; the chain in
+The catalogue lists 530 of the 589 entries in the link chain; the chain in
 `bios.asm` holds the rest.
 
-### All Immediate Words (34)
+### All Immediate Words (35)
 
-`;` `IF` `ELSE` `THEN` `BEGIN` `UNTIL` `WHILE` `REPEAT` `DO` `LOOP` `+LOOP` `AGAIN` `LEAVE` `UNLOOP` `EXIT` `>R` `R>` `R@` `2>R` `2R>` `2R@` `[` `LITERAL` `S"` `."` `\` `(` `TO` `POSTPONE` `RECURSE` `[CHAR]` `ABORT"` `DOES>` `[']`
+`;` `;KERNEL` `IF` `ELSE` `THEN` `BEGIN` `UNTIL` `WHILE` `REPEAT` `DO` `LOOP` `+LOOP` `AGAIN` `LEAVE` `UNLOOP` `EXIT` `>R` `R>` `R@` `2>R` `2R>` `2R@` `[` `LITERAL` `S"` `."` `\` `(` `TO` `POSTPONE` `RECURSE` `[CHAR]` `ABORT"` `DOES>` `[']`
 
 ### Newest Dictionary Chain Segment (last → earlier)
 
 The complete authoritative link chain is the `.dq` chain in `bios.asm`.
-`IPI-PENDING` closes the newest appended segment, after the relocation
-buffer's capacity, the words of borrowed tile work, the boot's identity, the
-token replay, the dictionary's code kind, the string scan, the QUIT callback
-and the storage unit words:
+The 17 microcore kernel words (`KRN-SHA256-RELEASE` down to `KERNEL:`) close
+the newest appended segment, right after the stack-bounds words and
+`IPI-PENDING`:
 
 ```
-IPI-PENDING → _RELOC-CAP → TACC-RELAY → TACC-SEND → TAMAC-SCALARS → TAMAC-SCALAR
+KRN-SHA256-RELEASE → KRN-SHA256-WORD → KRN-SHA256-BLOCK → KRN-SHA256-INIT
+→ KRN-CRC-FINRAW → KRN-CRC-FIN → KRN-CRC-Q → KRN-CRC-B → KRN-CRC-SEED → KRN-CRC-INIT
+→ KERNEL-RESULT@ → KERNEL-STATUS → KERNEL-WAIT → KERNEL-RUN → KERNEL? → ;KERNEL → KERNEL:
+→ STACK-FAULT-BASE → STACK-BOUNDS@ → STACK-FLOOR! → IPI-PENDING → _RELOC-CAP → TACC-RELAY → TACC-SEND → TAMAC-SCALARS → TAMAC-SCALAR
 → BOOT-ID → TOKEN-REPLAY → DICT-MACHINE-CODE? → SCAN → QUIT-XT!
 → UNIT-DISK-FLUSH-GEN-CHECKED → UNIT-DISK-WRITE-GEN-CHECKED
 → UNIT-DISK-READ-GEN-CHECKED → UNIT-DISK-CAPS → UNIT-DISK-MEDIA-GEN
