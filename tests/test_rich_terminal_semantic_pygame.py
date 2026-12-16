@@ -1515,6 +1515,94 @@ def test_text_area_characters_take_their_meanings_look():
     assert not font.bold and not font.italic
 
 
+def test_text_area_line_number_gutter_paints_offsets_hits_and_partial_repaints():
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.appearance import FLOWING_APPEARANCE, REFERENCE_APPEARANCE
+    from rich_terminal.pygame_view import TextHitTarget, TextPosition
+
+    content = SemanticTextContent(
+        content_revision=4,
+        rows=12,
+        columns=10,
+        viewport_row=8,
+        viewport_column=0,
+        viewport_rows=3,
+        viewport_columns=6,
+        flags=SemanticContentFlag.LINE_NUMBERS,
+        primary_key=10,
+        primary_offset=2,
+        anchor_key=0,
+        anchor_offset=0,
+        items=(
+            SemanticTextItem(
+                9, 8, 0, 1, 10, SemanticTextRole.CONTENT, SemanticTextState(0),
+                "link", (StyleRun(0, 4, TextStyle.LINK),),
+            ),
+            SemanticTextItem(
+                10, 9, 0, 1, 10, SemanticTextRole.CONTENT, SemanticTextState(0),
+                "active",
+            ),
+        ),
+        gutter_cols=4,
+    )
+    area = TextAreaDraw(
+        33, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 10, 3), content
+    )
+    plane = _plane(_region(area, cols=10, rows=3))
+
+    for appearance in (REFERENCE_APPEARANCE, FLOWING_APPEARANCE):
+        surface = pygame.Surface((100, 30))
+        surface.fill((0, 0, 0))
+        font = _StyleFont(pygame)
+        result = composite_draw_plane_result(
+            pygame, surface, plane, font, 10, 10, appearance=appearance
+        )
+        (target,) = [e for e in result.hit_entries if isinstance(e, TextHitTarget)]
+        # Full control rect includes the 4-cell (40px) gutter; text slots start at x=40.
+        assert target.rect == PixelRect(0, 0, 100, 30)
+        assert target.anchor_left == 40
+        assert target.anchor_width == 60
+        # Text glyph 'l' starts at text slot 0 (x=40), NOT x=0.
+        link = REFERENCE_TEXT_THEME[TextStyle.LINK]
+        assert font.look_at(surface, 41, 5) == ("l", link.color, False, False)
+        assert font.look_at(surface, 1, 5) is None
+        # Clicking in the gutter clamps to column 0 of that row and never follows links.
+        assert target.position_at(15, 5) == TextPosition(9, 0)
+        assert target.link_at(15, 5) is None
+        assert target.link_at(45, 5) == TextPosition(9, 0)
+        assert target.position_at(55, 15) == TextPosition(10, 1)
+        # Active row (row 9 -> line "10") uses the accent color in the gutter;
+        # non-active row (row 8 -> line "9") uses muted text.
+        expected_accent = appearance.accent if appearance.flowing else (78, 139, 246)
+        row8_looks = {
+            font.look_at(surface, x, y)
+            for x in range(1, 39)
+            for y in range(0, 10)
+        } - {None}
+        row9_looks = {
+            font.look_at(surface, x, y)
+            for x in range(1, 39)
+            for y in range(10, 20)
+        } - {None}
+        assert ("9", (157, 168, 184), False, False) in row8_looks
+        assert ("1", expected_accent, False, False) in row9_looks
+        assert ("0", expected_accent, False, False) in row9_looks
+
+        # Partial repaint over just the gutter/text boundary matches a full paint.
+        partial = pygame.Surface((100, 30))
+        partial.fill((0, 0, 0))
+        partial.set_clip(pygame.Rect(0, 0, 50, 30))
+        composite_draw_plane_result(
+            pygame, partial, plane, font, 10, 10, appearance=appearance
+        )
+        partial.set_clip(pygame.Rect(50, 0, 50, 30))
+        composite_draw_plane_result(
+            pygame, partial, plane, font, 10, 10, appearance=appearance
+        )
+        partial.set_clip(None)
+        assert pygame.image.tobytes(partial, "RGB") == pygame.image.tobytes(surface, "RGB")
+
+
 # --- Item views ----------------------------------------------------------------
 
 from rich_terminal.pygame_view import ItemHitTarget  # noqa: E402

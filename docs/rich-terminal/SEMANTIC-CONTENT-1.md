@@ -139,7 +139,7 @@ All integers are little-endian. The 72-byte header is
 |---:|---|---|
 | 0 | tag = `0x31585453` (`STX1`) | u32 |
 | 4 | version = 1 | u16 |
-| 6 | reserved = 0 | u16 |
+| 6 | gutter columns (`0` unless `LINE_NUMBERS` is set) | u16 |
 | 8 | content revision | u64, positive |
 | 16 | logical document/grid rows | u32, positive |
 | 20 | logical document/grid columns | u32, positive |
@@ -156,7 +156,11 @@ All integers are little-endian. The 72-byte header is
 
 Content flag bit 0 is `READ_ONLY`. Bits 1 and 2 hold the paragraph
 direction of every row or item (`APT-1-TEXT.md` Section 7.1): 0 `AUTO`,
-1 `LTR`, 2 `RTL`; 3 is invalid. All other bits are zero.
+1 `LTR`, 2 `RTL`; 3 is invalid. Bit 3 is `LINE_NUMBERS`: valid only on
+`TEXT_AREA`, requesting a renderer-drawn 1-based line-number gutter whose
+logical cell budget is carried in the header's `gutter_cols` field (which
+must be positive and strictly less than the control's root `cell_cols`
+when `LINE_NUMBERS` is set, and zero otherwise). All other bits are zero.
 
 Exactly `item_count` variable records follow. Each begins with the 36-byte
 header `<QIIIIHHII>`, followed immediately by its UTF-8 text and then its

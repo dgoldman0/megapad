@@ -652,3 +652,73 @@ def test_text_grids_carry_no_style_runs() -> None:
     )
     with pytest.raises(ValueError, match="no style runs"):
         _root(ControlKind.TEXT_GRID, grid)
+
+
+def test_text_area_line_numbers_gutter_codec_and_validation() -> None:
+    content = replace(
+        _text_area_content(),
+        flags=SemanticContentFlag.LINE_NUMBERS,
+        gutter_cols=4,
+    )
+    raw = encode_semantic_text_content(content)
+    assert int.from_bytes(raw[6:8], "little") == 4
+    assert int.from_bytes(raw[44:48], "little") == int(SemanticContentFlag.LINE_NUMBERS)
+    decoded = decode_semantic_text_content(raw)
+    assert decoded == content
+    assert decoded.gutter_cols == 4
+
+    definition = _root(ControlKind.TEXT_AREA, content)
+    assert decode_control_definition(encode_control_definition(definition)) == definition
+
+    # Nonzero gutter without LINE_NUMBERS is a reserved-field error; LINE_NUMBERS
+    # with zero gutter is a consistency error.
+    with pytest.raises(ValueError, match="unless LINE_NUMBERS"):
+        replace(_text_area_content(), gutter_cols=4)
+    with pytest.raises(ValueError, match="positive gutter_cols"):
+        replace(_text_area_content(), flags=SemanticContentFlag.LINE_NUMBERS, gutter_cols=0)
+
+    missing_gutter = bytearray(raw)
+    missing_gutter[6:8] = bytes(2)
+    with pytest.raises(SemanticContentError) as exc_info:
+        decode_semantic_text_content(missing_gutter)
+    assert exc_info.value.code is SemanticContentErrorCode.CONSISTENCY
+
+    # gutter_cols must leave at least one cell inside TEXT_AREA root bounds.
+    too_wide = replace(
+        _text_area_content(),
+        flags=SemanticContentFlag.LINE_NUMBERS,
+        gutter_cols=20,
+    )
+    with pytest.raises(ValueError, match="gutter_cols"):
+        _root(ControlKind.TEXT_AREA, too_wide, bounds=ObjectBounds(0, 0, 20, 4))
+
+    # TEXT_GRID rejects LINE_NUMBERS and gutter_cols.
+    grid = SemanticTextContent(
+        content_revision=1,
+        rows=1,
+        columns=4,
+        viewport_row=0,
+        viewport_column=0,
+        viewport_rows=1,
+        viewport_columns=4,
+        flags=SemanticContentFlag.LINE_NUMBERS,
+        primary_key=0,
+        primary_offset=0,
+        anchor_key=0,
+        anchor_offset=0,
+        items=(
+            SemanticTextItem(
+                item_key=1,
+                row=0,
+                column=0,
+                row_span=1,
+                column_span=1,
+                role=SemanticTextRole.CONTENT,
+                state=SemanticTextState(0),
+                text="7",
+            ),
+        ),
+        gutter_cols=2,
+    )
+    with pytest.raises(ValueError, match="TEXT_GRID"):
+        _root(ControlKind.TEXT_GRID, grid)

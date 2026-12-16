@@ -44,6 +44,7 @@ from .retained_model import (
 from .retained_resources import ResourceStoreState, RetainedResourceStore
 from .semantic_content import (
     GRID_DATA_ROLES,
+    SemanticContentFlag,
     SemanticTextContent,
     SemanticTextItem,
     SemanticTextRole,
@@ -1130,7 +1131,15 @@ def validate_control_shape(
                 raise ValueError(
                     "TEXT_AREA items must be bounded full-row state-zero CONTENT values"
                 )
+            if content.gutter_cols >= bounds.cell_cols:
+                raise ValueError(
+                    "TEXT_AREA gutter_cols must be less than its root cell width"
+                )
         else:
+            if content.gutter_cols or (content.flags & SemanticContentFlag.LINE_NUMBERS):
+                raise ValueError(
+                    "TEXT_GRID does not support LINE_NUMBERS or gutter_cols"
+                )
             if content.anchor_key or content.anchor_offset or content.primary_offset:
                 raise ValueError(
                     "TEXT_GRID positions name whole items and require zero offsets"

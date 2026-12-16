@@ -530,6 +530,8 @@ class TextHitTarget:
             return None
         if not self.rect.contains(x, y):
             return None
+        if not (self.anchor_left <= x < self.anchor_left + self.anchor_width):
+            return None
         row = self.viewport_row + self._index(
             self.anchor_top, self.anchor_height, self.viewport_rows, y
         )
@@ -2036,7 +2038,15 @@ def _paint_menu_bar(
     return targets, popups
 
 
-def _text_root_entries(region, draw, anchor, visible_anchor) -> list[HitMapEntry]:
+def _text_root_entries(
+    region,
+    draw,
+    anchor,
+    visible_anchor,
+    *,
+    text_left: int | None = None,
+    text_width: int | None = None,
+) -> list[HitMapEntry]:
     """Return one painted text root's hit entry from its exact paint geometry.
 
     An enabled root becomes a text target carrying the layout it was painted
@@ -2055,9 +2065,9 @@ def _text_root_entries(region, draw, anchor, visible_anchor) -> list[HitMapEntry
         ]
     content = draw.content
     layout = {
-        "anchor_left": anchor.left,
+        "anchor_left": anchor.left if text_left is None else text_left,
         "anchor_top": anchor.top,
-        "anchor_width": anchor.width,
+        "anchor_width": anchor.width if text_width is None else text_width,
         "anchor_height": anchor.height,
         "content_revision": content.content_revision,
         "viewport_row": content.viewport_row,
@@ -2221,6 +2231,23 @@ def _paint_text_area(
         if endpoint_a != endpoint_b:
             selection = tuple(sorted((endpoint_a, endpoint_b)))
 
+    gutter_right = (
+        min(
+            _partition_edge(
+                anchor.left,
+                anchor.width,
+                content.gutter_cols,
+                draw.bounds.cell_cols,
+            ),
+            anchor.right - 1,
+        )
+        if content.gutter_cols
+        else anchor.left
+    )
+    text_left = gutter_right
+    text_width = max(1, anchor.right - text_left)
+    has_gutter = content.gutter_cols > 0 and text_left > anchor.left
+
     def row_edges(row: int) -> tuple[int, int]:
         relative_row = row - row_start
         return (
@@ -2229,7 +2256,7 @@ def _paint_text_area(
         )
 
     def slot_edge(slot: int) -> int:
-        return _partition_edge(anchor.left, anchor.width, slot, columns)
+        return _partition_edge(text_left, text_width, slot, columns)
 
     enabled = bool(draw.state & ControlState.ENABLED)
     text_color = _TEXT if enabled else _DISABLED_TEXT
@@ -2241,12 +2268,84 @@ def _paint_text_area(
                        selected=bool(draw.state & ControlState.SELECTED))
         else:
             surface.fill(_COLLECTION_SURFACE, visible_anchor)
+        if has_gutter:
+            inset = 1 if appearance.flowing else 0
+            gutter_rect = _clipped_python_rect(
+                pygame_module,
+                anchor.left + inset,
+                anchor.top + inset,
+                text_left,
+                anchor.bottom - inset,
+                visible_anchor,
+            )
+            if gutter_rect is not None:
+                surface.fill(
+                    appearance.channel if appearance.flowing else _GRID_UNAVAILABLE,
+                    gutter_rect,
+                )
+            rule_rect = _clipped_python_rect(
+                pygame_module,
+                text_left - 1,
+                anchor.top + inset,
+                text_left,
+                anchor.bottom - inset,
+                visible_anchor,
+            )
+            if rule_rect is not None:
+                surface.fill(
+                    appearance.border if appearance.flowing else _COLLECTION_BORDER,
+                    rule_rect,
+                )
         for item in visible_items:
             row_top, row_bottom = row_edges(item.row)
             if _clipped_python_rect(
                 pygame_module, anchor.left, row_top, anchor.right, row_bottom, visible_anchor
             ) is None:
                 continue
+            if has_gutter:
+                gutter_pad = max(2, min(6, (text_left - anchor.left) // 6))
+                gutter_text_right = text_left - 1 - gutter_pad
+                gutter_clip = _clipped_python_rect(
+                    pygame_module,
+                    anchor.left,
+                    row_top,
+                    max(anchor.left, text_left - 1),
+                    row_bottom,
+                    visible_anchor,
+                )
+                if gutter_clip is not None and gutter_text_right > anchor.left:
+                    line_label = str(item.row + 1)
+                    is_primary_row = primary_item is not None and primary_item.row == item.row
+                    gutter_color = (
+                        _DISABLED_TEXT
+                        if not enabled
+                        else (
+                            (appearance.accent if appearance.flowing else _ACCENT[:3])
+                            if is_primary_row
+                            else _MUTED_TEXT
+                        )
+                    )
+                    label_width = _bounded_text_width(
+                        font,
+                        line_label,
+                        gutter_text_right - anchor.left,
+                        1,
+                        text_rules.DIRECTION_LTR,
+                    )
+                    _paint_bounded_text(
+                        pygame_module,
+                        surface,
+                        font,
+                        line_label,
+                        gutter_color,
+                        gutter_clip,
+                        left=max(anchor.left, gutter_text_right - label_width),
+                        right=gutter_text_right,
+                        top=row_top,
+                        bottom=row_bottom,
+                        tab_advance=1,
+                        direction=text_rules.DIRECTION_LTR,
+                    )
             layout = text_rules.cached_row(item.text, content.direction, True)
             shift = _text_area_shift(layout, column_start, columns)
             selected = None
@@ -2381,7 +2480,14 @@ def _paint_text_area(
             )
     finally:
         surface.set_clip(prior_clip)
-    return _text_root_entries(region, draw, anchor, visible_anchor)
+    return _text_root_entries(
+        region,
+        draw,
+        anchor,
+        visible_anchor,
+        text_left=text_left,
+        text_width=text_width,
+    )
 
 
 def _paint_text_grid(

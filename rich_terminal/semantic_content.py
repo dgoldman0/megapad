@@ -55,16 +55,22 @@ class SemanticContentFlag(IntFlag):
 
     Bits 1 and 2 hold the paragraph direction of every row or item
     (APT-1-TEXT Section 7.1): neither for AUTO, one for LTR or RTL.  Both
-    together are invalid.
+    together are invalid.  Bit 3 requests a renderer-drawn 1-based line-number
+    gutter on ``TEXT_AREA`` using the header's ``gutter_cols`` cell budget.
     """
 
     READ_ONLY = 1 << 0
     DIRECTION_LTR = 1 << 1
     DIRECTION_RTL = 1 << 2
+    LINE_NUMBERS = 1 << 3
 
 
 _DIRECTION_BITS = SemanticContentFlag.DIRECTION_LTR | SemanticContentFlag.DIRECTION_RTL
-SEMANTIC_CONTENT_FLAG_MASK = SemanticContentFlag.READ_ONLY | _DIRECTION_BITS
+SEMANTIC_CONTENT_FLAG_MASK = (
+    SemanticContentFlag.READ_ONLY
+    | _DIRECTION_BITS
+    | SemanticContentFlag.LINE_NUMBERS
+)
 
 
 class SemanticTextRole(IntEnum):
@@ -409,6 +415,7 @@ class SemanticTextContent:
     anchor_key: int
     anchor_offset: int
     items: tuple[SemanticTextItem, ...]
+    gutter_cols: int = 0
     text_area_compatible: bool = field(init=False, repr=False, compare=False)
     requires_grid_cells: bool = field(init=False, repr=False, compare=False)
     current_item_count: int = field(init=False, repr=False, compare=False)
@@ -429,6 +436,7 @@ class SemanticTextContent:
             ("primary_offset", 0, UINT32_MAX),
             ("anchor_key", 0, UINT64_MAX),
             ("anchor_offset", 0, UINT32_MAX),
+            ("gutter_cols", 0, UINT16_MAX),
         ):
             object.__setattr__(
                 self,
@@ -453,6 +461,11 @@ class SemanticTextContent:
             raise ValueError("flags contain reserved semantic content bits")
         if flags & _DIRECTION_BITS == _DIRECTION_BITS:
             raise ValueError("flags name both LTR and RTL")
+        if flags & SemanticContentFlag.LINE_NUMBERS:
+            if not self.gutter_cols:
+                raise ValueError("LINE_NUMBERS requires positive gutter_cols")
+        elif self.gutter_cols:
+            raise ValueError("gutter_cols must be zero unless LINE_NUMBERS is set")
         object.__setattr__(self, "flags", flags)
 
         items = tuple(self.items)
@@ -561,7 +574,7 @@ def encode_semantic_text_content(content: SemanticTextContent) -> bytes:
         0,
         SEMANTIC_TEXT_TAG,
         SEMANTIC_TEXT_VERSION,
-        0,
+        content.gutter_cols,
         content.content_revision,
         content.rows,
         content.columns,
@@ -622,7 +635,7 @@ def decode_semantic_text_content(payload) -> SemanticTextContent:
     (
         tag,
         version,
-        reserved0,
+        gutter_cols,
         revision,
         rows,
         columns,
@@ -647,11 +660,6 @@ def decode_semantic_text_content(payload) -> SemanticTextContent:
             SemanticContentErrorCode.ENUM,
             f"semantic text content version {version} is not canonical",
         )
-    if reserved0:
-        raise SemanticContentError(
-            SemanticContentErrorCode.RESERVED,
-            "semantic text content reserved field is nonzero",
-        )
     if flags & ~int(SEMANTIC_CONTENT_FLAG_MASK):
         raise SemanticContentError(
             SemanticContentErrorCode.RESERVED,
@@ -661,6 +669,16 @@ def decode_semantic_text_content(payload) -> SemanticTextContent:
         raise SemanticContentError(
             SemanticContentErrorCode.ENUM,
             "semantic text content direction 3 is invalid",
+        )
+    if not (flags & int(SemanticContentFlag.LINE_NUMBERS)) and gutter_cols:
+        raise SemanticContentError(
+            SemanticContentErrorCode.RESERVED,
+            "semantic text content gutter_cols is nonzero without LINE_NUMBERS",
+        )
+    if (flags & int(SemanticContentFlag.LINE_NUMBERS)) and not gutter_cols:
+        raise SemanticContentError(
+            SemanticContentErrorCode.CONSISTENCY,
+            "semantic text content LINE_NUMBERS requires positive gutter_cols",
         )
     if item_count > (len(raw) - _CONTENT_HEADER.size) // _ITEM_HEADER.size:
         raise SemanticContentError(
@@ -777,6 +795,7 @@ def decode_semantic_text_content(payload) -> SemanticTextContent:
             anchor_key=anchor_key,
             anchor_offset=anchor_offset,
             items=tuple(items),
+            gutter_cols=gutter_cols,
         )
     except (TypeError, ValueError) as exc:
         raise SemanticContentError(
