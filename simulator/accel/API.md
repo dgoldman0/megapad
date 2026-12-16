@@ -3,7 +3,7 @@
 The extension and its Python owner are built from the same checkout and use
 one current internal interface. Rebuild the extension after changing this
 boundary with `python setup_simulator_accel.py build_ext --inplace --force`.
-The extension exports `SEMANTIC_API_VERSION = 19`; its Python owner checks this
+The extension exports `SEMANTIC_API_VERSION = 20`; its Python owner checks this
 version before admission. An explicit native request rejects older builds;
 automatic selection keeps the reference executor and the Python dictionary
 when the version mismatches. The simulator's CRC and storage services are
@@ -471,6 +471,23 @@ pushes and pops change during a run. A transfer may create guest pages, so
 the run then forgets the pages it found absent; a page that exists keeps
 its bytes where they are. A subclass of the service or of the spinlock bank
 runs its own Python, so the executor leaves those words to Python.
+
+## Field raw multiply words
+
+`OP_FIELD_MUL_RAW` (`FMUL-RAW`) and `OP_FIELD_MUL_ADD_RAW` (`FMUL-ADD-RAW`)
+perform 256×256→512 raw multiplication and wrapped 512-bit multiply-accumulate
+directly over ordinary guest memory when `run(..., field_raw=True)` admits
+them. Before entering `run`, Python copies the active core's `previous_low`
+and `previous_high` four-limb state via `set_field_raw(prev_lo, prev_hi)`.
+Each instruction preflights all four 32-byte spans (`a`, `b`, `hi`, `lo`) before
+any side effect, declining to Python on unmapped, wrapping, return-stack, or
+unallocated sparse-write spans, and writes `hi` before `lo` so overlapping
+spans match `HostedFieldALUService`. When `tile_state` is also active, the
+instruction updates `tile_source0` (`TSRC0`) and `tile_destination` (`TDST`)
+in place so chronological ordering with native tile words is preserved. After
+`run`, `take_field_raw()` returns `None` if neither instruction executed, or
+`(acc0..3, prev_hi0..3, operand_address, result_address)` to settle back into
+`HostedFieldALUService`.
 
 ## TACC words
 

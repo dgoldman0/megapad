@@ -629,3 +629,257 @@ def test_service_reset_clears_all_per_core_field_state() -> None:
         assert service.previous_low(core_id) == 0
         assert service.previous_high(core_id) == 0
         assert service.zero_flag(core_id) is False
+
+
+def _field_snapshot(runtime: MegaForthRuntime, core_id: int = 0) -> tuple:
+    f = runtime.field
+    return (
+        f.accumulator_words(core_id),
+        f.previous_low(core_id),
+        f.previous_high(core_id),
+        f.operand_address(core_id),
+        f.result_address(core_id),
+    )
+
+
+def test_native_field_raw_matches_python_across_chains_overlaps_and_wraparound() -> None:
+    def run_case(backend: str):
+        memory = create_address_space(external_size=0x4000)
+        runtime = MegaForthRuntime(memory=memory, execution_backend=backend)
+        base = EXTERNAL_BASE + 0x100
+        a1 = base + 0x00
+        b1 = base + 0x20
+        a2 = base + 0x40
+        b2 = base + 0x60
+        lo = base + 0x80
+        hi = base + 0xA0
+        ov = base + 0x100
+        # Back every target page so sparse writes stay on the native path.
+        memory.fill(base, 0x200, 0)
+        _write_u256(runtime, a1, FIELD_MASK)
+        _write_u256(runtime, b1, FIELD_MASK)
+        _write_u256(runtime, a2, (1 << 255) + 0x0123456789ABCDEF)
+        _write_u256(runtime, b2, FIELD_MASK - 17)
+        runtime.evaluate(
+            (
+                f": run-raw "
+                f"  {a1} {b1} {lo} {hi} FMUL-RAW "
+                f"  {a2} {b2} {lo} {hi} FMUL-ADD-RAW "
+                f"  {a1} {b1} {lo} {hi} FMUL-ADD-RAW "
+                # Overlapping destinations: lo == hi (low must overwrite high)
+                f"  {a2} {b2} {ov} {ov} FMUL-RAW "
+                # Partial overlap: lo starts 16 bytes inside hi
+                f"  {a1} {b2} {ov + 0x50} {ov + 0x40} FMUL-ADD-RAW "
+                # Input/output aliasing: a == lo, b == hi
+                f"  {a2} {b2} {a2} {b2} FMUL-ADD-RAW ;\n"
+            ).encode("ascii"),
+            source_name="native_field_raw",
+            step_budget=500_000,
+        )
+        if backend == "native":
+            runtime._native_execution.profile_enabled = True
+        before_steps = runtime.diagnostics.semantic_cycles
+        runtime.execute("run-raw", step_budget=500_000)
+        steps = runtime.diagnostics.semantic_cycles - before_steps
+        mem_snap = memory.read_bytes(base, 0x200)
+        field_snap = _field_snapshot(runtime)
+        exits = (
+            dict(runtime._native_execution.exit_counts)
+            if backend == "native"
+            else None
+        )
+        planned = (
+            runtime._native_execution._field_raw_planned
+            if backend == "native"
+            else None
+        )
+        return steps, mem_snap, field_snap, exits, planned
+
+    py_steps, py_mem, py_field, _, _ = run_case("python")
+    nat_steps, nat_mem, nat_field, exits, planned = run_case("native")
+    assert planned is True
+    assert not any("FMUL-RAW" in k or "FMUL-ADD-RAW" in k for k in exits), exits
+    assert nat_steps == py_steps
+    assert nat_mem == py_mem
+    assert nat_field == py_field
+
+
+def test_native_field_raw_interleaves_with_tile_registers_in_exact_order() -> None:
+    def run_case(backend: str):
+        memory = create_address_space(external_size=0x2000)
+        runtime = MegaForthRuntime(memory=memory, execution_backend=backend)
+        base = EXTERNAL_BASE + 0x100
+        a = base + 0x00
+        b = base + 0x20
+        lo = base + 0x40
+        hi = base + 0x60
+        t0 = base + 0x100
+        t1 = base + 0x140
+        td = base + 0x180
+        memory.fill(base, 0x300, 0)
+        _write_u256(runtime, a, 0x112233445566778899AABBCCDDEEFF01)
+        _write_u256(runtime, b, 0xCAFEBABE00112233445566778899AABB)
+        memory.write_bytes(t0, bytes(range(64)))
+        memory.write_bytes(t1, bytes([3] * 64))
+        runtime.evaluate(
+            (
+                f": interleave "
+                # Tile sets TSRC0/TDST, then FMUL-RAW overwrites both
+                f"  0 TMODE! {t0} TSRC0! {t1} TSRC1! {td} TDST! TADD "
+                f"  {a} {b} {lo} {hi} FMUL-RAW "
+                # Tile restores TSRC0/TDST after FMUL-RAW and runs again
+                f"  {t0} TSRC0! {td} TDST! TADD "
+                f"  {a} {b} {lo} {hi} FMUL-ADD-RAW "
+                f"  {t0 + 64} TSRC0! ;\n"
+            ).encode("ascii"),
+            source_name="field_tile_interleave",
+            step_budget=500_000,
+        )
+        runtime.execute("interleave", step_budget=500_000)
+        return (
+            memory.read_bytes(base, 0x300),
+            _field_snapshot(runtime),
+            runtime.tile.source0,
+            runtime.tile.destination,
+        )
+
+    assert run_case("native") == run_case("python")
+
+
+def test_native_field_raw_declines_cleanly_on_faults_sparse_pages_and_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Mid-interval FMUL-RAW followed by faulting FMUL-RAW must settle the
+    # first op's registers before Python executes and raises on the second.
+    def run_fault(backend: str):
+        memory = create_address_space(external_size=0x200)
+        runtime = MegaForthRuntime(memory=memory, execution_backend=backend)
+        base = EXTERNAL_BASE + 0x00
+        a = base + 0x00
+        b = base + 0x20
+        lo = base + 0x40
+        hi = base + 0x60
+        bad_lo = EXTERNAL_BASE + 0x1F0
+        memory.fill(base, 0x100, 0)
+        _write_u256(runtime, a, 0x123456789ABCDEF)
+        _write_u256(runtime, b, FIELD_MASK)
+        runtime.evaluate(
+            f": two {a} {b} {lo} {hi} FMUL-RAW {a} {b} {bad_lo} {hi} FMUL-ADD-RAW ;\n".encode(),
+            source_name="field_fault",
+            step_budget=500_000,
+        )
+        with pytest.raises(UnmappedAddressError):
+            runtime.execute("two", step_budget=500_000)
+        return (
+            memory.read_bytes(base, 0x200),
+            _field_snapshot(runtime),
+        )
+
+    assert run_fault("native") == run_fault("python")
+
+    # Return-stack overlap and unallocated sparse write page both fall back
+    # cleanly to Python with identical results.
+    def run_sparse_and_rstack(backend: str):
+        memory = create_address_space(external_size=0x4000)
+        runtime = MegaForthRuntime(memory=memory, execution_backend=backend)
+        a = EXTERNAL_BASE + 0x00
+        b = EXTERNAL_BASE + 0x20
+        # Leave page at EXTERNAL_BASE + 0x2000 unallocated so write triggers fallback.
+        lo = EXTERNAL_BASE + 0x2000
+        hi = EXTERNAL_BASE + 0x2020
+        _write_u256(runtime, a, 999999937)
+        _write_u256(runtime, b, 1000000007)
+        runtime.evaluate(
+            f": sparse {a} {b} {lo} {hi} FMUL-RAW {a} {b} {lo} {hi} FMUL-ADD-RAW ;\n".encode(),
+            source_name="field_sparse",
+            step_budget=500_000,
+        )
+        runtime.execute("sparse", step_budget=500_000)
+        return (
+            _read_u256(runtime, lo),
+            _read_u256(runtime, hi),
+            _field_snapshot(runtime),
+        )
+
+    assert run_sparse_and_rstack("native") == run_sparse_and_rstack("python")
+
+    # Monkeypatching HostedFieldALUService declines native FMUL-RAW.
+    memory = create_address_space(external_size=0x1000)
+    runtime = MegaForthRuntime(memory=memory, execution_backend="native")
+    base = EXTERNAL_BASE
+    memory.fill(base, 0x100, 0)
+    _write_u256(runtime, base, 7)
+    _write_u256(runtime, base + 0x20, 11)
+    calls = []
+    original = HostedFieldALUService.multiply_raw
+
+    def spy(self, core_id, mem):
+        calls.append(core_id)
+        return original(self, core_id, mem)
+
+    monkeypatch.setattr(HostedFieldALUService, "multiply_raw", spy)
+    runtime.evaluate(
+        f": hooked {base} {base + 0x20} {base + 0x40} {base + 0x60} FMUL-RAW ;\n".encode(),
+        source_name="field_hooked",
+        step_budget=500_000,
+    )
+    runtime.execute("hooked", step_budget=500_000)
+    assert calls == [0]
+    assert _read_u256(runtime, base + 0x40) == 77
+
+    # Wrapping address (2^64 - 16) falls back cleanly and raises UnmappedAddressError.
+    wrap_mem = create_address_space(external_size=0x1000)
+    wrap_rt = MegaForthRuntime(memory=wrap_mem, execution_backend="native")
+    wrap_mem.fill(EXTERNAL_BASE, 0x100, 0)
+    _write_u256(wrap_rt, EXTERNAL_BASE, 5)
+    _write_u256(wrap_rt, EXTERNAL_BASE + 0x20, 9)
+    wrap_addr = (1 << 64) - 16
+    wrap_rt.evaluate(
+        f": wrap {EXTERNAL_BASE} {EXTERNAL_BASE + 0x20} {wrap_addr} {EXTERNAL_BASE + 0x60} FMUL-RAW ;\n".encode(),
+        source_name="field_wrap",
+        step_budget=500_000,
+    )
+    with pytest.raises(UnmappedAddressError):
+        wrap_rt.execute("wrap", step_budget=500_000)
+    assert wrap_rt.field.previous_low(0) == 45
+    assert wrap_rt.field.previous_high(0) == 0
+
+
+def test_native_field_raw_isolated_across_cores() -> None:
+    from simulator.platform import Topology
+
+    def run_case(backend: str):
+        memory = create_address_space(
+            topology=Topology(full_cores=2), external_size=0x2000
+        )
+        runtime = MegaForthRuntime(
+            memory=memory, execution_backend=backend, turn_quantum_steps=300
+        )
+        base = EXTERNAL_BASE + 0x100
+        memory.fill(base, 0x200, 0)
+        _write_u256(runtime, base + 0x00, 123456789)
+        _write_u256(runtime, base + 0x20, 987654321)
+        _write_u256(runtime, base + 0x40, FIELD_MASK - 3)
+        _write_u256(runtime, base + 0x60, FIELD_MASK - 5)
+        runtime.evaluate(
+            (
+                f": burn 600 0 DO LOOP ;\n"
+                f": c0-step {base + 0x00} {base + 0x20} {base + 0x80} {base + 0xA0} FMUL-RAW "
+                f"  burn {base + 0x00} {base + 0x20} {base + 0x80} {base + 0xA0} FMUL-ADD-RAW ;\n"
+                f": c1-step {base + 0x40} {base + 0x60} {base + 0xC0} {base + 0xE0} FMUL-RAW "
+                f"  burn {base + 0x40} {base + 0x60} {base + 0xC0} {base + 0xE0} FMUL-ADD-RAW ;\n"
+                f": both ['] c1-step 1 WAKE-CORE c0-step BEGIN 1 CORE-STATUS 0= UNTIL ;\n"
+            ).encode("ascii"),
+            source_name="field_multicore",
+            step_budget=2_000_000,
+        )
+        runtime.execute("both", step_budget=2_000_000)
+        return (
+            memory.read_bytes(base, 0x200),
+            _field_snapshot(runtime, 0),
+            _field_snapshot(runtime, 1),
+        )
+
+    assert run_case("native") == run_case("python")
+
+

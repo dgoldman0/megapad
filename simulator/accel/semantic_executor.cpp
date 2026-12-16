@@ -82,6 +82,8 @@ enum Opcode : uint32_t {
     OP_COREID,
     // TASK-ID: the task slot core 0 runs (set_task), 0 on the other cores.
     OP_TASK_ID,
+    // Raw 256x256->512 Field-ALU words (FMUL-RAW, FMUL-ADD-RAW).
+    OP_FIELD_MUL_RAW, OP_FIELD_MUL_ADD_RAW,
     // One past the last operation; not one itself.
     OPCODE_LIMIT,
 };
@@ -618,6 +620,8 @@ struct RunState {
     // Whether this run admits the disk words: the runtime still keeps the
     // storage services, memory and spinlock bank the program was bound to.
     bool disk = false;
+    // Whether this run admits FMUL-RAW and FMUL-ADD-RAW.
+    bool field_raw = false;
     Cell pointer_captures = 0;
     // The step allowance, and the cost of the operation being executed, for
     // callbacks that run inline within one operation.
@@ -1117,6 +1121,22 @@ public:
     // The CRC service the runtime's CRC words use, or None to leave the
     // words to Python. A run admits them only when its owner says the
     // runtime still keeps this service.
+    void set_field_raw(const std::array<Cell, 4>& prev_lo,
+                       const std::array<Cell, 4>& prev_hi) {
+        field_prev_lo_ = prev_lo;
+        field_prev_hi_ = prev_hi;
+        field_raw_dirty_ = false;
+    }
+
+    py::object take_field_raw() {
+        if (!field_raw_dirty_) return py::none();
+        field_raw_dirty_ = false;
+        return py::make_tuple(
+            field_acc_[0], field_acc_[1], field_acc_[2], field_acc_[3],
+            field_prev_hi_[0], field_prev_hi_[1], field_prev_hi_[2], field_prev_hi_[3],
+            field_operand_address_, field_result_address_);
+    }
+
     void bind_crc(py::object service) {
         megapad::crc_service::Service* bound = nullptr;
         if (!service.is_none())
@@ -1245,7 +1265,9 @@ public:
     py::tuple run(Cell xt, Cell ip, const std::array<Cell, 3>& data_state,
                   const py::tuple& return_state, const py::dict& continuations,
                   Cell remaining_steps, Cell fpcsr, Cell machine_allowance,
-                  const py::object& tile_state, bool crc, bool disk) {
+                  const py::object& tile_state, bool crc, bool disk,
+                  bool field_raw) {
+        field_raw_dirty_ = false;
         if (return_state.size() != 4)
             throw py::value_error("return state must contain four cells");
         RunState state{xt, ip, 0,
@@ -1274,6 +1296,7 @@ public:
         }
         state.crc = crc && crc_ != nullptr;
         state.disk = disk && !disks_.empty();
+        state.field_raw = field_raw;
         if (!state.data.valid() || !state.returns.valid() ||
             !(state.data.empty <= state.returns.floor ||
               state.returns.empty <= state.data.floor))
@@ -2444,6 +2467,8 @@ private:
             return s.crc && execute_crc(opcode, s, stack);
         case OP_DISK_VALUE: case OP_DISK_TRANSFER: case OP_DISK_FLUSH:
             return s.disk && execute_disk(operation, path.memory, s, stack);
+        case OP_FIELD_MUL_RAW: case OP_FIELD_MUL_ADD_RAW:
+            return s.field_raw && execute_field_raw(opcode, path.memory, s, stack);
         default:
             return false;
         }
@@ -2560,6 +2585,89 @@ private:
         default: return false;
         }
         stack.commit();
+        ++s.ip;
+        return true;
+    }
+
+    // Raw 256x256->512 Field-ALU multiply and multiply-accumulate
+    // (FMUL-RAW, FMUL-ADD-RAW). Preflights all four 32-byte ordinary spans
+    // before mutating stack, registers, or memory; writes high before low
+    // to match HostedFieldALUService on overlapping spans.
+    [[gnu::noinline]] bool execute_field_raw(uint32_t opcode, MemoryRun& memory,
+                                             RunState& s, StackOperation& stack) {
+        if (!stack.inputs(4) || !stack.outputs(0)) return false;
+        const Cell high_address = stack.values[0];
+        const Cell low_address = stack.values[1];
+        const Cell operand_address = stack.values[2];
+        const Cell acc_address = stack.values[3];
+        ByteSpan a_span, b_span, hi_span, lo_span;
+        if (!memory.resolve_bytes(acc_address, 32, false, a_span) ||
+            !memory.resolve_bytes(operand_address, 32, false, b_span) ||
+            !memory.resolve_bytes(high_address, 32, true, hi_span) ||
+            !memory.resolve_bytes(low_address, 32, true, lo_span))
+            return false;
+        std::array<uint8_t, 32> a_bytes{}, b_bytes{};
+        a_span.read_into(a_bytes.data());
+        b_span.read_into(b_bytes.data());
+        auto load_le64 = [](const uint8_t* p) noexcept -> Cell {
+            Cell value = 0;
+            for (int i = 7; i >= 0; --i) value = (value << 8) | p[i];
+            return value;
+        };
+        auto store_le64 = [](uint8_t* p, Cell value) noexcept {
+            for (int i = 0; i < 8; ++i) {
+                p[i] = static_cast<uint8_t>(value & 0xFFu);
+                value >>= 8;
+            }
+        };
+        Cell a[4], b[4], out[8];
+        for (int i = 0; i < 4; ++i) {
+            a[i] = load_le64(a_bytes.data() + i * 8);
+            b[i] = load_le64(b_bytes.data() + i * 8);
+        }
+        if (opcode == OP_FIELD_MUL_ADD_RAW) {
+            for (int i = 0; i < 4; ++i) {
+                out[i] = field_prev_lo_[i];
+                out[i + 4] = field_prev_hi_[i];
+            }
+        } else {
+            for (int i = 0; i < 8; ++i) out[i] = 0;
+        }
+        for (int i = 0; i < 4; ++i) {
+            unsigned __int128 carry = 0;
+            const unsigned __int128 ai = a[i];
+            for (int j = 0; j < 4; ++j) {
+                const unsigned __int128 sum =
+                    ai * static_cast<unsigned __int128>(b[j]) +
+                    static_cast<unsigned __int128>(out[i + j]) + carry;
+                out[i + j] = static_cast<Cell>(sum);
+                carry = sum >> 64;
+            }
+            for (int k = i + 4; k < 8 && carry != 0; ++k) {
+                const unsigned __int128 sum =
+                    static_cast<unsigned __int128>(out[k]) + carry;
+                out[k] = static_cast<Cell>(sum);
+                carry = sum >> 64;
+            }
+        }
+        std::array<uint8_t, 32> hi_bytes{}, lo_bytes{};
+        for (int i = 0; i < 4; ++i) {
+            store_le64(lo_bytes.data() + i * 8, out[i]);
+            store_le64(hi_bytes.data() + i * 8, out[i + 4]);
+            field_acc_[i] = out[i];
+            field_prev_lo_[i] = out[i];
+            field_prev_hi_[i] = out[i + 4];
+        }
+        field_operand_address_ = operand_address;
+        field_result_address_ = high_address;
+        field_raw_dirty_ = true;
+        if (s.tile) {
+            s.tile_source0 = operand_address;
+            s.tile_destination = high_address;
+        }
+        stack.commit();
+        hi_span.write_from(hi_bytes.data());
+        lo_span.write_from(lo_bytes.data());
         ++s.ip;
         return true;
     }
@@ -2683,6 +2791,12 @@ private:
     py::object routine_entry_;
     std::vector<NativeRoutine> routines_;
     std::deque<DoesEntry> does_;
+    std::array<Cell, 4> field_acc_{};
+    std::array<Cell, 4> field_prev_lo_{};
+    std::array<Cell, 4> field_prev_hi_{};
+    Cell field_operand_address_ = 0;
+    Cell field_result_address_ = 0;
+    bool field_raw_dirty_ = false;
 };
 }  // namespace
 
@@ -2698,7 +2812,7 @@ PYBIND11_MODULE(_megaforth_native, module) {
     megapad::platform::register_bindings(module);
     megapad::dictionary::register_bindings(module);
     megapad::walker::register_bindings(module);
-    module.attr("SEMANTIC_API_VERSION") = 19;
+    module.attr("SEMANTIC_API_VERSION") = 20;
     module.attr("MACHINE_STOPPED_CALL") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_CALL));
     module.attr("MACHINE_STOPPED_RESUME") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_RESUME));
     module.attr("MACHINE_CALLBACK") = py::int_(static_cast<uint32_t>(MACHINE_CALLBACK));
@@ -2716,6 +2830,9 @@ PYBIND11_MODULE(_megaforth_native, module) {
         .def_property_readonly("direct_steps", &NativeProgram::direct_steps)
         .def("bind_tile_guard", &NativeProgram::bind_tile_guard, py::arg("guard"))
         .def("bind_crc", &NativeProgram::bind_crc, py::arg("service"))
+        .def("set_field_raw", &NativeProgram::set_field_raw, py::arg("prev_lo"),
+             py::arg("prev_hi"))
+        .def("take_field_raw", &NativeProgram::take_field_raw)
         .def("set_core", &NativeProgram::set_core, py::arg("core"))
         .def_property_readonly("core", &NativeProgram::core)
         .def("set_task", &NativeProgram::set_task, py::arg("task"))
@@ -2729,7 +2846,7 @@ PYBIND11_MODULE(_megaforth_native, module) {
              py::arg("continuations"), py::arg("remaining_steps"),
              py::arg("fpcsr") = 0, py::arg("machine_allowance") = 0,
              py::arg("tile_state") = py::none(), py::arg("crc") = false,
-             py::arg("disk") = false)
+             py::arg("disk") = false, py::arg("field_raw") = false)
         .def("bind_routines", &NativeProgram::bind_routines, py::arg("entry"))
         .def("set_routine", &NativeProgram::set_routine, py::arg("index"), py::arg("image"),
              py::arg("inputs"), py::arg("outputs"), py::arg("rules"), py::arg("sites"))
@@ -2756,6 +2873,7 @@ PYBIND11_MODULE(_megaforth_native, module) {
     EXPORT_OPCODE(OP_CRC_RAW_FINAL_FETCH); EXPORT_OPCODE(OP_CRC_FINAL_FETCH);
     EXPORT_OPCODE(OP_DISK_VALUE); EXPORT_OPCODE(OP_DISK_TRANSFER);
     EXPORT_OPCODE(OP_DISK_FLUSH);
+    EXPORT_OPCODE(OP_FIELD_MUL_RAW); EXPORT_OPCODE(OP_FIELD_MUL_ADD_RAW);
     module.attr("DISK_UNIT") = py::int_(static_cast<uint32_t>(DISK_UNIT));
     module.attr("DISK_GENERATION") = py::int_(static_cast<uint32_t>(DISK_GENERATION));
     module.attr("DISK_WRITE") = py::int_(static_cast<uint32_t>(DISK_WRITE));

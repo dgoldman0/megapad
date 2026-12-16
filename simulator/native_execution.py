@@ -11,6 +11,8 @@ import os
 from time import perf_counter_ns
 
 from shared import scalar_fp
+from shared.cells import MASK64
+from simulator import field as field_service
 from simulator import ir
 from simulator import runtime as rt
 from simulator import storage
@@ -28,7 +30,26 @@ from simulator.timer import HostedTimerService
 # span a native session's quantum already runs without returning. At 8,192
 # steps the return itself was a fifth to a third of a compute-bound run.
 UNQUANTIZED_NATIVE_INTERVAL_STEPS = 65536
-SEMANTIC_API_VERSION = 19
+SEMANTIC_API_VERSION = 20
+
+_REFERENCE_FIELD_RAW_METHODS = tuple(
+    (name, vars(field_service.HostedFieldALUService)[name])
+    for name in (
+        "load_accumulator",
+        "store_accumulator",
+        "set_operand_address",
+        "set_result_address",
+        "multiply_raw",
+        "multiply_add_raw",
+        "_state",
+        "_cell",
+        "_memory",
+        "_read_operand",
+        "_store_high",
+        "_accumulator_value",
+        "_replace_accumulator",
+    )
+)
 
 
 def load_native_extension(*, required: bool):
@@ -208,6 +229,18 @@ class NativeExecutor:
             if admit_core and isinstance(word.implementation, rt.PrimitiveDefinition)
             and word.name in crc_operations
         }
+        self.field = runtime.field
+        field_raw_operations = {
+            b"FMUL-RAW": extension.OP_FIELD_MUL_RAW,
+            b"FMUL-ADD-RAW": extension.OP_FIELD_MUL_ADD_RAW,
+        }
+        self.field_raw_primitives = {
+            word.xt: (word, (field_raw_operations[word.name], 0, 0))
+            for word in runtime.dictionary.words
+            if admit_core and isinstance(word.implementation, rt.PrimitiveDefinition)
+            and word.name in field_raw_operations
+        }
+        self._field_raw_planned = False
         # The original BIOS evaluator words push their own fixed body cells,
         # bound before any source runs, so a compiled call is a constant push.
         self.cell_primitives = {}
@@ -285,6 +318,7 @@ class NativeExecutor:
         self.entry_costs.clear()
         self.continuation_frames.clear()
         self.does_entries.clear()
+        self._field_raw_planned = False
         self.unbind_routines()
         self.generation = self.runtime.dictionary.execution_generation
 
@@ -439,6 +473,53 @@ class NativeExecutor:
                 for _ in range(operations):
                     account()
 
+    def _field_raw_state(self, tile):
+        """Core state for native FMUL-RAW/FMUL-ADD-RAW, or None to use Python."""
+
+        field = self.field
+        runtime = self.runtime
+        if (
+            not self._field_raw_planned
+            or not self.field_raw_primitives
+            or runtime.field is not field
+            or type(field) is not field_service.HostedFieldALUService
+            or vars(field) != {"_states": field._states}
+            or type(runtime).guest_identity is not rt.MegaForthRuntime.guest_identity
+            or "guest_identity" in runtime.__dict__
+            or any(
+                vars(field_service.HostedFieldALUService).get(name) is not original
+                for name, original in _REFERENCE_FIELD_RAW_METHODS
+            )
+        ):
+            return None
+        core_id = runtime.active_core
+        if not (0 <= core_id < field.core_count):
+            return None
+        if tile is not None and (
+            self.tile._registers is not field or self.tile._core_id != core_id
+        ):
+            return None
+        return field._states[core_id]
+
+    def _settle_field_raw(self, state, tile_settled):
+        """Publish raw Field-ALU register updates from a native run."""
+
+        settled = self.program.take_field_raw()
+        if settled is None:
+            return
+        (acc0, acc1, acc2, acc3, hi0, hi1, hi2, hi3,
+         operand_address, result_address) = settled
+        state.accumulator[:] = [acc0, acc1, acc2, acc3]
+        state.previous_low = (
+            acc0 | (acc1 << 64) | (acc2 << 128) | (acc3 << 192)
+        )
+        state.previous_high = (
+            hi0 | (hi1 << 64) | (hi2 << 128) | (hi3 << 192)
+        )
+        if not tile_settled:
+            state.operand_address = operand_address
+            state.result_address = result_address
+
     def _admitted_context(self, context, meter):
         runtime = self.runtime
         callback = meter._on_tick
@@ -524,6 +605,10 @@ class NativeExecutor:
             disk = self.disk_primitives.get(target.xt)
             if disk is not None and disk[0] is target:
                 return disk[1], None
+            field_raw = self.field_raw_primitives.get(target.xt)
+            if field_raw is not None and field_raw[0] is target:
+                self._field_raw_planned = True
+                return field_raw[1], None
             cell = self.cell_primitives.get(target.xt)
             if cell is not None and cell[0] is target:
                 return cell[1], None
@@ -630,6 +715,16 @@ class NativeExecutor:
         disks = self.disks
         disk = (bool(self.disk_primitives) and runtime.storage_units is disks
                 and runtime.storage is disks[0] and runtime.spinlocks is self.disk_locks)
+        field_raw_state = self._field_raw_state(tile)
+        if field_raw_state is not None:
+            prev_lo = field_raw_state.previous_low
+            prev_hi = field_raw_state.previous_high
+            self.program.set_field_raw(
+                (prev_lo & MASK64, (prev_lo >> 64) & MASK64,
+                 (prev_lo >> 128) & MASK64, (prev_lo >> 192) & MASK64),
+                (prev_hi & MASK64, (prev_hi >> 64) & MASK64,
+                 (prev_hi >> 128) & MASK64, (prev_hi >> 192) & MASK64),
+            )
         started = perf_counter_ns() if self.profile_enabled else 0
         result = self.program.run(
             current.xt, ip,
@@ -643,6 +738,7 @@ class NativeExecutor:
             tile,
             crc,
             disk,
+            field_raw_state is not None,
         )
         (xt, resumed_ip, steps, data_pointer, return_pointer, cookie,
          updates, pointer_captures, fpcsr, machine, tile_result,
@@ -652,6 +748,8 @@ class NativeExecutor:
         self.scalar_float._fpcsr = fpcsr
         if tile is not None:
             self._settle_tile(tile_result)
+        if field_raw_state is not None:
+            self._settle_field_raw(field_raw_state, tile is not None)
         if self.profile_enabled:
             self.native_run_ns += perf_counter_ns() - started
             self._profile_exit(xt, resumed_ip, steps, allowance)
