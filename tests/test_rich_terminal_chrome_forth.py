@@ -48,11 +48,17 @@ class TestChromeForth(_KDOSTestBase):
             0x0102030405060708, 0x1112131415161718, 0x2122232425262729,
             13, 1, 2, 0x6162636465666768, 0, 10, 1, 1, 18,
         )
+        reg_ground = struct.pack(
+            "<QQQiiIIIIIIiI",
+            0x0102030405060708, 0x1112131415161718, 1,
+            0, 0, 40, 20, 0, 0, 0, 0, -4, 0x09,
+        )
         frames = (
             (RetainedMessageType.OBJECT_DEFINE, sb_prefix + struct.pack("<IHHIIII", SCROLLBAR_BODY_TAG, 1, 0x02, 80, 15, 18, 0)),
             (RetainedMessageType.OBJECT_REPLACE, sb_prefix + struct.pack("<IHHIIII", SCROLLBAR_BODY_TAG, 1, 0x01, 10, 0, 18, 0)),
             (RetainedMessageType.OBJECT_DEFINE, dv_prefix + struct.pack("<IHHQ", DIVIDER_BODY_TAG, 1, 0x00, 0)),
             (RetainedMessageType.OBJECT_REPLACE, dv_prefix + struct.pack("<IHHQ", DIVIDER_BODY_TAG, 1, 0x03, 0)),
+            (RetainedMessageType.REGION_DEFINE, reg_ground),
         )
         expected = b"".join(
             encode_frame(Frame(msg, 0x4142434445464748, seq, 9, payload), max_payload=128)
@@ -95,18 +101,21 @@ class TestChromeForth(_KDOSTestBase):
             # Feature absent -> PT-S-UNSUPPORTED (5)
             "  1 CH-FEAT! CH-SB-BASE 0 80 0 18 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-DV-BASE 0 CH-S PT-DIVIDER-DEFINE CH-ST!",
+            "  0x0102030405060708 0x1112131415161718 1 0 0 40 20 0 0 0 0 -4 1 PT-REGION-F-GROUND OR CH-S PT-REGION-DEFINE CH-ST!",
             "  0x40001 CH-FEAT!",
-            # Invalid args -> PT-S-INVALID (2)
+            # Invalid args -> PT-S-INVALID (3)
             "  CH-SB-BASE 4 80 0 18 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-SB-BASE 0 80 63 18 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-SB-BASE 0 80 0 0 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-SB-BASE 0 10 1 18 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-DV-BASE 4 CH-S PT-DIVIDER-DEFINE CH-ST!",
-            # Four valid frames -> PT-S-OK (0)
+            "  0x0102030405060708 0x1112131415161718 1 0 0 40 20 0 0 0 0 -4 0x11 CH-S PT-REGION-DEFINE CH-ST!",
+            # Five valid frames -> PT-S-OK (0)
             "  CH-SB-BASE PT-SCROLLBAR-FOCUSED 80 15 18 CH-S PT-SCROLLBAR-DEFINE CH-ST!",
             "  CH-SB-BASE PT-SCROLLBAR-HORIZONTAL 10 0 18 CH-S PT-SCROLLBAR-REPLACE CH-ST!",
             "  CH-DV-BASE 0 CH-S PT-DIVIDER-DEFINE CH-ST!",
             "  CH-DV-BASE PT-DIVIDER-HORIZONTAL PT-DIVIDER-EMPHASIZED OR CH-S PT-DIVIDER-REPLACE CH-ST!",
+            "  0x0102030405060708 0x1112131415161718 1 0 0 40 20 0 0 0 0 -4 1 PT-REGION-F-GROUND OR CH-S PT-REGION-DEFINE CH-ST!",
             "  31 EMIT TX-FLUSH",
             '  ." [CH" CH-I @ 0 ?DO 32 EMIT CH-STATUSES I 8 * + @ . LOOP ." ]" CR TX-FLUSH ;',
             "CH-RUN BYE",
@@ -138,5 +147,5 @@ class TestChromeForth(_KDOSTestBase):
         match = re.search(r"\[CH\s+([0-9\s-]+)\]", tail)
         assert match, tail
         statuses = [int(tok) for tok in match.group(1).split()]
-        # PT-INIT(0), 2 unsupported(4), 5 invalid(3), 4 valid(0)
-        assert statuses == [0, 4, 4, 3, 3, 3, 3, 3, 0, 0, 0, 0]
+        # PT-INIT(0), 2 unsupported(4), 1 invalid(3, region without CHROME), 6 invalid(3), 5 valid(0)
+        assert statuses == [0, 4, 4, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0]

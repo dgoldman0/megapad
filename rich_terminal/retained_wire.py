@@ -1053,7 +1053,7 @@ class RegionWireDefinition:
             ("clip_cols", 0, UINT32_MAX),
             ("clip_rows", 0, UINT32_MAX),
             ("z_order", -(1 << 31), (1 << 31) - 1),
-            ("flags", 0, 0x7),
+            ("flags", 0, 0xF),
         ):
             object.__setattr__(
                 self,
@@ -1082,6 +1082,10 @@ class RegionWireDefinition:
     @property
     def modal(self) -> bool:
         return bool(self.flags & 0x4)
+
+    @property
+    def ground(self) -> bool:
+        return bool(self.flags & 0x8)
 
 
 ObjectWireBody = (
@@ -1850,7 +1854,7 @@ def encode_region_definition(definition: RegionWireDefinition) -> bytes:
 def decode_region_definition(payload) -> RegionWireDefinition:
     raw = _payload(payload, _REGION_DEFINITION.size, "REGION definition")
     values = _REGION_DEFINITION.unpack(raw)
-    if values[-1] & ~0x7:
+    if values[-1] & ~0xF:
         raise RetainedWireError(
             RetainedWireErrorCode.RESERVED,
             "REGION definition flags contain reserved bits",

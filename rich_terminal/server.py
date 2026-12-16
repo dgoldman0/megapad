@@ -3093,6 +3093,7 @@ class RichTerminalCore:
                     clipped=operation.clipped,
                     geometry_generation=begin.geometry_generation,
                     modal=operation.modal,
+                    ground=operation.ground,
                 )
                 if message_type is RetainedMessageType.REGION_DEFINE:
                     model.define_region(region)

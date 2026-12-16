@@ -686,7 +686,8 @@ never destructive and default. `PT-REGION-F-MODAL` (region flag bit 2) makes
 a region a modal scope; the region writers pass flags through and the
 terminal checks them.
 
-`PT-OBJECT-SCROLLBAR` (12) and `PT-OBJECT-DIVIDER` (13) require `RET_CHROME`
+`PT-OBJECT-SCROLLBAR` (12), `PT-OBJECT-DIVIDER` (13), and region flag bit 3
+`PT-REGION-F-GROUND` (0x08, opaque look-owned surface ground) require `RET_CHROME`
 (bit 18), which `PT-RET-CHROME?` reports; discovery requires positive
 `max_objects`, an 88-byte inbound payload, and a 288-byte retained transaction.
 `PT-SCROLLBAR-DEFINE` and `PT-SCROLLBAR-REPLACE` emit the 88-byte SBR1 object

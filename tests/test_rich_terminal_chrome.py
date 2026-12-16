@@ -428,3 +428,85 @@ def test_shared_session_wire_roundtrips_scrollbar_and_divider_full_and_delta() -
     bad2["regions"][0]["draws"][0]["extra"] = 1
     with pytest.raises(ValueError):
         retained_draw_plane_from_wire(bad2)
+
+
+def test_region_ground_flag_wire_scene_view_and_partial_repaint() -> None:
+    import pygame
+    from rich_terminal.pygame_view import composite_draw_plane_result, opaque_cell_coverage
+    from rich_terminal.retained_wire import (
+        RegionWireDefinition,
+        decode_region_definition,
+        encode_region_definition,
+    )
+    from session_viewer import compose_terminal_frame_changes, compose_terminal_frame_result
+    from shared_session import retained_draw_plane_from_wire, retained_draw_plane_to_wire
+
+    # Wire: bit 3 (0x08) sets ground; bit 4 (0x10) is reserved.
+    reg_w = RegionWireDefinition(1, 1, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, 0x9)
+    assert reg_w.visible and reg_w.ground and not reg_w.clipped and not reg_w.modal
+    assert decode_region_definition(encode_region_definition(reg_w)) == reg_w
+    with pytest.raises(ValueError):
+        RegionWireDefinition(1, 1, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, 0x10)
+
+    # Scene: GROUND requires RetainedFeature.CHROME.
+    from tests.test_rich_terminal_pane_model import OWNER, begin, domain, install
+
+    clock0, _owners0, no_chrome = domain(selected_policy=_policy(features=RetainedFeature.CORE), utf8_quota=0)
+    begin(clock0, no_chrome)
+    with pytest.raises(SceneModelError) as exc:
+        no_chrome.define_region(
+            RegionDefinition(OWNER, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, True, False, 0, ground=True)
+        )
+    assert exc.value.code is SceneErrorCode.FEATURE
+
+    clock1, _owners1, scene = domain(selected_policy=_policy(features=RetainedFeature.CORE | RetainedFeature.CHROME), utf8_quota=0)
+    begin(clock1, scene)
+    scene.define_region(
+        RegionDefinition(OWNER, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, True, False, 0, ground=True)
+    )
+    install(clock1, scene, CommitDisposition.COMMIT)
+    begin(clock1, scene, 3, RetainedMode.REPLACE_CONTINUE)
+    install(clock1, scene)
+    projected = scene.state.active.owners[OWNER.owner_id].regions[1]
+    assert projected.ground is True
+
+    # Shared wire preserves ground=True and opaque_cell_coverage covers the viewport.
+    plane_ground = RetainedDrawPlane(
+        True, True, (RetainedRegionDraw(1, 1, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, False, (), ground=True),)
+    )
+    wire = retained_draw_plane_to_wire(plane_ground)
+    assert wire["regions"][0]["ground"] is True
+    assert retained_draw_plane_from_wire(json.loads(json.dumps(wire))) == plane_ground
+
+    pygame.init()
+    font = pygame.font.SysFont("monospace", 12)
+    cov = opaque_cell_coverage(pygame, plane_ground, 20, 12, 8, 12)
+    assert all(cov)
+
+    # Painting a GROUND region overwrites vivid CELL blue with the appearance surface,
+    # and toggling ground or removing a draw inside it matches full repaint bit-for-bit.
+    terminal = VirtualTerminal(20, 12)
+    terminal.write(b"\x1b[48;5;17m" + b" " * (20 * 12))
+    for appearance in (REFERENCE_APPEARANCE, FLOWING_APPEARANCE):
+        glyph_cache: dict = {}
+        expected_bg = appearance.surface if appearance.flowing else (18, 23, 31)
+        div = DividerDraw(5, 0, ObjectBounds(10, 0, 1, 12), ChromeOrientation.VERTICAL, False)
+        p1 = RetainedDrawPlane(
+            True, True, (RetainedRegionDraw(1, 1, 1, 0, 0, 20, 12, 0, 0, 0, 0, -4, False, (div,), ground=True),)
+        )
+        r1 = compose_terminal_frame_changes(
+            pygame, terminal, font, 8, 12, retained_plane=p1, show_cursor=False,
+            previous=None, appearance=appearance, glyph_cache=glyph_cache,
+        )
+        assert r1.surface.get_at((12, 12))[:3] == expected_bg
+        # Removing the divider inside the GROUND region repaints cleanly back to appearance surface.
+        inc = compose_terminal_frame_changes(
+            pygame, terminal, font, 8, 12, retained_plane=plane_ground,
+            show_cursor=False, previous=r1, appearance=appearance, glyph_cache=glyph_cache,
+        )
+        full = compose_terminal_frame_result(
+            pygame, terminal, font, 8, 12, retained_plane=plane_ground,
+            show_cursor=False, appearance=appearance,
+        )
+        assert pygame.image.tobytes(inc.surface, "RGBA") == pygame.image.tobytes(full.surface, "RGBA")
+        assert inc.surface.get_at((10 * 8 + 4, 24))[:3] == expected_bg

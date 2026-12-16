@@ -1067,8 +1067,10 @@ u32 flags
 partially or wholly outside the selected surface; exact origin-plus-extent
 addition is performed in a wider integer domain and does not impose an i32
 endpoint ceiling. Flags bit 0 is initial visibility, bit 1 enables the
-independent physical clip, and bit 2, `MODAL`, which requires `RET_DIALOGS`,
-makes the region a modal scope as described below; other bits are zero. When bit 1 is clear, all four
+independent physical clip, bit 2, `MODAL`, which requires `RET_DIALOGS`,
+makes the region a modal scope as described below, and bit 3, `GROUND`, which
+requires `RET_CHROME`, fills the region's clipped viewport with the terminal
+look's opaque surface ground before painting its draws; other bits are zero. When bit 1 is clear, all four
 clip fields are canonically zero. When bit 1 is set, the all-zero clip is the
 sole fully-clipped encoding. Otherwise both clip extents are positive, the clip
 lies within the selected surface, and it lies within the intersection of that

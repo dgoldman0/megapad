@@ -887,6 +887,7 @@ _REGION_HEADER_FIELDS = (
     "z_order",
     "clipped",
     "modal",
+    "ground",
     "inactive_controls",
 )
 _REGION_WIRE_FIELDS = _REGION_HEADER_FIELDS + ("draws",)
@@ -1574,6 +1575,7 @@ def _region_header_to_wire(region: RetainedRegionDraw) -> dict:
         "z_order": region.z_order,
         "clipped": region.clipped,
         "modal": region.modal,
+        "ground": region.ground,
         "inactive_controls": sorted(region.inactive_controls),
     }
 
@@ -2632,6 +2634,7 @@ def _region_header_from_wire(region: Mapping[str, Any], prefix: str) -> dict:
         ),
         "clipped": _wire_boolean(region["clipped"], f"{prefix} clipped"),
         "modal": _wire_boolean(region["modal"], f"{prefix} modal"),
+        "ground": _wire_boolean(region["ground"], f"{prefix} ground"),
         "inactive_controls": _inactive_controls_from_wire(
             region["inactive_controls"], f"{prefix} inactive_controls"),
     }

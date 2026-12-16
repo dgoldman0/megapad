@@ -5180,6 +5180,22 @@ def opaque_cell_coverage(
             region.logical_rows * cell_h,
         )
         viewport = None
+        if region.ground:
+            if bounds is None:
+                bounds = _FullSurfaceBounds(
+                    pygame_module, cols * cell_w, rows * cell_h
+                )
+            viewport = _region_viewport(pygame_module, bounds, region, region_rect)
+            first_col = -(-viewport.left // cell_w)
+            end_col = min(cols, viewport.right // cell_w)
+            first_row = -(-viewport.top // cell_h)
+            end_row = min(rows, viewport.bottom // cell_h)
+            if first_col < end_col and first_row < end_row:
+                span = b"\x01" * (end_col - first_col)
+                for row in range(first_row, end_row):
+                    start = row * cols + first_col
+                    covered[start : start + len(span)] = span
+            continue
         for draw in region.draws:
             if isinstance(draw, ImageDraw):
                 if not draw.backdrop:
@@ -5601,6 +5617,18 @@ def _paint_region(
     """
 
     region_rect = _region_rect(region, cell_w, cell_h)
+    if region.ground and planned.viewport is not None:
+        vp = planned.viewport
+        left = vp.left if area is None else max(vp.left, area.left)
+        top = vp.top if area is None else max(vp.top, area.top)
+        right = vp.right if area is None else min(vp.right, area.right)
+        bottom = vp.bottom if area is None else min(vp.bottom, area.bottom)
+        if left < right and top < bottom:
+            ground_rect = pygame_module.Rect(left, top, right - left, bottom - top)
+            surface.fill(
+                appearance.surface if appearance.flowing else _COLLECTION_SURFACE,
+                ground_rect,
+            )
     popups: list[_MenuPopup] = []
     owners: list[int] = []
     painted: list[list] = []

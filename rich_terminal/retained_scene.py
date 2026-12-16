@@ -392,6 +392,7 @@ class RegionDefinition:
     clipped: bool
     geometry_generation: int
     modal: bool = False
+    ground: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.owner, OwnerIdentity):
@@ -417,6 +418,7 @@ class RegionDefinition:
         object.__setattr__(self, "visible", _boolean("visible", self.visible))
         object.__setattr__(self, "clipped", _boolean("clipped", self.clipped))
         object.__setattr__(self, "modal", _boolean("modal", self.modal))
+        object.__setattr__(self, "ground", _boolean("ground", self.ground))
         clip = (self.clip_x, self.clip_y, self.clip_cols, self.clip_rows)
         if not self.clipped and any(clip):
             raise ValueError("an unclipped region must carry the zero clip rectangle")
@@ -2022,6 +2024,8 @@ class RetainedSceneModel:
     def _validate_region_policy(self, region: RegionDefinition) -> None:
         if region.modal and not self._owners.policy.features & RetainedFeature.DIALOGS:
             self._fail(SceneErrorCode.FEATURE, "a MODAL region requires DIALOGS")
+        if region.ground and not self._owners.policy.features & RetainedFeature.CHROME:
+            self._fail(SceneErrorCode.FEATURE, "a GROUND region requires CHROME")
 
     def define_region(self, region: RegionDefinition) -> None:
         staging = self._require_mutable_staging()

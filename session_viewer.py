@@ -2465,6 +2465,7 @@ def _region_header(region) -> tuple:
         # A modal region's appearance or a control becoming inactive beneath
         # one changes its pixels and its targets, so the region repaints.
         region.modal,
+        region.ground,
         region.inactive_controls,
     )
 

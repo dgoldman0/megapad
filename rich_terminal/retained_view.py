@@ -1668,6 +1668,7 @@ class RetainedRegionDraw:
     # inactive: they take no input, and a renderer may show them dimmed.
     modal: bool = False
     inactive_controls: frozenset[int] = frozenset()
+    ground: bool = False
 
     def __post_init__(self) -> None:
         for name in ("owner_id", "owner_generation", "region_id"):
@@ -1742,6 +1743,7 @@ class RetainedRegionDraw:
         if tuple(sorted(draws, key=_draw_order_key)) != draws:
             raise ValueError("region draw values are not in back-to-front order")
         object.__setattr__(self, "modal", _boolean("modal", self.modal))
+        object.__setattr__(self, "ground", _boolean("ground", self.ground))
         inactive = frozenset(self.inactive_controls)
         semantic_ids = set()
         for draw in draws:
@@ -2934,6 +2936,7 @@ def project_composite_draw_plane(
                     draws=tuple(draws),
                     modal=region.modal,
                     inactive_controls=frozenset(inactive),
+                    ground=region.ground,
                 )
             )
 
