@@ -5,7 +5,7 @@
 The extension and its Python owner are built from the same checkout and use
 one current internal interface. Rebuild the extension after changing this
 boundary with `python setup_simulator_accel.py build_ext --inplace --force`.
-The extension exports `SEMANTIC_API_VERSION = 20`; its Python owner checks this
+The extension exports `SEMANTIC_API_VERSION = 21`; its Python owner checks this
 version before admission. An explicit native request rejects older builds;
 automatic selection keeps the reference executor and the Python dictionary
 when the version mismatches. The simulator's CRC and storage services are
@@ -219,7 +219,7 @@ ordinary memory access intersecting the return-stack backing interval.
 `OP_LITERAL`, `OP_BRANCH`, `OP_BRANCH_ZERO`, `OP_CALL`, `OP_RETURN`,
 `OP_STORE_VALUE`, `OP_STRING_LITERAL`, `OP_R_PUSH`, `OP_R_POP`, `OP_R_PEEK`,
 `OP_DO`, `OP_QUESTION_DO`, `OP_LOOP`, `OP_PLUS_LOOP`, `OP_UNLOOP`,
-`OP_R_PUSH_PAIR`, `OP_R_POP_PAIR`, `OP_R_PEEK_PAIR` and `OP_ABORT_IF` cost
+`OP_R_PUSH_PAIR`, `OP_R_POP_PAIR`, `OP_R_PEEK_PAIR`, `OP_ABORT_IF` and `OP_IDLE` cost
 one semantic step. `OP_ABORT_IF` is the test of a compiled
 `ABORT"`: it consumes a zero flag and continues, and stops before any effect
 on a true one, so Python performs the abort. Compiled calls to the original
@@ -523,7 +523,7 @@ its memory with it.
 
 | Class | Python references it owns |
 |---|---|
-| `NativeProgram` | the continuation type, the tile guard, the routine capsule, the CRC service, the storage services, the memory they are bound to and the spinlock owner list, each sparse region's page dictionary, each dense region's lease |
+| `NativeProgram` | the continuation type, the tile guard, the routine capsule, the CRC service, the storage services, the memory they are bound to, the spinlock bank, the platform MMIO table, the mailbox, each sparse region's page dictionary, each dense region's lease |
 | `StorageService` | the medium, the host file, the observer and its hook, the memory it is bound to, that memory's page dictionaries and dense leases |
 | `TACCService` | the memory it was made over, that memory's page dictionaries and dense leases, the chiplet link |
 | `NativeDictionary` | `memory`, each record's implementation and cached view, its own reference to each page dictionary and its own dense leases |
@@ -602,3 +602,43 @@ a raised IPI line (bit n for core n), terminal input for core 0, or a past
 deadline, and `wake_mask` gives the same cores without waking them.
 `steps(core)`, `turns(core)`, `any_awake()` and `earliest_deadline` describe
 the cores for the host.
+
+## Native worker turns and platform MMIO
+
+`bind_platform(platform_table, mailbox, lock_bank, full_cores, total_cores)`
+binds the runtime's native `PlatformTable`, `HostedMailbox`, `SpinlockBank`,
+and immutable topology counts to `NativeProgram`. When `run` or `run_core_turn`
+receives `platform_mmio=True`, scalar fetches and stores (`@`, `C@`, `W@`, `L@`,
+`!`, `C!`, `W!`, `L!`) targeting the MMIO aperture route directly to pure-C++
+devices (`SysInfo` reads, `HostedMailbox`, `SpinlockBank`, and
+`ChipletWindowDevice`) without returning to Python, declining cleanly to Python
+for Python-backed devices, `SysInfo` `CLUSTER_EN` writes, `AudioInputWindow`,
+and refused preflights. `OP_NCORES`, `OP_NFULL`, and `OP_MICRO_Q` push the
+bound topology counts when `platform_mmio=True`. When `spinlocks=True`,
+`OP_SPIN_FETCH` (`SPIN@`) and `OP_SPIN_RELEASE` (`SPIN!`) access the bound
+`SpinlockBank`; a busy acquire stops the interval with `TURN_SPIN`.
+`last_stop_reason()` returns the `TURN_*` stop code (`TURN_PYTHON`,
+`TURN_QUANTUM`, `TURN_SPIN`, `TURN_IDLE`, `TURN_DONE`) of the most recent run.
+
+`NativeProgram` also maintains up to 64 resident C++ core slots so worker turns
+stay in C++ across quantum yields, busy spinlocks, and `IDL` sleeps without
+reconstructing Python continuation dictionaries:
+
+- `init_core(core, xt, data_state, return_state, root_dispatch_id, fpcsr=0)`
+  pushes a fresh root continuation onto guest memory and activates slot `core`.
+- `adopt_core(core, xt, ip, data_state, return_state, continuations,
+  root_dispatch_id, fpcsr=0)` imports a suspended Python execution into slot
+  `core`.
+- `run_core_turn(core, budget, allow_idle=True, tile_state=None, crc=False,
+  disk=False, field_raw=False, spinlocks=False, platform_mmio=False)` runs one
+  turn of resident slot `core`, returning `(stop_reason, steps, fpcsr,
+  tile_result)`. `OP_IDLE` stops with `TURN_IDLE` when `allow_idle=True` and no
+  mailbox signal is pending; `OP_RETURN` through a matching root continuation
+  stops with `TURN_DONE` and retires residency.
+- `evict_core(core)` exports `(xt, ip, data_pointer, data_min, return_pointer,
+  return_min, cookie, pointer_captures, continuations)` and clears residency so
+  Python can execute an unsupported operation or invalidate plans.
+- `finish_core(core)` exports final stack pointers and metadata after
+  `TURN_DONE`; `release_core(core)` discards a slot on cluster reset.
+- `core_resident(core)`, `core_call_chain(core)`, and `core_peaks(core)`
+  inspect resident slots for diagnostics without evicting them.

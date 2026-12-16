@@ -20,8 +20,15 @@ from simulator import runtime as rt
 from simulator import storage
 from simulator.diagnostics import HostedDiagnosticsService
 from simulator.memory import SparseAddressSpace, native_region_descriptors
+from simulator.platform import HostedPlatform
 from simulator import spinlocks
-from simulator.stacks import Continuation, DataStack, ReturnStack
+from simulator.stacks import (
+    Continuation,
+    DataStack,
+    ReturnStack,
+    StackOverflow,
+    StackUnderflow,
+)
 from simulator.timer import HostedTimerService
 
 
@@ -32,7 +39,7 @@ from simulator.timer import HostedTimerService
 # span a native session's quantum already runs without returning. At 8,192
 # steps the return itself was a fifth to a third of a compute-bound run.
 UNQUANTIZED_NATIVE_INTERVAL_STEPS = 65536
-SEMANTIC_API_VERSION = 20
+SEMANTIC_API_VERSION = 21
 
 _REFERENCE_FIELD_RAW_METHODS = tuple(
     (name, vars(field_service.HostedFieldALUService)[name])
@@ -262,6 +269,25 @@ class NativeExecutor:
                     self.cell_primitives[word.xt] = (
                         word, (extension.OP_PUSH_CELL, address, 0)
                     )
+        # The platform MMIO table, mailbox, spinlock bank, and topology counts
+        # stay bound so native turns handle SysInfo, mailbox, spinlocks, and
+        # chiplets without returning to Python.
+        self.platform = memory.mmio if type(memory.mmio) is HostedPlatform else None
+        self.spinlocks = (
+            runtime.spinlocks
+            if type(runtime.spinlocks) is spinlocks.HostedSpinlockBank
+            else None
+        )
+        if self.platform is not None:
+            self.program.bind_platform(
+                self.platform.table,
+                self.platform.mailbox,
+                self.spinlocks,
+                self.platform.topology.full_cores,
+                self.platform.topology.core_count,
+            )
+        elif self.spinlocks is not None:
+            self.program.bind_platform(None, None, self.spinlocks, 0, 0)
         # The service's identity guard is not free, so the program calls it
         # only in a run that reaches a tile word, once.
         tile = self.tile
@@ -286,6 +312,7 @@ class NativeExecutor:
             ir.Unloop: (op.OP_UNLOOP, 0, 0),
             ir.StoreValue: lambda i: (op.OP_STORE_VALUE, i.address, 0),
             ir.AbortIf: (op.OP_ABORT_IF, 0, 0),
+            ir.Idle: (op.OP_IDLE, 0, 0),
             ir.RPushPair: (op.OP_R_PUSH_PAIR, 0, 0),
             ir.RPopPair: (op.OP_R_POP_PAIR, 0, 0),
             ir.RPeekPair: (op.OP_R_PEEK_PAIR, 0, 0),
@@ -308,12 +335,16 @@ class NativeExecutor:
         self.machine_handoff = None
         self.entries = 0
         self.semantic_steps = 0
+        self.native_worker_turns = 0
         self.profile_enabled = os.environ.get("MEGAFORTH_NATIVE_PROFILE") == "1"
         self.exit_counts = Counter()
         self.native_run_ns = 0
         self.settlement_ns = 0
 
     def invalidate(self):
+        cores = self.runtime._cores
+        if cores is not None:
+            cores.evict_all_native_workers()
         self.program.clear()
         self.plans.clear()
         self.call_plans.clear()
@@ -392,7 +423,8 @@ class NativeExecutor:
 
     def stats(self):
         result = {"entries": self.entries, "semantic_steps": self.semantic_steps,
-                  "plans": len(self.plans)}
+                  "plans": len(self.plans),
+                  "native_worker_turns": self.native_worker_turns}
         if self.profile_enabled:
             result["profile"] = {
                 "exits": dict(self.exit_counts),
@@ -683,9 +715,200 @@ class NativeExecutor:
             # primitive/constant call also includes its execution tick.
             self.entry_costs[word.xt] = bytes(
                 0 if operation[0] == op.OP_STOP else
-                1 if op.OP_LITERAL <= operation[0] <= op.OP_ABORT_IF else 2
+                1 if op.OP_LITERAL <= operation[0] <= op.OP_IDLE else 2
                 for operation in operations
             )
+
+    def can_start_core(self, word, context, meter):
+        if not self._admitted_context(context, meter):
+            return False
+        if not isinstance(word.implementation, rt.ColonDefinition):
+            return False
+        if word.xt in self.runtime._colon_accelerators:
+            return False
+        if context.returns._continuation_cookie > (1 << 64) - 1 - 2 * UNQUANTIZED_NATIVE_INTERVAL_STEPS:
+            return False
+        self._prepare(word)
+        costs = self.entry_costs.get(word.xt)
+        return bool(costs) and costs[0] != 0
+
+    def start_core(self, core, word, context, meter, root_id):
+        if not self.can_start_core(word, context, meter):
+            return False
+        data = context.data
+        returns = context.returns
+        if self.program.init_core(
+            core,
+            word.xt,
+            (data._floor, data._empty_pointer, data._pointer),
+            (returns._floor, returns._empty_pointer, returns._pointer,
+             returns._continuation_cookie),
+            root_id,
+            self.scalar_float.fpcsr,
+        ):
+            return True
+        # On sparse memory, a worker's first launch may find its return stack's
+        # top page unallocated. Allocate it through the canonical push and adopt.
+        try:
+            returns.push_continuation(word.xt, 0, root=True, dispatch_id=root_id)
+        except (StackOverflow, StackUnderflow):
+            return False
+        if self.program.adopt_core(
+            core,
+            word.xt,
+            0,
+            (data._floor, data._empty_pointer, data._pointer),
+            (returns._floor, returns._empty_pointer, returns._pointer,
+             returns._continuation_cookie),
+            returns._continuations,
+            root_id,
+            self.scalar_float.fpcsr,
+        ):
+            return True
+        returns.pop_continuation()
+        return False
+
+    def adopt_core(self, core, suspended):
+        cursor = suspended.cursor
+        if type(cursor) is not rt._DispatchCursor:
+            return False
+        context = suspended.context
+        meter = suspended.meter
+        if not self._admitted_context(context, meter):
+            return False
+        if context.returns._continuation_cookie > (1 << 64) - 1 - 2 * UNQUANTIZED_NATIVE_INTERVAL_STEPS:
+            return False
+        try:
+            word = self.runtime._resolve_dispatch_word(cursor.xt)
+        except KeyError:
+            return False
+        if not isinstance(word.implementation, rt.ColonDefinition):
+            return False
+        if word.xt in self.runtime._colon_accelerators:
+            return False
+        if not (0 <= cursor.ip < len(word.implementation.operations)):
+            return False
+        self._prepare(word)
+        costs = self.entry_costs.get(word.xt)
+        if costs is None or cursor.ip >= len(costs) or costs[cursor.ip] == 0:
+            return False
+        data = context.data
+        returns = context.returns
+        return bool(
+            self.program.adopt_core(
+                core,
+                word.xt,
+                cursor.ip,
+                (data._floor, data._empty_pointer, data._pointer),
+                (returns._floor, returns._empty_pointer, returns._pointer,
+                 returns._continuation_cookie),
+                returns._continuations,
+                suspended.root_id,
+                self.scalar_float.fpcsr,
+            )
+        )
+
+    def run_core_turn(self, core, meter, budget, *, allow_idle=True):
+        runtime = self.runtime
+        tile = self._tile_state()
+        crc = bool(self.crc_primitives) and runtime.crc is self.crc
+        disks = self.disks
+        disk = (
+            bool(self.disk_primitives)
+            and runtime.storage_units is disks
+            and runtime.storage is disks[0]
+            and runtime.spinlocks is self.disk_locks
+        )
+        field_raw_state = self._field_raw_state(tile)
+        if field_raw_state is not None:
+            prev_lo = field_raw_state.previous_low
+            prev_hi = field_raw_state.previous_high
+            self.program.set_field_raw(
+                (prev_lo & MASK64, (prev_lo >> 64) & MASK64,
+                 (prev_lo >> 128) & MASK64, (prev_lo >> 192) & MASK64),
+                (prev_hi & MASK64, (prev_hi >> 64) & MASK64,
+                 (prev_hi >> 128) & MASK64, (prev_hi >> 192) & MASK64),
+            )
+        use_spinlocks = (
+            self.spinlocks is not None and runtime.spinlocks is self.spinlocks
+        )
+        platform_mmio = (
+            self.platform is not None and runtime.memory.mmio is self.platform
+        )
+        stop, steps, fpcsr, tile_result = self.program.run_core_turn(
+            core,
+            budget,
+            allow_idle,
+            tile,
+            crc,
+            disk,
+            field_raw_state is not None,
+            use_spinlocks,
+            platform_mmio,
+        )
+        self.scalar_float._fpcsr = fpcsr
+        if tile is not None:
+            self._settle_tile(tile_result)
+        if field_raw_state is not None:
+            self._settle_field_raw(field_raw_state, tile is not None)
+        if steps:
+            meter.steps += steps
+            runtime.diagnostics.account_work_many(steps)
+            runtime.timer.advance_by(steps)
+            self.entries += 1
+            self.semantic_steps += steps
+            self.native_worker_turns += 1
+        return stop, steps
+
+    def evict_core(self, core, context):
+        (xt, ip, data_pointer, data_min, return_pointer, return_min,
+         cookie, pointer_captures, conts) = self.program.evict_core(core)
+        data = context.data
+        returns = context.returns
+        data._pointer = data_pointer
+        data.note_min_pointer(data_min)
+        returns._pointer = return_pointer
+        returns.note_min_pointer(return_min)
+        returns._continuation_cookie = cookie
+        if pointer_captures:
+            returns._pointer_capture_generation += pointer_captures
+        returns._continuations.clear()
+        for slot_addr, caller_xt, return_ip, raw, is_root, disp_id in conts:
+            if is_root:
+                continuation = Continuation(
+                    caller_xt, return_ip, root=True, dispatch_id=disp_id
+                )
+            else:
+                key = (caller_xt, return_ip)
+                continuation = self.continuation_frames.get(key)
+                if continuation is None:
+                    continuation = Continuation(caller_xt, return_ip)
+                    self.continuation_frames[key] = continuation
+            returns._continuations[slot_addr] = (continuation, raw)
+        return xt, ip
+
+    def finish_core(self, core, context):
+        (data_pointer, data_min, return_pointer, return_min,
+         cookie, pointer_captures) = self.program.finish_core(core)
+        data = context.data
+        returns = context.returns
+        data._pointer = data_pointer
+        data.note_min_pointer(data_min)
+        returns._pointer = return_pointer
+        returns.note_min_pointer(return_min)
+        returns._continuation_cookie = cookie
+        if pointer_captures:
+            returns._pointer_capture_generation += pointer_captures
+        returns._continuations.clear()
+
+    def release_core(self, core):
+        self.program.release_core(core)
+
+    def core_call_chain(self, core):
+        return self.program.core_call_chain(core)
+
+    def core_peaks(self, core):
+        return self.program.core_peaks(core)
 
     def run(self, current, ip, context, meter, quantum_limit, machine_allowance=0):
         self.machine_handoff = None
@@ -737,6 +960,12 @@ class NativeExecutor:
                 (prev_hi & MASK64, (prev_hi >> 64) & MASK64,
                  (prev_hi >> 128) & MASK64, (prev_hi >> 192) & MASK64),
             )
+        use_spinlocks = (
+            self.spinlocks is not None and runtime.spinlocks is self.spinlocks
+        )
+        platform_mmio = (
+            self.platform is not None and runtime.memory.mmio is self.platform
+        )
         started = perf_counter_ns() if self.profile_enabled else 0
         result = self.program.run(
             current.xt, ip,
@@ -751,6 +980,8 @@ class NativeExecutor:
             crc,
             disk,
             field_raw_state is not None,
+            use_spinlocks,
+            platform_mmio,
         )
         (xt, resumed_ip, steps, data_pointer, return_pointer, cookie,
          updates, pointer_captures, fpcsr, machine, tile_result,
@@ -762,6 +993,10 @@ class NativeExecutor:
             self._settle_tile(tile_result)
         if field_raw_state is not None:
             self._settle_field_raw(field_raw_state, tile is not None)
+        if use_spinlocks:
+            last_stop = getattr(self.program, "last_stop_reason", None)
+            if last_stop is not None and last_stop() == self.extension.TURN_SPIN:
+                runtime._turn_end_requested = True
         if self.profile_enabled:
             self.native_run_ns += perf_counter_ns() - started
             self._profile_exit(xt, resumed_ip, steps, allowance)

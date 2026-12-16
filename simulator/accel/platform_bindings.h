@@ -142,6 +142,10 @@ public:
         on_cluster_en_write_ = std::move(handler);
     }
 
+    bool native_safe(Offset offset, unsigned, bool write) const noexcept override {
+        return !(write && clusters_ > 0 && offset == CLUSTER_EN_OFFSET);
+    }
+
     Verdict preflight(Offset offset, unsigned width, bool write,
                       Requester) override {
         if (!mmio::scalar_width(width))
@@ -362,6 +366,9 @@ public:
     unsigned lines(int core) const noexcept override {
         return detached_ ? 0 : Mailbox::lines(core);
     }
+    bool any_pending_native(int core) const noexcept {
+        return !detached_ && table().is_core(core) && table().any_pending(core);
+    }
 
     int gc_traverse(visitproc visit, void* arg) const noexcept {
         Py_VISIT(owner_.ptr());
@@ -410,6 +417,10 @@ public:
     }
 
     const std::shared_ptr<audio_input::Input>& input() const noexcept { return input_; }
+
+    bool native_safe(Offset, unsigned, bool) const noexcept override {
+        return false;
+    }
 
     Verdict preflight(Offset offset, unsigned width, bool, Requester) override {
         if (!mmio::scalar_width(width))
@@ -481,6 +492,10 @@ public:
 
     const py::object& target() const noexcept { return target_; }
     py::object release() noexcept { return std::move(target_); }
+
+    bool native_safe(Offset, unsigned, bool) const noexcept override {
+        return false;
+    }
 
     Verdict preflight(Offset offset, unsigned width, bool write, Requester) override {
         target_.attr("preflight")(offset, width, py::arg("write") = write);
@@ -623,6 +638,59 @@ public:
         for (const Attachment& attachment : attachments_)
             raised |= attachment.device->lines(core);
         return raised;
+    }
+
+    // Native C++ MMIO read/write for pure-C++ devices (SysInfo reads,
+    // Mailbox, SpinlockBank, ChipletWindow). Declines cleanly (returns false)
+    // for Python devices, refused preflights, or CLUSTER_EN writes.
+    bool try_native_read(Offset offset, unsigned width, Requester requester,
+                         std::uint64_t& value) noexcept {
+        const Window* window = find_window(offset);
+        if (window == nullptr)
+            return false;
+        const Attachment& attachment = attachments_[window->attachment];
+        if (attachment.python != nullptr ||
+            !attachment.device->native_safe(offset, width, false))
+            return false;
+        if (!attachment.device->preflight(offset, width, false, requester).admitted())
+            return false;
+        try {
+            std::uint64_t acc = 0;
+            for (unsigned i = 0; i < width; ++i)
+                acc |= std::uint64_t(attachment.device->read8(offset + i, requester))
+                       << (8 * i);
+            value = acc;
+            return true;
+        } catch (...) {
+            if (PyErr_Occurred())
+                PyErr_Clear();
+            return false;
+        }
+    }
+
+    bool try_native_write(Offset offset, unsigned width, Requester requester,
+                          std::uint64_t value) noexcept {
+        const Window* window = find_window(offset);
+        if (window == nullptr)
+            return false;
+        const Attachment& attachment = attachments_[window->attachment];
+        if (attachment.python != nullptr ||
+            !attachment.device->native_safe(offset, width, true))
+            return false;
+        if (!attachment.device->preflight(offset, width, true, requester).admitted())
+            return false;
+        try {
+            for (unsigned i = 0; i < width; ++i)
+                attachment.device->write8(
+                    offset + i,
+                    static_cast<std::uint8_t>(value >> (8 * i)),
+                    requester);
+            return true;
+        } catch (...) {
+            if (PyErr_Occurred())
+                PyErr_Clear();
+            return false;
+        }
     }
 
     Requester requester() const noexcept { return requester_; }

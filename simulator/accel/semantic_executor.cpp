@@ -46,7 +46,7 @@ enum Opcode : uint32_t {
     OP_STORE_VALUE, OP_STRING_LITERAL,
     OP_R_PUSH, OP_R_POP, OP_R_PEEK,
     OP_DO, OP_QUESTION_DO, OP_LOOP, OP_PLUS_LOOP, OP_UNLOOP,
-    OP_R_PUSH_PAIR, OP_R_POP_PAIR, OP_R_PEEK_PAIR, OP_ABORT_IF,
+    OP_R_PUSH_PAIR, OP_R_POP_PAIR, OP_R_PEEK_PAIR, OP_ABORT_IF, OP_IDLE,
     OP_PUSH_CELL, OP_FETCH_VALUE,
     OP_DUP, OP_DROP, OP_SWAP, OP_OVER, OP_NIP, OP_TUCK, OP_ROT, OP_MINUS_ROT,
     OP_TWO_DUP, OP_TWO_DROP, OP_TWO_OVER, OP_TWO_SWAP, OP_QUESTION_DUP, OP_PICK,
@@ -86,8 +86,22 @@ enum Opcode : uint32_t {
     OP_TASK_ID,
     // Raw 256x256->512 Field-ALU words (FMUL-RAW, FMUL-ADD-RAW).
     OP_FIELD_MUL_RAW, OP_FIELD_MUL_ADD_RAW,
+    // Multicore turn primitives: spinlocks and SysInfo core counts.
+    OP_SPIN_FETCH, OP_SPIN_RELEASE, OP_NCORES, OP_NFULL, OP_MICRO_Q,
     // One past the last operation; not one itself.
     OPCODE_LIMIT,
+};
+
+constexpr Cell MMIO_BASE_ADDR = 0xFFFF'FF00'0000'0000ULL;
+constexpr Cell MMIO_LIMIT_ADDR = 0xFFFF'FF80'0000'0000ULL;
+
+// Why a native turn (or interval) stopped.
+enum TurnStop : uint32_t {
+    TURN_PYTHON = 0,   // stopped at OP_STOP, Python device, fault, or non-native op
+    TURN_QUANTUM = 1,  // spent the turn's step budget
+    TURN_SPIN = 2,     // SPIN@ found a lock held by another core
+    TURN_IDLE = 3,     // IDL executed with no signal pending
+    TURN_DONE = 4,     // OP_RETURN popped the turn's root continuation
 };
 
 
@@ -543,6 +557,16 @@ public:
             append(anchor_ + i * 8, above_[i]);
     }
 
+    template <class Fn>
+    void for_each(Fn&& fn) const {
+        for (size_t i = 0; i < below_.size(); ++i)
+            if (below_[i].touched)
+                fn(anchor_ - (i + 1) * 8, below_[i].value);
+        for (size_t i = 0; i < above_.size(); ++i)
+            if (above_[i].touched)
+                fn(anchor_ + i * 8, above_[i].value);
+    }
+
 private:
     struct Change {
         bool touched = false;
@@ -596,6 +620,41 @@ struct MachineFrame {
     Cell depth = 0;            // data depth below the callback's arguments
 };
 
+// Persistent C++ continuation metadata held inside a resident core slot.
+struct CoreContinuation {
+    Cell caller = 0;
+    Cell ip = 0;
+    Cell raw = 0;
+    Plan* plan = nullptr;
+    bool is_root = false;
+    Cell dispatch_id = 0;
+};
+
+struct CoreSlot {
+    bool resident = false;
+    int core_id = 0;
+    int task_id = 0;
+    Cell xt = 0;
+    Cell ip = 0;
+    StackState data{};
+    StackState returns{};
+    Cell cookie = 0;
+    Cell fpcsr = 0;
+    Cell pointer_captures = 0;
+    Cell root_dispatch_id = 0;
+    bool tile = false;
+    Cell tile_mode = 0;
+    Cell tile_source0 = 0;
+    Cell tile_source1 = 0;
+    Cell tile_destination = 0;
+    bool mpu_active = false;
+    Cell mpu_base = 0;
+    Cell mpu_limit = 0;
+    Cell mpu_hbw_base = 0;
+    Cell mpu_hbw_limit = 0;
+    std::unordered_map<Cell, CoreContinuation> continuations;
+};
+
 struct RunState {
     Cell xt;
     Cell ip;
@@ -624,6 +683,14 @@ struct RunState {
     bool disk = false;
     // Whether this run admits FMUL-RAW and FMUL-ADD-RAW.
     bool field_raw = false;
+    // Native turn controls (Stage 8a).
+    bool spinlocks = false;
+    bool platform_mmio = false;
+    bool allow_idle = false;
+    bool uart_rx_ready = false;
+    uint32_t stop_reason = TURN_PYTHON;
+    Cell root_dispatch_id = 0;
+    std::unordered_map<Cell, CoreContinuation>* native_continuations = nullptr;
     Cell pointer_captures = 0;
     // The step allowance, and the cost of the operation being executed, for
     // callbacks that run inline within one operation.
@@ -676,10 +743,12 @@ static bool inline_callback(uint32_t opcode) noexcept {
     case OP_R_PUSH: case OP_R_POP: case OP_R_PEEK:
     case OP_DO: case OP_QUESTION_DO: case OP_LOOP: case OP_PLUS_LOOP: case OP_UNLOOP:
     case OP_R_PUSH_PAIR: case OP_R_POP_PAIR: case OP_R_PEEK_PAIR: case OP_ABORT_IF:
+    case OP_IDLE:
     case OP_I: case OP_J: case OP_EXECUTE: case OP_RP_FETCH: case OP_CALL_ROUTINE:
         return false;
     default:
-        return opcode <= OP_CALL_ROUTINE || opcode == OP_COREID || opcode == OP_TASK_ID;
+        return opcode <= OP_CALL_ROUTINE || opcode == OP_COREID || opcode == OP_TASK_ID ||
+               opcode == OP_NCORES || opcode == OP_NFULL || opcode == OP_MICRO_Q;
     }
 }
 
@@ -692,7 +761,7 @@ static Cell magnitude(Cell value) noexcept {
 }
 
 static constexpr unsigned cost(uint32_t opcode) noexcept {
-    return opcode >= OP_LITERAL && opcode <= OP_ABORT_IF ? 1 : 2;
+    return opcode >= OP_LITERAL && opcode <= OP_IDLE ? 1 : 2;
 }
 
 // The value of an operation that replaces the top cell with a function of
@@ -1016,6 +1085,10 @@ public:
         plans_.clear();
         overlaid_.clear();
         does_.clear();
+        for (CoreSlot& slot : core_slots_) {
+            for (auto& kv : slot.continuations)
+                kv.second.plan = nullptr;
+        }
     }
 
     // Cycle collection (collected.h). The program owns the continuation
@@ -1029,6 +1102,8 @@ public:
         for (const py::object& owner : disk_owners_) Py_VISIT(owner.ptr());
         Py_VISIT(disk_memory_.ptr());
         Py_VISIT(lock_bank_.ptr());
+        Py_VISIT(platform_owner_.ptr());
+        Py_VISIT(mailbox_owner_.ptr());
         Py_VISIT(routine_entry_.ptr());
         return megapad::guest::traverse_regions(regions_, visit, arg);
     }
@@ -1037,6 +1112,10 @@ public:
     // nothing planned and returns to Python at once.
     void gc_clear() noexcept {
         clear();
+        for (CoreSlot& slot : core_slots_) {
+            slot.resident = false;
+            slot.continuations.clear();
+        }
         bind_routines(py::none());
         py::object guard = std::move(tile_guard_);
         crc_ = nullptr;
@@ -1046,6 +1125,10 @@ public:
         py::object disk_memory = std::move(disk_memory_);
         locks_ = nullptr;
         py::object lock_bank = std::move(lock_bank_);
+        platform_ = nullptr;
+        py::object platform_owner = std::move(platform_owner_);
+        mailbox_ = nullptr;
+        py::object mailbox_owner = std::move(mailbox_owner_);
         py::object continuation_type = std::move(continuation_type_);
         megapad::guest::release_regions(regions_);
     }
@@ -1087,6 +1170,318 @@ public:
         py::object previous_locks = std::move(lock_bank_);
         lock_bank_ = std::move(lock_bank);
         locks_ = &bank;
+    }
+
+    // Bind the native platform MMIO table, mailbox, spinlock bank, and topology
+    // counts so native turns reach SysInfo, mailbox, spinlocks, and chiplets
+    // without returning to Python.
+    void bind_platform(py::object platform_table, py::object mailbox,
+                       py::object lock_bank, int full_cores, int total_cores) {
+        megapad::platform::PlatformTable* bound_platform = nullptr;
+        if (!platform_table.is_none())
+            bound_platform = &platform_table.cast<megapad::platform::PlatformTable&>();
+        megapad::platform::HostedMailbox* bound_mailbox = nullptr;
+        if (!mailbox.is_none())
+            bound_mailbox = &mailbox.cast<megapad::platform::HostedMailbox&>();
+        if (!lock_bank.is_none()) {
+            auto& bank = lock_bank.cast<megapad::spinlock::SpinlockBank&>();
+            py::object previous_locks = std::move(lock_bank_);
+            lock_bank_ = std::move(lock_bank);
+            locks_ = &bank;
+        }
+        platform_ = bound_platform;
+        py::object prev_platform = std::move(platform_owner_);
+        platform_owner_ = std::move(platform_table);
+        mailbox_ = bound_mailbox;
+        py::object prev_mailbox = std::move(mailbox_owner_);
+        mailbox_owner_ = std::move(mailbox);
+        full_cores_ = full_cores;
+        total_cores_ = total_cores;
+    }
+
+    uint32_t last_stop_reason() const noexcept { return last_stop_reason_; }
+
+    // Initialize a resident C++ core slot for a freshly launched job. Pushes
+    // the root continuation cookie onto guest memory and registers it in C++.
+    bool init_core(int core, Cell xt, const std::array<Cell, 3>& data_state,
+                   const std::array<Cell, 4>& return_state, Cell root_dispatch_id,
+                   Cell fpcsr = 0) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        const auto found = plans_.find(xt);
+        if (found == plans_.end() || overlaid_.count(xt) != 0)
+            return false;
+        StackState data{data_state[0], data_state[1], data_state[2], data_state[2]};
+        StackState returns{return_state[0], return_state[1], return_state[2], return_state[2]};
+        if (!data.valid() || !returns.valid() ||
+            !(data.empty <= returns.floor || returns.empty <= data.floor))
+            return false;
+        if (returns.pointer - returns.floor < 8)
+            return false;
+        Cell cookie = return_state[3];
+        Cell raw = 0;
+        if (!next_continuation_cookie(cookie, xt, raw))
+            return false;
+        const Cell target = returns.pointer - 8;
+        MemoryRun memory(regions_, page_size_, returns.floor, returns.empty);
+        Scalar root_cell;
+        if (!memory.resolve(target, 8, true, false, root_cell))
+            return false;
+        root_cell.write(raw, 8);
+        returns.pointer = target;
+        returns.note_pointer(target);
+
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        slot.continuations.clear();
+        slot.resident = true;
+        slot.core_id = core;
+        slot.task_id = 0;
+        slot.xt = xt;
+        slot.ip = 0;
+        slot.data = data;
+        slot.returns = returns;
+        slot.cookie = cookie;
+        slot.fpcsr = fpcsr;
+        slot.pointer_captures = 0;
+        slot.root_dispatch_id = root_dispatch_id;
+        slot.continuations.emplace(
+            target, CoreContinuation{xt, 0, raw, nullptr, true, root_dispatch_id});
+        return true;
+    }
+
+    // Adopt a suspended Python execution into a resident C++ core slot so
+    // subsequent turns stay in C++ without Python continuation dicts.
+    bool adopt_core(int core, Cell xt, Cell ip, const std::array<Cell, 3>& data_state,
+                    const py::tuple& return_state, const py::dict& py_continuations,
+                    Cell root_dispatch_id, Cell fpcsr = 0) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        if (return_state.size() != 4)
+            throw py::value_error("return state must contain four cells");
+        const auto found = plans_.find(xt);
+        if (found == plans_.end() || overlaid_.count(xt) != 0)
+            return false;
+        Cell cookie = 0;
+        try {
+            cookie = return_state[3].cast<Cell>();
+        } catch (const py::cast_error&) {
+            return false;
+        }
+        StackState data{data_state[0], data_state[1], data_state[2], data_state[2]};
+        StackState returns{return_state[0].cast<Cell>(), return_state[1].cast<Cell>(),
+                           return_state[2].cast<Cell>(), return_state[2].cast<Cell>()};
+        if (!data.valid() || !returns.valid() ||
+            !(data.empty <= returns.floor || returns.empty <= data.floor))
+            return false;
+        std::unordered_map<Cell, CoreContinuation> imported;
+        imported.reserve(static_cast<std::size_t>(PyDict_Size(py_continuations.ptr())));
+        for (auto item : py_continuations) {
+            if (!PyLong_CheckExact(item.first.ptr()))
+                return false;
+            const Cell addr = item.first.cast<Cell>();
+            if (!PyTuple_CheckExact(item.second.ptr()) ||
+                PyTuple_GET_SIZE(item.second.ptr()) != 2)
+                return false;
+            py::handle cont(PyTuple_GET_ITEM(item.second.ptr(), 0));
+            if (reinterpret_cast<PyObject*>(Py_TYPE(cont.ptr())) != continuation_type_.ptr())
+                return false;
+            if (!cont.attr("fault_abort").is_none())
+                return false;
+            const Cell raw = py::cast<Cell>(py::handle(PyTuple_GET_ITEM(item.second.ptr(), 1)));
+            const Cell cont_xt = cont.attr("xt").cast<Cell>();
+            const Cell cont_ip = cont.attr("ip").cast<Cell>();
+            const bool is_root = cont.attr("root").cast<bool>();
+            const Cell disp_id = cont.attr("dispatch_id").cast<Cell>();
+            imported.emplace(
+                addr, CoreContinuation{cont_xt, cont_ip, raw, nullptr, is_root, disp_id});
+        }
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        slot.continuations = std::move(imported);
+        slot.resident = true;
+        slot.core_id = core;
+        slot.task_id = 0;
+        slot.xt = xt;
+        slot.ip = ip;
+        slot.data = data;
+        slot.returns = returns;
+        slot.cookie = cookie;
+        slot.fpcsr = fpcsr;
+        slot.pointer_captures = 0;
+        slot.root_dispatch_id = root_dispatch_id;
+        return true;
+    }
+
+    // Run one resident core's turn in C++ without Python continuation dicts.
+    // Returns (stop_reason, steps, fpcsr, tile_result).
+    py::tuple run_core_turn(int core, Cell budget, bool allow_idle,
+                            const py::object& tile_state,
+                            bool crc, bool disk, bool field_raw,
+                            bool spinlocks, bool platform_mmio) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        if (!slot.resident)
+            throw py::value_error("core slot is not resident");
+        field_raw_dirty_ = false;
+        const int saved_core = core_id_;
+        const int saved_task = task_id_;
+        core_id_ = slot.core_id;
+        task_id_ = slot.task_id;
+
+        RunState state{slot.xt, slot.ip, 0, slot.data, slot.returns, slot.cookie, slot.fpcsr};
+        if (!tile_state.is_none()) {
+            const auto tile = tile_state.cast<std::array<Cell, 4>>();
+            state.tile = true;
+            state.tile_mode = tile[0];
+            state.tile_source0 = tile[1];
+            state.tile_source1 = tile[2];
+            state.tile_destination = tile[3];
+        }
+        state.crc = crc && crc_ != nullptr;
+        state.disk = disk && !disks_.empty();
+        state.field_raw = field_raw;
+        state.spinlocks = spinlocks && locks_ != nullptr;
+        state.platform_mmio = platform_mmio && platform_ != nullptr;
+        state.allow_idle = allow_idle;
+        state.root_dispatch_id = slot.root_dispatch_id;
+        state.native_continuations = &slot.continuations;
+        state.step_limit = budget;
+
+        MemoryRun memory(regions_, page_size_, state.returns.floor, state.returns.empty);
+        py::dict empty_dict;
+        try {
+            const auto initial = plans_.find(state.xt);
+            Plan* plan = initial == plans_.end() ? nullptr : &initial->second;
+            GeneralPath general(*this, memory, state, empty_dict, plan);
+            while (state.steps < budget) {
+                if (plan == nullptr) break;
+#ifdef MEGAFORTH_DIRECT_PATH
+                if (state.frames.empty() && !mpu_active_) {
+                    const Cell before = state.steps;
+                    plan = run_direct(state, memory, plan, budget);
+                    direct_steps_ += state.steps - before;
+                    if (state.steps >= budget) break;
+                }
+#endif
+                if (state.ip >= plan->size()) break;
+                if (!step(general, (*plan)[state.ip], budget)) break;
+                if (state.stop_reason != TURN_PYTHON ||
+                    state.machine_handoff != MACHINE_NONE)
+                    break;
+            }
+        } catch (const py::error_already_set&) {
+        } catch (const std::bad_alloc&) {
+        }
+
+        // Merge return-stack continuation updates back into the C++ CoreSlot.
+        state.changed.for_each([&](Cell addr, const ContinuationUpdate& upd) {
+            if (upd.caller == 0) {
+                slot.continuations.erase(addr);
+            } else {
+                slot.continuations[addr] = CoreContinuation{
+                    upd.caller, upd.ip, upd.raw, upd.plan, false, 0};
+            }
+        });
+        slot.xt = state.xt;
+        slot.ip = state.ip;
+        slot.data = state.data;
+        slot.returns = state.returns;
+        slot.cookie = state.cookie;
+        slot.fpcsr = state.fpcsr;
+        slot.pointer_captures += state.pointer_captures;
+        uint32_t stop = state.stop_reason;
+        if (stop == TURN_PYTHON && state.steps >= budget)
+            stop = TURN_QUANTUM;
+        if (stop == TURN_DONE)
+            slot.resident = false;
+        last_stop_reason_ = stop;
+
+        core_id_ = saved_core;
+        task_id_ = saved_task;
+
+        py::object tile_out = py::none();
+        if (state.tile) {
+            tile_out = py::make_tuple(state.tile_mode, state.tile_source0,
+                                      state.tile_source1, state.tile_destination,
+                                      state.tile_operations);
+        }
+        return py::make_tuple(stop, state.steps, state.fpcsr, tile_out);
+    }
+
+    py::tuple evict_core(int core) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        py::list conts;
+        for (const auto& kv : slot.continuations) {
+            const CoreContinuation& c = kv.second;
+            conts.append(py::make_tuple(
+                kv.first, c.caller, c.ip, c.raw, c.is_root, c.dispatch_id));
+        }
+        py::tuple out = py::make_tuple(
+            slot.xt, slot.ip,
+            slot.data.pointer, slot.data.min_pointer,
+            slot.returns.pointer, slot.returns.min_pointer,
+            slot.cookie, slot.pointer_captures, conts);
+        slot.resident = false;
+        slot.continuations.clear();
+        slot.pointer_captures = 0;
+        return out;
+    }
+
+    py::tuple finish_core(int core) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        py::tuple out = py::make_tuple(
+            slot.data.pointer, slot.data.min_pointer,
+            slot.returns.pointer, slot.returns.min_pointer,
+            slot.cookie, slot.pointer_captures);
+        slot.resident = false;
+        slot.continuations.clear();
+        slot.pointer_captures = 0;
+        return out;
+    }
+
+    void release_core(int core) {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            throw py::value_error("core ID is outside native slot table");
+        CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        slot.resident = false;
+        slot.continuations.clear();
+        slot.pointer_captures = 0;
+    }
+
+    bool core_resident(int core) const {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            return false;
+        return core_slots_[static_cast<std::size_t>(core)].resident;
+    }
+
+    std::vector<Cell> core_call_chain(int core) const {
+        std::vector<Cell> chain;
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            return chain;
+        const CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        if (!slot.resident) return chain;
+        chain.push_back(slot.xt);
+        for (Cell addr = slot.returns.pointer; addr < slot.returns.empty; addr += 8) {
+            const auto it = slot.continuations.find(addr);
+            if (it != slot.continuations.end() &&
+                (it->second.caller != 0 || it->second.is_root)) {
+                chain.push_back(it->second.caller);
+            }
+        }
+        return chain;
+    }
+
+    std::pair<Cell, Cell> core_peaks(int core) const {
+        if (core < 0 || core >= static_cast<int>(core_slots_.size()))
+            return {0, 0};
+        const CoreSlot& slot = core_slots_[static_cast<std::size_t>(core)];
+        const Cell ds = (slot.data.empty - slot.data.min_pointer) / 8;
+        const Cell rs = (slot.returns.empty - slot.returns.min_pointer) / 8;
+        return {ds, rs};
     }
 
     // Whether a core holds the BIOS's filesystem lock, in which case the disk
@@ -1290,8 +1685,10 @@ public:
                   const py::tuple& return_state, const py::dict& continuations,
                   Cell remaining_steps, Cell fpcsr, Cell machine_allowance,
                   const py::object& tile_state, bool crc, bool disk,
-                  bool field_raw) {
+                  bool field_raw, bool spinlocks = false,
+                  bool platform_mmio = false) {
         field_raw_dirty_ = false;
+        last_stop_reason_ = TURN_PYTHON;
         if (return_state.size() != 4)
             throw py::value_error("return state must contain four cells");
         RunState state{xt, ip, 0,
@@ -1321,6 +1718,8 @@ public:
         state.crc = crc && crc_ != nullptr;
         state.disk = disk && !disks_.empty();
         state.field_raw = field_raw;
+        state.spinlocks = spinlocks && locks_ != nullptr;
+        state.platform_mmio = platform_mmio && platform_ != nullptr;
         if (!state.data.valid() || !state.returns.valid() ||
             !(state.data.empty <= state.returns.floor ||
               state.returns.empty <= state.data.floor))
@@ -1347,7 +1746,8 @@ public:
                 if (state.ip >= plan->size()) break;
                 if (!step(general, (*plan)[state.ip], remaining_steps)) break;
                 // Machine work this interval cannot finish goes to Python.
-                if (state.machine_handoff != MACHINE_NONE)
+                if (state.stop_reason != TURN_PYTHON ||
+                    state.machine_handoff != MACHINE_NONE)
                     break;
             }
         } catch (const py::error_already_set&) {
@@ -1357,6 +1757,9 @@ public:
         } catch (const std::bad_alloc&) {
             // Temporary cache/continuation allocation also precedes effects.
         }
+        last_stop_reason_ =
+            (state.stop_reason == TURN_PYTHON && state.steps >= remaining_steps)
+            ? TURN_QUANTUM : state.stop_reason;
         return result(state);
     }
 
@@ -1656,7 +2059,7 @@ private:
         return enter_callback(callback, memory, s, continuations, plan);
     }
 
-    enum SlotKind { USER_CELL, CONTINUATION, PYTHON_BOUNDARY };
+    enum SlotKind { USER_CELL, CONTINUATION, ROOT_CONTINUATION, PYTHON_BOUNDARY };
 
     [[gnu::noinline]] SlotKind return_slot(Cell slot, Cell raw, RunState& s,
                                            const py::dict& continuations,
@@ -1668,6 +2071,28 @@ private:
             value = *changed;
             if (value.caller == 0) return USER_CELL; // >R erased the old type.
             return value.raw == raw ? CONTINUATION : PYTHON_BOUNDARY;
+        }
+        if (s.native_continuations != nullptr) {
+            const auto it = s.native_continuations->find(slot);
+            if (it == s.native_continuations->end()) {
+                s.changed.set(slot, ContinuationUpdate{});
+                return USER_CELL;
+            }
+            const CoreContinuation& rec = it->second;
+            if (rec.caller == 0 && !rec.is_root) {
+                s.changed.set(slot, ContinuationUpdate{});
+                return USER_CELL;
+            }
+            if (rec.raw != raw)
+                return PYTHON_BOUNDARY;
+            if (rec.is_root) {
+                if (rec.dispatch_id != s.root_dispatch_id)
+                    return PYTHON_BOUNDARY;
+                value = ContinuationUpdate{rec.caller, rec.ip, rec.raw, nullptr};
+                return ROOT_CONTINUATION;
+            }
+            value = ContinuationUpdate{rec.caller, rec.ip, rec.raw, rec.plan};
+            return CONTINUATION;
         }
         py::int_ key(slot);
         PyObject* entry = PyDict_GetItemWithError(continuations.ptr(), key.ptr());
@@ -1819,6 +2244,26 @@ private:
         bool ordinary(Cell address, unsigned width, bool write, Memory& cell) {
             if (program.mpu_blocks(address, width)) return false;
             return memory.resolve(address, width, write, true, cell);
+        }
+        bool mmio_read(Cell address, unsigned width, Cell& value) noexcept {
+            if (!s.platform_mmio || program.platform_ == nullptr) return false;
+            if (address < MMIO_BASE_ADDR || address >= MMIO_LIMIT_ADDR) return false;
+            if (width > MMIO_LIMIT_ADDR - address) return false;
+            if (!program.platform_->try_native_read(
+                    address - MMIO_BASE_ADDR, width, program.core_id_, value))
+                return false;
+            memory.forget_absent_pages();
+            return true;
+        }
+        bool mmio_write(Cell address, unsigned width, Cell value) noexcept {
+            if (!s.platform_mmio || program.platform_ == nullptr) return false;
+            if (address < MMIO_BASE_ADDR || address >= MMIO_LIMIT_ADDR) return false;
+            if (width > MMIO_LIMIT_ADDR - address) return false;
+            if (!program.platform_->try_native_write(
+                    address - MMIO_BASE_ADDR, width, program.core_id_, value))
+                return false;
+            memory.forget_absent_pages();
+            return true;
         }
         SlotKind kind(Cell slot, Cell raw, ContinuationUpdate& value) {
             return program.return_slot(slot, raw, s, continuations, value);
@@ -2023,9 +2468,16 @@ private:
             return stack.inputs(2) && binary_value(which, v[1], v[0], out[0]) && leave(1);
         };
         const auto fetch = [&](unsigned width) __attribute__((always_inline)) -> bool {
-            if (!stack.inputs(1) || !path.ordinary(v[0], width, false, cell)) return false;
-            out[0] = cell.read(width);
-            return leave(1);
+            if (!stack.inputs(1)) return false;
+            if (path.ordinary(v[0], width, false, cell)) {
+                out[0] = cell.read(width);
+                return leave(1);
+            }
+            if constexpr (Path::complete) {
+                if (path.mmio_read(v[0], width, out[0]))
+                    return leave(1);
+            }
+            return false;
         };
         // I and J: the index of the loop whose two cells end ``count`` cells
         // down, all of them the user's.
@@ -2035,6 +2487,24 @@ private:
                 !user_cells(path, returns, count)) return false;
             out[0] = returns.values[count - 2];
             return leave(1);
+        };
+        // A plain store to ordinary memory or a native C++ MMIO device.
+        const auto plain_store = [&](unsigned width) __attribute__((always_inline)) -> bool {
+            if (!stack.inputs(2) || !stack.outputs(0)) return false;
+            if (path.ordinary(v[0], width, true, cell)) {
+                path.commit(stack);
+                cell.write(v[1], width);
+                ++path.ip;
+                return done();
+            }
+            if constexpr (Path::complete) {
+                if (path.mmio_write(v[0], width, v[1])) {
+                    path.commit(stack);
+                    ++path.ip;
+                    return done();
+                }
+            }
+            return false;
         };
         // A store to ordinary memory. The address is on top, and ``value``
         // gives what is written once the cell is found.
@@ -2129,8 +2599,16 @@ private:
             }
             auto returns = path.returns();
             ContinuationUpdate continuation;
-            if (!returns.inputs(1) ||
-                path.kind(path.rp(), returns.values[0], continuation) != CONTINUATION)
+            if (!returns.inputs(1)) return false;
+            const SlotKind slot_kind = path.kind(path.rp(), returns.values[0], continuation);
+            if constexpr (Path::complete) {
+                if (slot_kind == ROOT_CONTINUATION) {
+                    path.release(returns, 1);
+                    path.s.stop_reason = TURN_DONE;
+                    return done();
+                }
+            }
+            if (slot_kind != CONTINUATION)
                 return false;
             Plan* caller = path.caller(continuation);
             if (caller == nullptr) return false;
@@ -2240,6 +2718,18 @@ private:
         case OP_TASK_ID:
             if (!stack.inputs(0)) return false;
             out[0] = task_identity();
+            return leave(1);
+        case OP_NCORES:
+            if (!path.s.platform_mmio || total_cores_ <= 0 || !stack.inputs(0)) return false;
+            out[0] = static_cast<Cell>(total_cores_);
+            return leave(1);
+        case OP_NFULL:
+            if (!path.s.platform_mmio || full_cores_ <= 0 || !stack.inputs(0)) return false;
+            out[0] = static_cast<Cell>(full_cores_);
+            return leave(1);
+        case OP_MICRO_Q:
+            if (!path.s.platform_mmio || full_cores_ <= 0 || !stack.inputs(1)) return false;
+            out[0] = flag(v[0] >= static_cast<Cell>(full_cores_));
             return leave(1);
         case OP_SP_FETCH:
             if (!stack.inputs(0)) return false;
@@ -2443,10 +2933,10 @@ private:
             out[0] = v[0] + 1;
             out[1] = cell.read(1);
             return leave(2);
-        case OP_STORE: return store(2, 8, [&] { return v[1]; });
-        case OP_C_STORE: return store(2, 1, [&] { return v[1]; });
-        case OP_W_STORE: return store(2, 2, [&] { return v[1]; });
-        case OP_L_STORE: return store(2, 4, [&] { return v[1]; });
+        case OP_STORE: return plain_store(8);
+        case OP_C_STORE: return plain_store(1);
+        case OP_W_STORE: return plain_store(2);
+        case OP_L_STORE: return plain_store(4);
         case OP_PLUS_STORE: return store(2, 8, [&] { return cell.read(8) + v[1]; });
         case OP_OFF: return store(1, 8, [] { return Cell{0}; });
         case OP_ON: return store(1, 8, [] { return MASK; });
@@ -2481,9 +2971,9 @@ private:
             ++s.ip;
             return true;
         case OP_TILE_BINARY:
-            return tile_admitted(s) && execute_tile_binary(operation, path.memory, s, stack);
+            return !mpu_active_ && tile_admitted(s) && execute_tile_binary(operation, path.memory, s, stack);
         case OP_COMPARE: case OP_FILL: case OP_CMOVE: case OP_CMOVE_UP: case OP_MOVE:
-            return execute_bulk(opcode, path.memory, s, stack);
+            return !mpu_active_ && execute_bulk(opcode, path.memory, s, stack);
         case OP_CALL_ROUTINE:
             return call_routine(operation, path.memory, s, path.continuations, path.plan);
         case OP_CRC_MODE_STORE: case OP_CRC_RESET: case OP_CRC_INIT_STORE:
@@ -2491,9 +2981,41 @@ private:
         case OP_CRC_RAW_FINAL_FETCH: case OP_CRC_FINAL_FETCH:
             return s.crc && execute_crc(opcode, s, stack);
         case OP_DISK_VALUE: case OP_DISK_TRANSFER: case OP_DISK_FLUSH:
-            return s.disk && execute_disk(operation, path.memory, s, stack);
+            return !mpu_active_ && s.disk && execute_disk(operation, path.memory, s, stack);
         case OP_FIELD_MUL_RAW: case OP_FIELD_MUL_ADD_RAW:
-            return s.field_raw && execute_field_raw(opcode, path.memory, s, stack);
+            return !mpu_active_ && s.field_raw && execute_field_raw(opcode, path.memory, s, stack);
+        case OP_SPIN_FETCH: {
+            if (!s.spinlocks || locks_ == nullptr || !stack.inputs(1) || !stack.outputs(1))
+                return false;
+            if (v[0] >= static_cast<Cell>(megapad::spinlock::SpinlockBank::LOCKS))
+                return false;
+            const int acquired = locks_->acquire(static_cast<int>(v[0]), core_id_);
+            stack.result[0] = static_cast<Cell>(acquired);
+            stack.commit();
+            ++s.ip;
+            if (acquired != 0)
+                s.stop_reason = TURN_SPIN;
+            return true;
+        }
+        case OP_SPIN_RELEASE: {
+            if (!s.spinlocks || locks_ == nullptr || !stack.inputs(1) || !stack.outputs(0))
+                return false;
+            if (v[0] >= static_cast<Cell>(megapad::spinlock::SpinlockBank::LOCKS))
+                return false;
+            locks_->release(static_cast<int>(v[0]), core_id_);
+            stack.commit();
+            ++s.ip;
+            return true;
+        }
+        case OP_IDLE: {
+            if (!s.allow_idle)
+                return false;
+            if (mailbox_ != nullptr && mailbox_->any_pending_native(core_id_))
+                return false;
+            ++s.ip;
+            s.stop_reason = TURN_IDLE;
+            return true;
+        }
         default:
             return false;
         }
@@ -2818,6 +3340,14 @@ private:
     py::object disk_memory_;
     megapad::spinlock::SpinlockBank* locks_ = nullptr;
     py::object lock_bank_;
+    megapad::platform::PlatformTable* platform_ = nullptr;
+    py::object platform_owner_;
+    megapad::platform::HostedMailbox* mailbox_ = nullptr;
+    py::object mailbox_owner_;
+    int full_cores_ = 0;
+    int total_cores_ = 0;
+    uint32_t last_stop_reason_ = TURN_PYTHON;
+    std::array<CoreSlot, 64> core_slots_{};
     const megapad::hybrid::RoutineCall* routine_call_ = nullptr;
     py::object routine_entry_;
     std::vector<NativeRoutine> routines_;
@@ -2843,7 +3373,12 @@ PYBIND11_MODULE(_megaforth_native, module) {
     megapad::platform::register_bindings(module);
     megapad::dictionary::register_bindings(module);
     megapad::walker::register_bindings(module);
-    module.attr("SEMANTIC_API_VERSION") = 20;
+    module.attr("SEMANTIC_API_VERSION") = 21;
+    module.attr("TURN_PYTHON") = py::int_(static_cast<uint32_t>(TURN_PYTHON));
+    module.attr("TURN_QUANTUM") = py::int_(static_cast<uint32_t>(TURN_QUANTUM));
+    module.attr("TURN_SPIN") = py::int_(static_cast<uint32_t>(TURN_SPIN));
+    module.attr("TURN_IDLE") = py::int_(static_cast<uint32_t>(TURN_IDLE));
+    module.attr("TURN_DONE") = py::int_(static_cast<uint32_t>(TURN_DONE));
     module.attr("MACHINE_STOPPED_CALL") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_CALL));
     module.attr("MACHINE_STOPPED_RESUME") = py::int_(static_cast<uint32_t>(MACHINE_STOPPED_RESUME));
     module.attr("MACHINE_CALLBACK") = py::int_(static_cast<uint32_t>(MACHINE_CALLBACK));
@@ -2873,6 +3408,31 @@ PYBIND11_MODULE(_megaforth_native, module) {
         .def_property_readonly("task", &NativeProgram::task)
         .def("bind_storage", &NativeProgram::bind_storage, py::arg("services"),
              py::arg("memory"), py::arg("lock_bank"))
+        .def("bind_platform", &NativeProgram::bind_platform,
+             py::arg("platform_table"), py::arg("mailbox"), py::arg("lock_bank"),
+             py::arg("full_cores"), py::arg("total_cores"))
+        .def("last_stop_reason", &NativeProgram::last_stop_reason)
+        .def("init_core", &NativeProgram::init_core,
+             py::arg("core"), py::arg("xt"), py::arg("data_state"),
+             py::arg("return_state"), py::arg("root_dispatch_id"),
+             py::arg("fpcsr") = 0)
+        .def("adopt_core", &NativeProgram::adopt_core,
+             py::arg("core"), py::arg("xt"), py::arg("ip"),
+             py::arg("data_state"), py::arg("return_state"),
+             py::arg("continuations"), py::arg("root_dispatch_id"),
+             py::arg("fpcsr") = 0)
+        .def("run_core_turn", &NativeProgram::run_core_turn,
+             py::arg("core"), py::arg("budget"), py::arg("allow_idle") = true,
+             py::arg("tile_state") = py::none(),
+             py::arg("crc") = false, py::arg("disk") = false,
+             py::arg("field_raw") = false, py::arg("spinlocks") = false,
+             py::arg("platform_mmio") = false)
+        .def("evict_core", &NativeProgram::evict_core, py::arg("core"))
+        .def("finish_core", &NativeProgram::finish_core, py::arg("core"))
+        .def("release_core", &NativeProgram::release_core, py::arg("core"))
+        .def("core_resident", &NativeProgram::core_resident, py::arg("core"))
+        .def("core_call_chain", &NativeProgram::core_call_chain, py::arg("core"))
+        .def("core_peaks", &NativeProgram::core_peaks, py::arg("core"))
         .def("snapshot_stack", &NativeProgram::snapshot_stack,
              py::arg("bounds"), py::arg("continuations") = py::none())
         .def("run", &NativeProgram::run, py::arg("xt"), py::arg("ip"),
@@ -2880,7 +3440,8 @@ PYBIND11_MODULE(_megaforth_native, module) {
              py::arg("continuations"), py::arg("remaining_steps"),
              py::arg("fpcsr") = 0, py::arg("machine_allowance") = 0,
              py::arg("tile_state") = py::none(), py::arg("crc") = false,
-             py::arg("disk") = false, py::arg("field_raw") = false)
+             py::arg("disk") = false, py::arg("field_raw") = false,
+             py::arg("spinlocks") = false, py::arg("platform_mmio") = false)
         .def("bind_routines", &NativeProgram::bind_routines, py::arg("entry"))
         .def("set_routine", &NativeProgram::set_routine, py::arg("index"), py::arg("image"),
              py::arg("inputs"), py::arg("outputs"), py::arg("rules"), py::arg("sites"))
@@ -2894,6 +3455,7 @@ PYBIND11_MODULE(_megaforth_native, module) {
     EXPORT_OPCODE(OP_R_PUSH); EXPORT_OPCODE(OP_R_POP); EXPORT_OPCODE(OP_R_PEEK);
     EXPORT_OPCODE(OP_DO); EXPORT_OPCODE(OP_QUESTION_DO); EXPORT_OPCODE(OP_LOOP);
     EXPORT_OPCODE(OP_PLUS_LOOP); EXPORT_OPCODE(OP_UNLOOP); EXPORT_OPCODE(OP_ABORT_IF);
+    EXPORT_OPCODE(OP_IDLE);
     EXPORT_OPCODE(OP_R_PUSH_PAIR); EXPORT_OPCODE(OP_R_POP_PAIR); EXPORT_OPCODE(OP_R_PEEK_PAIR);
     EXPORT_OPCODE(OP_SCALAR_FP); EXPORT_OPCODE(OP_FPCSR_FETCH);
     EXPORT_OPCODE(OP_FPCSR_STORE); EXPORT_OPCODE(OP_CALL_ROUTINE);
@@ -2960,6 +3522,9 @@ PYBIND11_MODULE(_megaforth_native, module) {
     // Native admission remains bound to those installed word objects, never
     // a later namesake.
     PRIMITIVE("COREID", OP_COREID); PRIMITIVE("TASK-ID", OP_TASK_ID);
+    PRIMITIVE("NCORES", OP_NCORES); PRIMITIVE("N-FULL", OP_NFULL);
+    PRIMITIVE("MICRO?", OP_MICRO_Q);
+    PRIMITIVE("SPIN@", OP_SPIN_FETCH); PRIMITIVE("SPIN!", OP_SPIN_RELEASE);
     PRIMITIVE("I", OP_I); PRIMITIVE("J", OP_J);
     module.attr("PRIMITIVE_OPCODES") = primitives;
 #undef PRIMITIVE

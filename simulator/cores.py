@@ -26,6 +26,7 @@ start, and the round's end moves it on by the round's longest turn.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from shared.cells import u64
@@ -83,6 +84,18 @@ class _NotRun:
         return "NOT_RUN"
 
 
+@dataclass(slots=True)
+class _NativeWorker:
+    """Host metadata for a worker whose execution state lives in NativeProgram."""
+
+    context: object
+    meter: object
+    root_id: int
+    return_snapshot: tuple
+    capture_checkpoint: int
+    had_pointer_capture: bool
+
+
 # What run_host returns when core 0 slept through the round.
 NOT_RUN = _NotRun()
 
@@ -137,6 +150,11 @@ class HostedCores:
         self.scheduler = extension.CoreScheduler(self.total_cores, quantum)
         self._turn_end = extension.TurnEnd
         self._idle = extension.CoreState.IDLE
+        self._turn_python = extension.TURN_PYTHON
+        self._turn_quantum = extension.TURN_QUANTUM
+        self._turn_spin = extension.TURN_SPIN
+        self._turn_idle = extension.TURN_IDLE
+        self._turn_done = extension.TURN_DONE
         self.active = 0
         # The worker slots, which CORE-STATUS / KERNEL-STATUS read: the job
         # each core was last given, zero once it ends. Core 0's slot takes a
@@ -147,6 +165,9 @@ class HostedCores:
         # Each worker's job between its turns; core 0's suspension is the
         # host's (MegaForthRuntime._suspended_execution).
         self._suspensions: list[object | None] = [None] * self.total_cores
+        # Workers whose execution state stays resident inside NativeProgram
+        # across turns without constructing Python suspension objects.
+        self._native_workers: list[_NativeWorker | None] = [None] * self.total_cores
         self._peak_ds = [0] * self.total_cores
         self._peak_rs = [0] * self.total_cores
         self._full_mask = (1 << full_cores) - 1
@@ -236,6 +257,12 @@ class HostedCores:
             cluster.enabled = want
             cluster.reset_shared_state()
             for mc in range(cluster.id_base, cluster.id_base + MICROCORES_PER_CLUSTER):
+                native_worker = self._native_workers[mc]
+                if native_worker is not None:
+                    self._native_workers[mc] = None
+                    native = self.runtime._native_execution
+                    if native is not None:
+                        native.release_core(mc)
                 suspended = self._suspensions[mc]
                 if suspended is not None:
                     self._suspensions[mc] = None
@@ -319,6 +346,51 @@ class HostedCores:
             for core in range(self.total_cores)
         ]
 
+    def _evict_native_worker(self, core: int):
+        """Materialize a resident native worker into a Python suspension."""
+
+        worker = self._native_workers[core]
+        if worker is None:
+            return None
+        from simulator.runtime import _DispatchCursor, _SuspendedExecution
+
+        self._native_workers[core] = None
+        native = self.runtime._native_execution
+        assert native is not None
+        xt, ip = native.evict_core(core, worker.context)
+        self._record_worker_peaks(core, worker.context)
+        handle = self.runtime._allocate_suspension_handle()
+        had_capture = (
+            worker.had_pointer_capture
+            or worker.context.returns.has_pointer_captures_after(
+                worker.capture_checkpoint
+            )
+        )
+        suspended = _SuspendedExecution(
+            handle=handle,
+            context=worker.context,
+            meter=worker.meter,
+            starting_steps=0,
+            root_id=worker.root_id,
+            cursor=_DispatchCursor(xt, ip, host_yield=True),
+            return_snapshot=worker.return_snapshot,
+            capture_checkpoint=worker.capture_checkpoint,
+            had_pointer_capture=had_capture,
+            blocked_data_snapshot=(),
+            blocked_return_snapshot=(),
+            quantum_steps=None,
+            machine_quantum_instructions=None,
+        )
+        worker.context._lease_for_suspension(handle.sequence)
+        return suspended
+
+    def evict_all_native_workers(self) -> None:
+        """Evict every resident native worker before plans are invalidated."""
+
+        for core in range(1, self.total_cores):
+            if self._native_workers[core] is not None:
+                self._suspensions[core] = self._evict_native_worker(core)
+
     def suspended_call_chains(self):
         """For each worker whose job is suspended, the execution tokens of
         the words it runs inside: the word it stopped in, then its
@@ -327,7 +399,11 @@ class HostedCores:
         from simulator.stacks import Continuation
 
         snapshot = self.runtime._stack_snapshot
+        native = self.runtime._native_execution
         for core in range(1, self.total_cores):
+            if self._native_workers[core] is not None and native is not None:
+                yield core, list(native.core_call_chain(core))
+                continue
             suspended = self._suspensions[core]
             if suspended is None:
                 continue
@@ -807,10 +883,20 @@ class HostedCores:
         if context.returns.peak_depth > self._peak_rs[core]:
             self._peak_rs[core] = context.returns.peak_depth
 
+    def _record_native_worker_peaks(self, core: int, native) -> None:
+        ds_peak, rs_peak = native.core_peaks(core)
+        if ds_peak > self._peak_ds[core]:
+            self._peak_ds[core] = ds_peak
+        if rs_peak > self._peak_rs[core]:
+            self._peak_rs[core] = rs_peak
+
     def peak_depths(self) -> dict[int, dict[str, int]]:
         result: dict[int, dict[str, int]] = {}
         usable_cells = (WORKER_DATA_BELOW_TOP - STACK_RESERVE) // 8
+        native = self.runtime._native_execution
         for core in range(1, self.full_cores):
+            if self._native_workers[core] is not None and native is not None:
+                self._record_native_worker_peaks(core, native)
             suspended = self._suspensions[core]
             if suspended is not None:
                 self._record_worker_peaks(core, suspended.context)
@@ -894,8 +980,29 @@ class HostedCores:
         try:
             self.take_signals(core)
             budget = scheduler.turn_left
+            native = runtime._native_execution
+            if (
+                native is not None
+                and native.generation != runtime.dictionary.execution_generation
+            ):
+                native.invalidate()
+            worker = self._native_workers[core]
             prior = self._suspensions[core]
-            if prior is None:
+            if worker is None and prior is not None and native is not None:
+                if native.adopt_core(core, prior):
+                    prior.context._release_suspension(prior.handle.sequence)
+                    worker = _NativeWorker(
+                        context=prior.context,
+                        meter=prior.meter,
+                        root_id=prior.root_id,
+                        return_snapshot=prior.return_snapshot,
+                        capture_checkpoint=prior.capture_checkpoint,
+                        had_pointer_capture=prior.had_pointer_capture,
+                    )
+                    self._suspensions[core] = None
+                    self._native_workers[core] = worker
+                    prior = None
+            if worker is None and prior is None:
                 xt = self._jobs[core]
                 if xt == 0:
                     scheduler.end_turn(turn_end.DONE)
@@ -913,20 +1020,65 @@ class HostedCores:
                 word = runtime._resolve_dispatch_word(xt)
                 active_context = self._micro_context(core)
                 active_context.data.push(self._micro_args[core])
-                suspended = runtime._execute_guarded(
-                    word,
-                    active_context,
-                    meter,
-                    allow_idle=True,
-                    quantum_steps=budget,
-                    publish=False,
-                )
-            else:
+                if native is not None and native.can_start_core(word, active_context, meter):
+                    root_id = runtime._allocate_dispatch_root_id()
+                    if native.start_core(core, word, active_context, meter, root_id):
+                        worker = _NativeWorker(
+                            context=active_context,
+                            meter=meter,
+                            root_id=root_id,
+                            return_snapshot=(),
+                            capture_checkpoint=0,
+                            had_pointer_capture=False,
+                        )
+                        self._native_workers[core] = worker
+                if worker is None:
+                    suspended = runtime._execute_guarded(
+                        word,
+                        active_context,
+                        meter,
+                        allow_idle=True,
+                        quantum_steps=budget,
+                        publish=False,
+                    )
+            elif worker is None:
                 meter = prior.meter
                 before = meter.steps
                 active_context = prior.context
                 self._suspensions[core] = None
                 suspended = runtime._resume_scheduled(prior, budget)
+
+            if worker is not None:
+                assert native is not None
+                meter = worker.meter
+                before = meter.steps
+                active_context = worker.context
+                stop, _steps = native.run_core_turn(
+                    core, meter, budget, allow_idle=True
+                )
+                if stop == self._turn_done:
+                    self._native_workers[core] = None
+                    native.finish_core(core, active_context)
+                    suspended = None
+                elif stop in (self._turn_quantum, self._turn_spin, self._turn_idle):
+                    self._record_native_worker_peaks(core, native)
+                    taken = meter.steps - before
+                    scheduler.account(taken)
+                    self.other_steps += taken
+                    if stop == self._turn_quantum:
+                        scheduler.end_turn(turn_end.QUANTUM)
+                    elif stop == self._turn_spin:
+                        scheduler.end_turn(turn_end.SPIN)
+                    else:
+                        scheduler.end_turn(turn_end.SLEEP, None)
+                    ended = True
+                else:
+                    evicted = self._evict_native_worker(core)
+                    remaining = budget - (meter.steps - before)
+                    if remaining > 0:
+                        suspended = runtime._resume_scheduled(evicted, remaining)
+                    else:
+                        suspended = evicted
         except PrivilegeFault:
             fault_code = -22
             suspended = None
@@ -1005,14 +1157,35 @@ class HostedCores:
         try:
             self.take_signals(core)
             budget = scheduler.turn_left
+            native = runtime._native_execution
+            if (
+                native is not None
+                and native.generation != runtime.dictionary.execution_generation
+            ):
+                native.invalidate()
+            worker = self._native_workers[core]
             prior = self._suspensions[core]
-            if prior is None:
+            if worker is None and prior is not None and native is not None:
+                if native.adopt_core(core, prior):
+                    prior.context._release_suspension(prior.handle.sequence)
+                    worker = _NativeWorker(
+                        context=prior.context,
+                        meter=prior.meter,
+                        root_id=prior.root_id,
+                        return_snapshot=prior.return_snapshot,
+                        capture_checkpoint=prior.capture_checkpoint,
+                        had_pointer_capture=prior.had_pointer_capture,
+                    )
+                    self._suspensions[core] = None
+                    self._native_workers[core] = worker
+                    prior = None
+            if worker is None and prior is None:
                 xt = self._jobs[core]
                 if xt == 0:
                     scheduler.end_turn(turn_end.DONE)
                     ended = True
                     return
-                from simulator.runtime import _StepMeter
+                from simulator.runtime import ColonDefinition, _StepMeter
 
                 meter = _StepMeter(None, runtime._account_semantic_step)
                 try:
@@ -1023,20 +1196,70 @@ class HostedCores:
                         "execution token"
                     ) from None
                 active_context = self._context(core)
-                suspended = runtime._execute_guarded(
-                    word,
-                    active_context,
-                    meter,
-                    allow_idle=True,
-                    quantum_steps=budget,
-                    publish=False,
-                )
-            else:
+                if (
+                    native is not None
+                    and isinstance(word.implementation, ColonDefinition)
+                    and not word.implementation.is_kernel
+                    and native.can_start_core(word, active_context, meter)
+                ):
+                    root_id = runtime._allocate_dispatch_root_id()
+                    if native.start_core(core, word, active_context, meter, root_id):
+                        worker = _NativeWorker(
+                            context=active_context,
+                            meter=meter,
+                            root_id=root_id,
+                            return_snapshot=(),
+                            capture_checkpoint=0,
+                            had_pointer_capture=False,
+                        )
+                        self._native_workers[core] = worker
+                if worker is None:
+                    suspended = runtime._execute_guarded(
+                        word,
+                        active_context,
+                        meter,
+                        allow_idle=True,
+                        quantum_steps=budget,
+                        publish=False,
+                    )
+            elif worker is None:
                 meter = prior.meter
                 before = meter.steps
                 active_context = prior.context
                 self._suspensions[core] = None
                 suspended = runtime._resume_scheduled(prior, budget)
+
+            if worker is not None:
+                assert native is not None
+                meter = worker.meter
+                before = meter.steps
+                active_context = worker.context
+                stop, _steps = native.run_core_turn(
+                    core, meter, budget, allow_idle=True
+                )
+                if stop == self._turn_done:
+                    self._native_workers[core] = None
+                    native.finish_core(core, active_context)
+                    suspended = None
+                elif stop in (self._turn_quantum, self._turn_spin, self._turn_idle):
+                    self._record_native_worker_peaks(core, native)
+                    taken = meter.steps - before
+                    scheduler.account(taken)
+                    self.other_steps += taken
+                    if stop == self._turn_quantum:
+                        scheduler.end_turn(turn_end.QUANTUM)
+                    elif stop == self._turn_spin:
+                        scheduler.end_turn(turn_end.SPIN)
+                    else:
+                        scheduler.end_turn(turn_end.SLEEP, None)
+                    ended = True
+                else:
+                    evicted = self._evict_native_worker(core)
+                    remaining = budget - (meter.steps - before)
+                    if remaining > 0:
+                        suspended = runtime._resume_scheduled(evicted, remaining)
+                    else:
+                        suspended = evicted
         except ForthAbort:
             # ABORT, ABORT" or QUIT ended the job, or a fault did once
             # reported; the QUIT-XT! callback ran on the job's stacks.

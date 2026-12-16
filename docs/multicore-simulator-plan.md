@@ -707,6 +707,33 @@ Two parts, reviewed apart from the stages before them:
   Python-owned operation, its quantum or `IDL`. By
   estimate a turn switch then costs a fraction of a microsecond instead of
   about 20 µs, which also makes smaller quanta affordable.
+
+  Built on 2026-12-16:
+  - `shared/accel/mmio_device.h` and `simulator/accel/platform_bindings.h`
+    add `native_safe(...)` and `PlatformTable::try_native_read` /
+    `try_native_write` so pure-C++ MMIO devices (`SysInfo` reads,
+    `HostedMailbox`, `SpinlockBank`, `ChipletWindowDevice`) run natively
+    without returning to Python, while Python-backed devices, `SysInfo`
+    `CLUSTER_EN` writes, and `AudioInputWindow` decline cleanly to Python.
+  - `simulator/accel/semantic_executor.cpp` (`SEMANTIC_API_VERSION = 21`)
+    adds `OP_IDLE`, `OP_SPIN_FETCH`, `OP_SPIN_RELEASE`, `OP_NCORES`,
+    `OP_NFULL`, `OP_MICRO_Q`, `TurnStop` (`TURN_PYTHON`, `TURN_QUANTUM`,
+    `TURN_SPIN`, `TURN_IDLE`, `TURN_DONE`), `bind_platform(...)`, native
+    MMIO fallback in `GeneralPath`, and 64 resident C++ `CoreSlot`s
+    (`init_core`, `adopt_core`, `run_core_turn`, `evict_core`, `finish_core`,
+    `release_core`, `core_resident`, `core_call_chain`, `core_peaks`) with
+    C++ continuation tables and direct root-continuation completion.
+  - `simulator/native_execution.py` and `simulator/cores.py` keep full-core
+    and microcore workers resident in C++ across quantum yields, busy
+    spinlocks, and `IDL` sleeps, evicting cleanly on `OP_STOP`, faults,
+    dictionary invalidation, or `CLUSTER-EN!` reset and re-adopting on
+    subsequent turns.
+  - Tests: `tests/simulator/test_native_turns.py` verifies sparse and dense
+    multi-turn residency, odd-quantum exact step parity, native `SPIN@`/
+    `SPIN!` contention, native `IDL` sleep/wake residency, native MMIO vs
+    Python-device fallback, call-chain/peak inspection, invalidation
+    eviction, microcore native turns with U-mode MPU `-22` fault recovery
+    and cluster reset, and cycle-GC collection.
 - **8b, speculation.** With dense guest memory, the round's native turns run
   on 1, 2 or 4 host lanes with the interpreter lock released, under the
   commit rule of section 4.8.

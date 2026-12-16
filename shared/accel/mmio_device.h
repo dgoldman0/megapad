@@ -64,6 +64,16 @@ public:
         static_cast<void>(core);
         return 0;
     }
+    // Whether a native executor turn may call preflight/read8/write8 without
+    // returning to Python (true for pure-C++ devices whose access invokes no
+    // Python callback).
+    virtual bool native_safe(Offset offset, unsigned width,
+                             bool write) const noexcept {
+        static_cast<void>(offset);
+        static_cast<void>(width);
+        static_cast<void>(write);
+        return true;
+    }
 };
 
 // The widths of MegaPad's scalar loads and stores.
