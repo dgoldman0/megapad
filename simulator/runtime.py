@@ -35,6 +35,7 @@ from shared.crypto_caps import (
 )
 from shared.storage import STORAGE_UNIT_TABLE
 from simulator import crc as crc_service
+from simulator.clusters import MICROCORES_PER_CLUSTER
 from simulator.tasks import SLOT_REGION_BYTES, HostedTasks
 from simulator.cores import (
     MAX_FULL_CORES,
@@ -278,6 +279,7 @@ class PrimitiveDefinition:
 @dataclass(frozen=True, slots=True)
 class ColonDefinition:
     operations: tuple[Operation, ...]
+    is_kernel: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +390,60 @@ class DirectiveKind(Enum):
     PLUS_LOOP = auto()
     TO = auto()
     NONAME = auto()
+    KERNEL_COLON = auto()
+    SEMI_KERNEL = auto()
+
+
+_MAX_CLUSTERS = 3
+
+# Admitted directives inside ``KERNEL: ... ;KERNEL``, matching ``krn_interp_word``
+# in ``bios.asm``.
+_KERNEL_ADMITTED_DIRECTIVES: frozenset[DirectiveKind] = frozenset({
+    DirectiveKind.SEMI_KERNEL,
+    DirectiveKind.BACKSLASH_COMMENT,
+    DirectiveKind.PAREN_COMMENT,
+    DirectiveKind.IF,
+    DirectiveKind.ELSE,
+    DirectiveKind.THEN,
+    DirectiveKind.BEGIN,
+    DirectiveKind.UNTIL,
+    DirectiveKind.WHILE,
+    DirectiveKind.REPEAT,
+    DirectiveKind.AGAIN,
+    DirectiveKind.DO,
+    DirectiveKind.QUESTION_DO,
+    DirectiveKind.LOOP,
+    DirectiveKind.PLUS_LOOP,
+    DirectiveKind.LEAVE,
+    DirectiveKind.UNLOOP,
+    DirectiveKind.EXIT,
+    DirectiveKind.RECURSE,
+    DirectiveKind.TO_R,
+    DirectiveKind.R_FROM,
+    DirectiveKind.R_FETCH,
+})
+
+# Admitted primitive words inside ``KERNEL: ... ;KERNEL``, matching
+# ``krn_vocab_table`` in ``bios.asm`` (87 words).
+_KERNEL_ADMITTED_PRIMITIVES: frozenset[bytes] = frozenset({
+    b"DUP", b"DROP", b"SWAP", b"OVER", b"ROT", b"-ROT", b"NIP", b"TUCK",
+    b"?DUP", b"2DUP", b"2DROP", b"2SWAP", b"2OVER", b"PICK", b"DEPTH",
+    b"+", b"-", b"*", b"/", b"MOD", b"/MOD", b"NEGATE", b"ABS", b"MIN",
+    b"MAX", b"1+", b"1-", b"2*", b"2/", b"CELL+", b"CELLS",
+    b"AND", b"OR", b"XOR", b"INVERT", b"LSHIFT", b"RSHIFT",
+    b"=", b"<>", b"<", b">", b"<=", b">=", b"U<", b"U>",
+    b"0=", b"0<>", b"0<", b"0>", b"TRUE", b"FALSE",
+    b"@", b"!", b"+!", b"C@", b"C!", b"W@", b"W!", b"L@", b"L!",
+    b"SPAD", b"COREID", b"NCORES", b"N-FULL", b"MICRO?",
+    b"BARRIER-ARRIVE", b"BARRIER-STATUS", b"SPIN@", b"SPIN!",
+    b"CL-PRIV!", b"CL-PRIV@", b"CL-MPU-BASE!", b"CL-MPU-BASE@",
+    b"CL-MPU-LIMIT!", b"CL-MPU-LIMIT@",
+    b"I", b"J",
+    b"KRN-CRC-INIT", b"KRN-CRC-SEED", b"KRN-CRC-B", b"KRN-CRC-Q",
+    b"KRN-CRC-FIN", b"KRN-CRC-FINRAW",
+    b"KRN-SHA256-INIT", b"KRN-SHA256-BLOCK", b"KRN-SHA256-WORD",
+    b"KRN-SHA256-RELEASE",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,6 +546,8 @@ class _Compiler:
     temporary_checkpoint: DictionaryCheckpoint | None = None
     # The execution token :NONAME pushed, for a definition with no header.
     anonymous_xt: int | None = None
+    # True while compiling a ``KERNEL: ... ;KERNEL`` microcore kernel word.
+    is_kernel: bool = False
 
     @property
     def temporary(self) -> bool:
@@ -848,11 +906,20 @@ class MegaForthRuntime:
             self.memory = memory
         num_cores = self.memory.read64(MMIO_BASE + SYSINFO_NUM_CORES)
         num_full = self.memory.read64(MMIO_BASE + SYSINFO_NUM_FULL)
-        if num_cores != num_full or not 1 <= num_full <= MAX_FULL_CORES:
+        micro_count = int(num_cores) - int(num_full)
+        if (
+            not 1 <= num_full <= MAX_FULL_CORES
+            or micro_count < 0
+            or micro_count % MICROCORES_PER_CLUSTER != 0
+            or micro_count // MICROCORES_PER_CLUSTER > _MAX_CLUSTERS
+        ):
             raise ValueError(
                 "hosted runtime requires one to four advertised full cores "
-                "and no microcore cluster"
+                "and zero to three four-core microcore clusters"
             )
+        clusters = micro_count // MICROCORES_PER_CLUSTER
+        self._num_clusters = clusters
+        self._num_cores = int(num_cores)
         crypto_capabilities = self.memory.read64(
             MMIO_BASE + SYSINFO_CRYPTO_CAPS
         )
@@ -959,7 +1026,7 @@ class MegaForthRuntime:
         # Whether the primitive being called may be called again at the
         # core's next turn, and each core's polls of a held lock so far.
         self._lock_retry_allowed = False
-        self._lock_polls = [0] * num_full
+        self._lock_polls = [0] * int(num_cores)
         native_extension = None
         if selected_backend != "python":
             from simulator.native_execution import load_native_extension
@@ -1017,11 +1084,11 @@ class MegaForthRuntime:
         data_empty = bank0.base + bank0.size // 2
         return_empty = bank0.limit
         return_backing_floor = data_empty
-        if num_full > 1:
+        if num_full > 1 or clusters > 0:
             # The BIOS's layout: core n's 64 KiB zone ends at T - n * 64 KiB,
             # T Bank 0's size or 1 MiB, whichever is smaller. Core 0's data
             # stack starts at T / 2 and its return stack, at T, keeps to its
-            # zone, below which core 1's begins.
+            # zone, below which core 1's (or microcore cluster 0's) begins.
             return_empty = stack_zone_top(bank0, 0)
             data_empty = return_empty // 2
             return_backing_floor = return_empty - STACK_ZONE_BYTES
@@ -1171,9 +1238,12 @@ class MegaForthRuntime:
             # The engine's disk words move data through the memory of the
             # runtime that owns the service.
             service.bind_memory(self.memory)
-        if num_full > 1:
+        if num_full > 1 or clusters > 0:
             self._cores = HostedCores(
-                self, full_cores=num_full, quantum=turn_quantum_steps,
+                self,
+                full_cores=num_full,
+                clusters=clusters,
+                quantum=turn_quantum_steps,
             )
 
     @property
@@ -3006,6 +3076,16 @@ class MegaForthRuntime:
             if self.main_context.data.backed:
                 self.main_context.data.set_floor(proposed)
 
+    def is_kernel_xt(self, xt: int) -> bool:
+        """Whether ``xt`` resolves to a live compiled microcore kernel word."""
+
+        word = self.dictionary.live_word(u64(xt))
+        return (
+            word is not None
+            and isinstance(word.implementation, ColonDefinition)
+            and word.implementation.is_kernel
+        )
+
     def _invoke_primitive(
         self,
         implementation: PrimitiveDefinition,
@@ -3016,8 +3096,12 @@ class MegaForthRuntime:
         try:
             return implementation.callback(context)
         except InstructionFault as fault:
+            if self.active_core >= self._num_full:
+                raise
             raise self._instruction_fault_request(fault, context) from None
         except (StackOverflow, StackUnderflow) as exc:
+            if self.active_core >= self._num_full:
+                raise
             raise self._stack_fault_request(exc, context) from None
 
     def _preflight_dictionary_growth(
@@ -3617,8 +3701,9 @@ class MegaForthRuntime:
                         "interpret IF has no terminating THEN",
                         location,
                     )
+                end_word = ";KERNEL" if state.compiler.is_kernel else ";"
                 raise SourceError(
-                    f"definition {state.compiler.name!r} has no terminating ;",
+                    f"definition {state.compiler.name!r} has no terminating {end_word}",
                     state.compiler.location,
                 )
             if state.conditional_skip is not None:
@@ -4268,6 +4353,8 @@ class MegaForthRuntime:
             return False
 
         location = self._token_location(state)
+        if state.compiler is not None and state.compiler.is_kernel:
+            state.compiler = None
         if state.bios_evaluator:
             raise _UndefinedWord(token, location)
         raise SourceError(f"unknown word {token!r}", location)
@@ -4280,6 +4367,46 @@ class MegaForthRuntime:
         lines and the token replay both come here, as the BIOS's loops both
         go through its ``interp_found_word``.
         """
+
+        if (
+            state.compiler is not None
+            and state.compiler.compile_mode
+            and state.compiler.is_kernel
+        ):
+            impl = word.implementation
+            if isinstance(impl, DirectiveDefinition):
+                if impl.kind in _KERNEL_ADMITTED_DIRECTIVES:
+                    self._apply_directive(impl.kind, state)
+                    return True
+                state.compiler = None
+                self._compile_error(
+                    state,
+                    f"kernel forbids directive {word.name.decode('ascii', 'replace')}",
+                )
+            if word.immediate:
+                state.compiler = None
+                self._compile_error(
+                    state,
+                    f"kernel forbids immediate word {word.name.decode('ascii', 'replace')}",
+                )
+            if isinstance(impl, PrimitiveDefinition):
+                if word.name.upper() in _KERNEL_ADMITTED_PRIMITIVES:
+                    state.compiler.operations.append(Call(word.xt))
+                    return False
+            elif isinstance(impl, ColonDefinition) and impl.is_kernel:
+                state.compiler.operations.append(Call(word.xt))
+                return False
+            elif isinstance(impl, ConstantDefinition):
+                state.compiler.operations.append(Literal(impl.value))
+                return False
+            elif isinstance(impl, CreatedDefinition) and impl.action is None:
+                state.compiler.operations.append(Literal(word.body_address))
+                return False
+            state.compiler = None
+            self._compile_error(
+                state,
+                f"kernel forbids word {word.name.decode('ascii', 'replace')}",
+            )
 
         if isinstance(word.implementation, DirectiveDefinition):
             if (
@@ -4452,6 +4579,21 @@ class MegaForthRuntime:
             )
             state.compiler = _Compiler(name, self._token_location(state))
             return
+        if kind is DirectiveKind.KERNEL_COLON:
+            self.require_core0("KERNEL:")
+            if state.compiler is not None:
+                self._compile_error(state, "nested KERNEL: is not supported")
+            name = self._parse_required_word(state, "KERNEL:")
+            self._preflight_dictionary_growth(
+                self.dictionary.definition_size(name),
+                state.context,
+            )
+            state.compiler = _Compiler(
+                name,
+                self._token_location(state),
+                is_kernel=True,
+            )
+            return
         if kind is DirectiveKind.NONAME:
             if state.compiler is not None:
                 self._compile_error(state, "nested : is not supported")
@@ -4539,6 +4681,12 @@ class MegaForthRuntime:
             self._compile_error(state, f"{owner} is compile-only")
 
         if kind is DirectiveKind.SEMICOLON:
+            if compiler.is_kernel:
+                state.compiler = None
+                self._compile_error(
+                    state,
+                    "; cannot terminate KERNEL: (use ;KERNEL)",
+                )
             if compiler.temporary:
                 self._compile_error(
                     state,
@@ -4560,6 +4708,25 @@ class MegaForthRuntime:
             state.compiler = None
             # As in the BIOS, ``;`` publishes the colon name and makes the
             # index notification check as its last step.
+            notification = self.take_dictionary_index_notification()
+            if notification:
+                self._run_evaluated_word(
+                    self.dictionary.resolve(notification), state,
+                )
+        elif kind is DirectiveKind.SEMI_KERNEL:
+            if not compiler.is_kernel:
+                self._compile_error(state, ";KERNEL requires an open KERNEL:")
+            if compiler.controls:
+                state.compiler = None
+                self._compile_error(state, ";KERNEL has unresolved control flow")
+            operations = tuple((*compiler.operations, Return()))
+            word = self._define_dictionary_word(
+                compiler.name,
+                ColonDefinition(operations, is_kernel=True),
+                context=state.context,
+            )
+            state.definitions.append(word)
+            state.compiler = None
             notification = self.take_dictionary_index_notification()
             if notification:
                 self._run_evaluated_word(
@@ -4981,7 +5148,8 @@ class MegaForthRuntime:
             raise
         except ForthAbort as exc:
             primary_error = exc
-            self._fail_closed_active_bios_evaluator()
+            if self.active_core == 0:
+                self._fail_closed_active_bios_evaluator()
             if context.returns.has_pointer_captures_after(capture_checkpoint):
                 context._mark_host_control_fault(exc)
             # Normalize a direct host primitive ForthAbort to the same
@@ -4991,7 +5159,8 @@ class MegaForthRuntime:
             raise
         except BaseException as exc:
             primary_error = exc
-            self._fail_closed_active_bios_evaluator()
+            if self.active_core == 0:
+                self._fail_closed_active_bios_evaluator()
             if context.returns.has_pointer_captures_after(capture_checkpoint):
                 context._mark_host_control_fault(exc)
             context.returns.restore(return_snapshot)
@@ -5100,7 +5269,8 @@ class MegaForthRuntime:
             raise
         except ForthAbort as exc:
             primary_error = exc
-            self._fail_closed_active_bios_evaluator()
+            if self.active_core == 0:
+                self._fail_closed_active_bios_evaluator()
             suspended.had_pointer_capture = (
                 suspended.had_pointer_capture
                 or context.returns.has_pointer_captures_after(
@@ -5114,7 +5284,8 @@ class MegaForthRuntime:
             raise
         except BaseException as exc:
             primary_error = exc
-            self._fail_closed_active_bios_evaluator()
+            if self.active_core == 0:
+                self._fail_closed_active_bios_evaluator()
             suspended.had_pointer_capture = (
                 suspended.had_pointer_capture
                 or context.returns.has_pointer_captures_after(
@@ -5404,6 +5575,8 @@ class MegaForthRuntime:
                         raise ExecutionError("primitive returned an invalid control result")
                     target = self._resolve_dispatch_word(invocation.xt)
             except (StackOverflow, StackUnderflow) as exc:
+                if self.active_core >= self._num_full:
+                    raise
                 request = self._stack_fault_request(exc, context)
                 if self._has_older_dispatch(context):
                     raise request from None
@@ -5417,6 +5590,23 @@ class MegaForthRuntime:
         if resume_cursor is None:
             if not isinstance(target.implementation, ColonDefinition):
                 raise ExecutionError(f"word {target.name!r} is not executable")
+            if (
+                not fault_entry
+                and target.implementation.is_kernel
+                and self.active_core < self._num_full
+            ):
+                fault = IllegalInstructionFault(
+                    f"microcore kernel {target.name!r} cannot execute on full core {self.active_core}"
+                )
+                request = self._instruction_fault_request(fault, context)
+                if self._has_older_dispatch(context):
+                    raise request
+                target, entry_ip = self._begin_guest_fault(
+                    request,
+                    context,
+                    meter,
+                )
+                fault_entry = True
             if not fault_entry:
                 try:
                     context.returns.push_continuation(
@@ -5426,6 +5616,8 @@ class MegaForthRuntime:
                         dispatch_id=root_id,
                     )
                 except (StackOverflow, StackUnderflow) as exc:
+                    if self.active_core >= self._num_full:
+                        raise
                     request = self._stack_fault_request(exc, context)
                     if self._has_older_dispatch(context):
                         raise request from None
@@ -5768,6 +5960,8 @@ class MegaForthRuntime:
                 else:
                     raise ExecutionError(f"unknown semantic operation {operation!r}")
             except (StackOverflow, StackUnderflow) as exc:
+                if self.active_core >= self._num_full:
+                    raise
                 request = self._stack_fault_request(exc, context)
                 if self._has_older_dispatch(context):
                     raise request from None
@@ -5864,6 +6058,18 @@ class MegaForthRuntime:
 
         if not isinstance(target.implementation, ColonDefinition):
             raise ExecutionError(f"word {target.name!r} is not executable")
+        if target.implementation.is_kernel and self.active_core < self._num_full:
+            fault = IllegalInstructionFault(
+                f"microcore kernel {target.name!r} cannot execute on full core {self.active_core}"
+            )
+            request = self._instruction_fault_request(fault, context)
+            if self._has_older_dispatch(context):
+                raise request
+            return self._begin_guest_fault(
+                request,
+                context,
+                meter,
+            )
         context.returns.push_continuation(caller.xt, return_ip)
         return target, 0
 

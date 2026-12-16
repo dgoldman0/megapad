@@ -309,12 +309,11 @@ def test_runtime_fails_closed_without_one_admitted_sysinfo_profile() -> None:
     with pytest.raises(ValueError, match="one to four advertised full cores"):
         MegaForthRuntime(memory=zero_full)
 
-    # Microcores, advertised as cores beyond the full ones, wait for their
-    # kernels.
+    # Partial microcore counts (not a multiple of 4 per cluster) are rejected.
     microcores = SparseAddressSpace(
         mmio=_SysInfoProfileMMIO(0, num_cores=2, num_full=1)
     )
-    with pytest.raises(ValueError, match="no microcore cluster"):
+    with pytest.raises(ValueError, match="four-core microcore clusters"):
         MegaForthRuntime(memory=microcores)
 
 

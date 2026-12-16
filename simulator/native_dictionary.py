@@ -96,6 +96,7 @@ class NativeColonDefinition(ColonDefinition):
         self = object.__new__(cls)
         object.__setattr__(self, "_body", body)
         object.__setattr__(self, "_operations", None)
+        object.__setattr__(self, "is_kernel", False)
         return self
 
     @property

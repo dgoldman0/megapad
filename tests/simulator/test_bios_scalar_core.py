@@ -78,6 +78,23 @@ def test_rich_terminal_and_geometry_words_extend_the_core_append_only() -> None:
         b"STACK-FLOOR!",
         b"STACK-BOUNDS@",
         b"STACK-FAULT-BASE",
+        b"KERNEL:",
+        b";KERNEL",
+        b"KERNEL?",
+        b"KERNEL-RUN",
+        b"KERNEL-WAIT",
+        b"KERNEL-STATUS",
+        b"KERNEL-RESULT@",
+        b"KRN-CRC-INIT",
+        b"KRN-CRC-SEED",
+        b"KRN-CRC-B",
+        b"KRN-CRC-Q",
+        b"KRN-CRC-FIN",
+        b"KRN-CRC-FINRAW",
+        b"KRN-SHA256-INIT",
+        b"KRN-SHA256-BLOCK",
+        b"KRN-SHA256-WORD",
+        b"KRN-SHA256-RELEASE",
     )
     assert len(runtime.dictionary.words) == 380 + len(frontier)
     words = runtime.dictionary.words[:-len(frontier)]

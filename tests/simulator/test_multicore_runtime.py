@@ -56,15 +56,20 @@ VARIABLE COUNTER  0 COUNTER !
 
 
 @pytest.mark.parametrize("executor", EXECUTORS)
-def test_the_runtime_admits_one_to_four_full_cores_and_no_cluster(executor):
+def test_the_runtime_admits_one_to_four_full_cores_and_clusters(executor):
     for cores in (1, 2, 3, 4):
         runtime = _runtime(cores, executor)
         assert (runtime.cores is None) == (cores == 1)
         runtime.evaluate(b"VARIABLE N  NCORES N !  VARIABLE F  N-FULL F !")
         assert (_cell(runtime, "N"), _cell(runtime, "F")) == (cores, cores)
     memory = create_address_space(topology=Topology(full_cores=2, clusters=1))
-    with pytest.raises(ValueError, match="no microcore cluster"):
-        MegaForthRuntime(memory=memory, execution_backend=executor)
+    clustered = MegaForthRuntime(memory=memory, execution_backend=executor)
+    assert clustered.cores is not None
+    assert clustered.cores.full_cores == 2
+    assert clustered.cores.cluster_count == 1
+    assert clustered.cores.total_cores == 6
+    clustered.evaluate(b"VARIABLE N  NCORES N !  VARIABLE F  N-FULL F !")
+    assert (_cell(clustered, "N"), _cell(clustered, "F")) == (6, 2)
 
 
 @pytest.mark.parametrize("executor", EXECUTORS)

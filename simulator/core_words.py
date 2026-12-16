@@ -26,7 +26,11 @@ from simulator.aes import (
     AES_TAG,
 )
 from simulator.dictionary import MAX_NAME_BYTES
-from simulator.errors import DivideByZeroFault, ExecutionError
+from simulator.errors import (
+    DivideByZeroFault,
+    ExecutionError,
+    IllegalInstructionFault,
+)
 from simulator.entropy import (
     TRNG_RAND8,
     TRNG_RAND64,
@@ -76,6 +80,7 @@ from simulator.runtime import (
     ExecutionContext,
     Invoke,
     MegaForthRuntime,
+    _RetryAtNextTurn,
 )
 from simulator.sha3 import SHA3_CONTROL, SHA3_STATUS
 
@@ -1310,13 +1315,13 @@ def _full_cores(runtime: MegaForthRuntime) -> int:
 
 
 def _wake_core(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
-    """``WAKE-CORE ( xt core -- )``: the job enters the full core's slot and
+    """``WAKE-CORE ( xt core -- )``: the job enters the core's slot and
     goes to it by IPI, as the BIOS's word sends it."""
 
     core_id = context.data.peek()
     xt = context.data.peek(1)
     cores = runtime.cores
-    if cores is None or core_id >= cores.full_cores or core_id == runtime.active_core:
+    if cores is None or core_id >= cores.total_cores or core_id == runtime.active_core:
         raise ExecutionError(
             f"WAKE-CORE needs a full core other than the caller's, got core "
             f"ID 0x{core_id:016x}; execution token 0x{xt:016x} and core ID "
@@ -1399,15 +1404,32 @@ def _mbox_fetch(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
     context.data.push(runtime.memory.mmio.mailbox.data(runtime.active_core))
 
 
-def _cluster_enable_store(context: ExecutionContext) -> None:
+def _cluster_enable_store(
+    runtime: MegaForthRuntime,
+    context: ExecutionContext,
+) -> None:
     mask = context.data.peek()
-    if mask != 0:
-        raise ExecutionError(
-            "CLUSTER-EN! cannot enable micro-core clusters, which the hosted "
-            f"profiles do not have, got mask 0x{mask:016x}; the mask was not "
-            "consumed"
-        )
+    if runtime._num_clusters == 0:
+        if mask != 0:
+            raise ExecutionError(
+                "CLUSTER-EN! cannot enable micro-core clusters, which the hosted "
+                f"profiles do not have, got mask 0x{mask:016x}; the mask was not "
+                "consumed"
+            )
+        context.data.pop()
+        return
     context.data.pop()
+    runtime.memory.mmio.sysinfo.set_cluster_enable(mask)
+
+
+def _cluster_enable_fetch(
+    runtime: MegaForthRuntime,
+    context: ExecutionContext,
+) -> None:
+    if runtime._num_clusters == 0:
+        context.data.push(0)
+        return
+    context.data.push(runtime.memory.mmio.sysinfo.cluster_enable)
 
 
 def _cluster_unavailable(
@@ -1423,6 +1445,236 @@ def _cluster_unavailable(
     raise ExecutionError(
         f"{word} is unavailable without a hosted micro-core cluster{suffix}"
     )
+
+
+def _active_cluster(runtime: MegaForthRuntime):
+    cores = runtime.cores
+    if cores is None:
+        return None
+    return cores.cluster_for(runtime.active_core)
+
+
+def _barrier_arrive(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "BARRIER-ARRIVE")
+    cluster = _active_cluster(runtime)
+    if cluster is not None:
+        if not cluster.barrier_arrive_core(runtime.active_core):
+            _retry_cluster_engine(runtime, "BARRIER-ARRIVE")
+
+
+def _barrier_status(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "BARRIER-STATUS")
+    cluster = _active_cluster(runtime)
+    if cluster is None:
+        context.data.push(0)
+        return
+    status = cluster.barrier_status(runtime.active_core)
+    context.data.push(status)
+    if (status & 0x100) == 0:
+        runtime._turn_end_requested = True
+
+
+def _cl_priv_store(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-PRIV!", operand=True)
+    val = context.data.pop()
+    cluster = _active_cluster(runtime)
+    if cluster is not None:
+        cluster.set_priv_level(val)
+        assert runtime.cores is not None
+        runtime.cores.sync_active_mpu()
+
+
+def _cl_priv_fetch(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-PRIV@")
+    cluster = _active_cluster(runtime)
+    context.data.push(0 if cluster is None else cluster.cl_priv_level)
+
+
+def _cl_mpu_base_store(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-MPU-BASE!", operand=True)
+    val = context.data.pop()
+    cluster = _active_cluster(runtime)
+    if cluster is not None:
+        cluster.set_mpu_base(val)
+        assert runtime.cores is not None
+        runtime.cores.sync_active_mpu()
+
+
+def _cl_mpu_base_fetch(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-MPU-BASE@")
+    cluster = _active_cluster(runtime)
+    context.data.push(0 if cluster is None else cluster.cl_mpu_base)
+
+
+def _cl_mpu_limit_store(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-MPU-LIMIT!", operand=True)
+    val = context.data.pop()
+    cluster = _active_cluster(runtime)
+    if cluster is not None:
+        cluster.set_mpu_limit(val)
+        assert runtime.cores is not None
+        runtime.cores.sync_active_mpu()
+
+
+def _cl_mpu_limit_fetch(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    if runtime._num_clusters == 0:
+        _cluster_unavailable(context, "CL-MPU-LIMIT@")
+    cluster = _active_cluster(runtime)
+    context.data.push(0 if cluster is None else cluster.cl_mpu_limit)
+
+
+def _kernel_question(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    xt = context.data.peek()
+    context.data.replace_top(forth_flag(runtime.is_kernel_xt(xt)))
+
+
+def _kernel_run(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    """``KERNEL-RUN ( arg xt core -- status )``."""
+
+    core_id = context.data.pop()
+    xt = context.data.pop()
+    arg = context.data.peek()
+    cores = runtime.cores
+    if cores is None or cores.cluster_count == 0:
+        context.data.replace_top(u64(-1))
+        return
+    context.data.replace_top(cores.kernel_run(arg, xt, core_id))
+
+
+def _kernel_wait(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    """``KERNEL-WAIT ( core -- result )``."""
+
+    core_id = context.data.peek()
+    cores = runtime.cores
+    if cores is None or cores.cluster_count == 0:
+        context.data.replace_top(u64(-1))
+        return
+    while True:
+        done, result = cores.kernel_wait_poll(core_id)
+        if done:
+            context.data.replace_top(result)
+            return
+        runtime._turn_end_requested = True
+        if runtime._lock_retry_allowed:
+            raise _RetryAtNextTurn
+        if cores.turn_meter is not None and cores.active == 0:
+            cores.turn_meter.tick()
+            cores.preempt_inline(cores.turn_meter)
+            continue
+        raise ExecutionError(
+            f"KERNEL-WAIT on core {core_id} cannot advance without core scheduling"
+        )
+
+
+def _kernel_status(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    core_id = context.data.peek()
+    cores = runtime.cores
+    context.data.replace_top(0 if cores is None else cores.kernel_status(core_id))
+
+
+def _kernel_result_fetch(
+    runtime: MegaForthRuntime,
+    context: ExecutionContext,
+) -> None:
+    core_id = context.data.peek()
+    cores = runtime.cores
+    context.data.replace_top(0 if cores is None else cores.kernel_result(core_id))
+
+
+def _require_microcore_cluster(runtime: MegaForthRuntime, word: str):
+    cluster = _active_cluster(runtime)
+    if cluster is None:
+        raise IllegalInstructionFault(f"{word} runs on a microcore alone")
+    return cluster
+
+
+def _retry_cluster_engine(runtime: MegaForthRuntime, word: str) -> None:
+    runtime._turn_end_requested = True
+    if runtime._lock_retry_allowed:
+        raise _RetryAtNextTurn
+    raise ExecutionError(f"{word} contended on cluster engine outside a retryable turn")
+
+
+def _krn_crc_init(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-CRC-INIT")
+    mode = context.data.peek()
+    if not cluster.crc_init(runtime.active_core, mode):
+        _retry_cluster_engine(runtime, "KRN-CRC-INIT")
+    context.data.pop()
+
+
+def _krn_crc_seed(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-CRC-SEED")
+    seed = context.data.peek()
+    if not cluster.crc_seed(runtime.active_core, seed):
+        _retry_cluster_engine(runtime, "KRN-CRC-SEED")
+    context.data.pop()
+
+
+def _krn_crc_b(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-CRC-B")
+    byte_val = context.data.peek()
+    if not cluster.crc_byte(runtime.active_core, byte_val):
+        _retry_cluster_engine(runtime, "KRN-CRC-B")
+    context.data.pop()
+
+
+def _krn_crc_q(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-CRC-Q")
+    qword = context.data.peek()
+    if not cluster.crc_qword(runtime.active_core, qword):
+        _retry_cluster_engine(runtime, "KRN-CRC-Q")
+    context.data.pop()
+
+
+def _krn_crc_fin(
+    runtime: MegaForthRuntime,
+    context: ExecutionContext,
+    *,
+    raw: bool,
+) -> None:
+    name = "KRN-CRC-FINRAW" if raw else "KRN-CRC-FIN"
+    cluster = _require_microcore_cluster(runtime, name)
+    ok, val = cluster.crc_fin(runtime.active_core, raw=raw)
+    if not ok:
+        _retry_cluster_engine(runtime, name)
+    context.data.push(val)
+
+
+def _krn_sha256_init(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-SHA256-INIT")
+    if not cluster.sha256_init(runtime.active_core):
+        _retry_cluster_engine(runtime, "KRN-SHA256-INIT")
+
+
+def _krn_sha256_block(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-SHA256-BLOCK")
+    addr = context.data.peek()
+    if not cluster.sha256_block(runtime.active_core, addr, runtime.memory):
+        _retry_cluster_engine(runtime, "KRN-SHA256-BLOCK")
+    context.data.pop()
+
+
+def _krn_sha256_word(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-SHA256-WORD")
+    idx = context.data.peek()
+    ok, val = cluster.sha256_word(runtime.active_core, idx)
+    if not ok:
+        _retry_cluster_engine(runtime, "KRN-SHA256-WORD")
+    context.data.replace_top(val)
+
+
+def _krn_sha256_release(runtime: MegaForthRuntime, context: ExecutionContext) -> None:
+    cluster = _require_microcore_cluster(runtime, "KRN-SHA256-RELEASE")
+    if not cluster.sha256_release(runtime.active_core):
+        _retry_cluster_engine(runtime, "KRN-SHA256-RELEASE")
 
 
 def _cluster_spad(context: ExecutionContext) -> None:
@@ -2396,16 +2648,10 @@ def install_core(runtime: MegaForthRuntime) -> None:
         (b"SPIN!", lambda context: _spin_release(runtime, context)),
         (b"WAKE-CORE", lambda context: _wake_core(runtime, context)),
         (b"CORE-STATUS", lambda context: _core_status(runtime, context)),
-        (b"CLUSTER-EN!", _cluster_enable_store),
-        (b"CLUSTER-EN@", _push_zero),
-        (
-            b"BARRIER-ARRIVE",
-            lambda context: _cluster_unavailable(context, "BARRIER-ARRIVE"),
-        ),
-        (
-            b"BARRIER-STATUS",
-            lambda context: _cluster_unavailable(context, "BARRIER-STATUS"),
-        ),
+        (b"CLUSTER-EN!", lambda context: _cluster_enable_store(runtime, context)),
+        (b"CLUSTER-EN@", lambda context: _cluster_enable_fetch(runtime, context)),
+        (b"BARRIER-ARRIVE", lambda context: _barrier_arrive(runtime, context)),
+        (b"BARRIER-STATUS", lambda context: _barrier_status(runtime, context)),
         (b"SPAD", _cluster_spad),
         (b"NET-STATUS", lambda context: _net_status(runtime, context)),
         (b"DISK@", lambda context: context.data.push(runtime.storage.status)),
@@ -2894,42 +3140,12 @@ def install_core(runtime: MegaForthRuntime) -> None:
             b"MPU-LIMIT@",
             lambda context: _mpu_limit_fetch(runtime, context),
         ),
-        (
-            b"CL-PRIV!",
-            lambda context: _cluster_unavailable(
-                context,
-                "CL-PRIV!",
-                operand=True,
-            ),
-        ),
-        (
-            b"CL-PRIV@",
-            lambda context: _cluster_unavailable(context, "CL-PRIV@"),
-        ),
-        (
-            b"CL-MPU-BASE!",
-            lambda context: _cluster_unavailable(
-                context,
-                "CL-MPU-BASE!",
-                operand=True,
-            ),
-        ),
-        (
-            b"CL-MPU-LIMIT!",
-            lambda context: _cluster_unavailable(
-                context,
-                "CL-MPU-LIMIT!",
-                operand=True,
-            ),
-        ),
-        (
-            b"CL-MPU-BASE@",
-            lambda context: _cluster_unavailable(context, "CL-MPU-BASE@"),
-        ),
-        (
-            b"CL-MPU-LIMIT@",
-            lambda context: _cluster_unavailable(context, "CL-MPU-LIMIT@"),
-        ),
+        (b"CL-PRIV!", lambda context: _cl_priv_store(runtime, context)),
+        (b"CL-PRIV@", lambda context: _cl_priv_fetch(runtime, context)),
+        (b"CL-MPU-BASE!", lambda context: _cl_mpu_base_store(runtime, context)),
+        (b"CL-MPU-LIMIT!", lambda context: _cl_mpu_limit_store(runtime, context)),
+        (b"CL-MPU-BASE@", lambda context: _cl_mpu_base_fetch(runtime, context)),
+        (b"CL-MPU-LIMIT@", lambda context: _cl_mpu_limit_fetch(runtime, context)),
         (
             b"BACKGROUND",
             lambda context: _task_start(runtime, context, "BACKGROUND", 1),
@@ -3476,6 +3692,36 @@ def install_core(runtime: MegaForthRuntime) -> None:
         b"STACK-FAULT-BASE",
         lambda context: context.data.push(runtime.stack_fault_base),
     )
+
+    # Microcore kernel words follow at the frontier, in the BIOS's order.
+    runtime.define_directive(
+        b"KERNEL:",
+        DirectiveKind.KERNEL_COLON,
+        immediate=False,
+    )
+    runtime.define_directive(
+        b";KERNEL",
+        DirectiveKind.SEMI_KERNEL,
+        immediate=True,
+    )
+    for name, callback in (
+        (b"KERNEL?", lambda context: _kernel_question(runtime, context)),
+        (b"KERNEL-RUN", lambda context: _kernel_run(runtime, context)),
+        (b"KERNEL-WAIT", lambda context: _kernel_wait(runtime, context)),
+        (b"KERNEL-STATUS", lambda context: _kernel_status(runtime, context)),
+        (b"KERNEL-RESULT@", lambda context: _kernel_result_fetch(runtime, context)),
+        (b"KRN-CRC-INIT", lambda context: _krn_crc_init(runtime, context)),
+        (b"KRN-CRC-SEED", lambda context: _krn_crc_seed(runtime, context)),
+        (b"KRN-CRC-B", lambda context: _krn_crc_b(runtime, context)),
+        (b"KRN-CRC-Q", lambda context: _krn_crc_q(runtime, context)),
+        (b"KRN-CRC-FIN", lambda context: _krn_crc_fin(runtime, context, raw=False)),
+        (b"KRN-CRC-FINRAW", lambda context: _krn_crc_fin(runtime, context, raw=True)),
+        (b"KRN-SHA256-INIT", lambda context: _krn_sha256_init(runtime, context)),
+        (b"KRN-SHA256-BLOCK", lambda context: _krn_sha256_block(runtime, context)),
+        (b"KRN-SHA256-WORD", lambda context: _krn_sha256_word(runtime, context)),
+        (b"KRN-SHA256-RELEASE", lambda context: _krn_sha256_release(runtime, context)),
+    ):
+        runtime.define_primitive(name, callback)
 
 
 def _stack_bounds_fetch(

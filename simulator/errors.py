@@ -98,6 +98,17 @@ class AlignmentFault(InstructionFault):
         super().__init__(message)
 
 
+class PrivilegeFault(InstructionFault):
+    """The machine raises ``IVEC_PRIV_FAULT`` (vector 15) at ``address``."""
+
+    throw_code = -22  # privilege / cluster MPU violation
+
+    def __init__(self, address: int, message: str) -> None:
+        self.address = address & 0xFFFF_FFFF_FFFF_FFFF
+        self.title = f"PRIVILEGE FAULT @ {self.address:016X}"
+        super().__init__(message)
+
+
 class StackFault(InstructionFault):
     """The machine raises ``IVEC_STACK_FAULT`` (vector 11) at ``address``."""
 
@@ -202,6 +213,7 @@ __all__ = [
     "ForthAbort",
     "IllegalInstructionFault",
     "InstructionFault",
+    "PrivilegeFault",
     "ReturnStackOverflowFault",
     "ReturnStackUnderflowFault",
     "SimulatorError",

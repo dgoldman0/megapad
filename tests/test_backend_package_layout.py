@@ -12,19 +12,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_flat_machine_imports_alias_canonical_emulator_modules() -> None:
-    pairs = (
-        ("megapad64", "emulator.megapad64"),
-        ("accel_wrapper", "emulator.accel_wrapper"),
-        ("devices", "emulator.devices"),
-        ("system", "emulator.system"),
-        ("rich_terminal.megapad", "emulator.rich_terminal_host"),
-    )
+def test_flat_machine_imports_retired_and_rich_terminal_aliases_canonical_host() -> None:
+    for retired in ("megapad64.py", "accel_wrapper.py", "devices.py", "system.py"):
+        assert not (ROOT / retired).exists()
 
-    for flat_name, canonical_name in pairs:
-        flat = importlib.import_module(flat_name)
-        canonical = importlib.import_module(canonical_name)
-        assert flat is canonical
+    flat = importlib.import_module("rich_terminal.megapad")
+    canonical = importlib.import_module("emulator.rich_terminal_host")
+    assert flat is canonical
 
 
 def test_session_owner_has_only_its_canonical_package_module() -> None:

@@ -470,6 +470,13 @@ class SparseAddressSpace:
         )
         self._specs = tuple(region.spec for region in self._regions)
         self._mmio = mmio
+        self._active_cluster = None
+        hbw_spec = next(
+            (spec for spec in self._specs if spec.kind is AddressClass.HBW),
+            None,
+        )
+        self._hbw_base = 0 if hbw_spec is None else hbw_spec.base
+        self._hbw_limit = 0 if hbw_spec is None else hbw_spec.limit
 
     @property
     def regions(self) -> tuple[RegionSpec, ...]:
@@ -553,6 +560,18 @@ class SparseAddressSpace:
     def read_bytes(self, address: int, length: int) -> bytes:
         """Read one complete single-region byte span."""
 
+        cluster = self._active_cluster
+        if cluster is not None and length > 0:
+            _checked_span(address, length, operation="read")
+            if (address >> 32) == 0xFFFF_FE00:
+                return cluster.spad_read(address, length)
+            if not (MMIO_BASE <= address < MMIO_LIMIT) and cluster.cl_priv_level:
+                cluster.check_memory_access(
+                    address,
+                    length,
+                    hbw_base=self._hbw_base,
+                    hbw_limit=self._hbw_limit,
+                )
         resolved = self._resolve(address, length, operation="read")
         if resolved is None:
             return b""
@@ -576,6 +595,19 @@ class SparseAddressSpace:
         if not isinstance(payload, (bytes, bytearray, memoryview)):
             raise TypeError("payload must be bytes-like")
         raw = bytes(payload)
+        cluster = self._active_cluster
+        if cluster is not None and raw:
+            _checked_span(address, len(raw), operation="write")
+            if (address >> 32) == 0xFFFF_FE00:
+                cluster.spad_write(address, raw)
+                return
+            if not (MMIO_BASE <= address < MMIO_LIMIT) and cluster.cl_priv_level:
+                cluster.check_memory_access(
+                    address,
+                    len(raw),
+                    hbw_base=self._hbw_base,
+                    hbw_limit=self._hbw_limit,
+                )
         resolved = self._resolve(address, len(raw), operation="write")
         if resolved is None:
             return
@@ -809,6 +841,18 @@ class SparseAddressSpace:
             payload = self._mmio_read(resolved)
             return int.from_bytes(payload, "little")
 
+        cluster = self._active_cluster
+        if cluster is not None:
+            if (address >> 32) == 0xFFFF_FE00:
+                return cluster.spad_read_int(address, width)
+            if cluster.cl_priv_level:
+                cluster.check_memory_access(
+                    address,
+                    width,
+                    hbw_base=self._hbw_base,
+                    hbw_limit=self._hbw_limit,
+                )
+
         region = self._region_at(address)
         if region is None:
             raise UnmappedAddressError(
@@ -851,6 +895,19 @@ class SparseAddressSpace:
             payload = masked.to_bytes(width, "little")
             self._mmio_write(resolved, payload)
             return
+
+        cluster = self._active_cluster
+        if cluster is not None:
+            if (address >> 32) == 0xFFFF_FE00:
+                cluster.spad_write_int(address, masked, width)
+                return
+            if cluster.cl_priv_level:
+                cluster.check_memory_access(
+                    address,
+                    width,
+                    hbw_base=self._hbw_base,
+                    hbw_limit=self._hbw_limit,
+                )
 
         region = self._region_at(address)
         if region is None:

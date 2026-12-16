@@ -343,8 +343,15 @@ def _walker(native, dictionary, *, remaining_cell: int = 0x800):
 
     return native.NativeLineWalker(
         dictionary,
-        {kind.name: kind.value for kind in DirectiveKind
-         if kind is not DirectiveKind.NONAME},
+        {
+            kind.name: kind.value
+            for kind in DirectiveKind
+            if kind not in (
+                DirectiveKind.NONAME,
+                DirectiveKind.KERNEL_COLON,
+                DirectiveKind.SEMI_KERNEL,
+            )
+        },
         [],
         native.WALK_SOURCE,
         (remaining_cell, 0x808, 0x810, 0x818, 0x820, 0x828),

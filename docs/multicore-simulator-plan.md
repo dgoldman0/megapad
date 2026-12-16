@@ -6,8 +6,8 @@ Status: Accepted, 2026-11-22, with the nine decisions of section 10.
 Stages 1 and 2 are built (MegaPad d8016c43; 4ea4bc91, 09a26e8d and
 f317327b), stage 3 (1c4563f4 to 49d94ecd, with Akashic 95e081c9), stage 4
 (d8453449 to 348a482a, with Akashic d82d6e80 to 5da2eea3), stage 5
-(ee95d589, with Akashic a603041c) and stage 9 (Akashic 7cb83d31 to
-7832caa6).
+(ee95d589, with Akashic a603041c), stage 6 (MegaPad e4ecc439), stage 7
+(2026-12-16) and stage 9 (Akashic 7cb83d31 to 7832caa6).
 It is the staged plan for Part 3 of the release plan
 (`dev/PLAN.md` in fantasy-engine), in which MegaPad's hosted simulator
 becomes the multicore machine MegaPad is. Section 1 describes the simulator
@@ -666,6 +666,36 @@ results of the engines a cluster shares, the cluster privilege registers,
 and kernels running on microcore contexts with the contract's checks. Tests
 compare the same kernels on the emulator, whose BIOS JIT compiles them, and
 the simulator on one to three clusters.
+
+Built on 2026-12-16:
+
+- `simulator/clusters.py` and `shared/sha256.py` implement `HostedCluster`
+  with its 1 KiB byte/half/word/dword scratchpad at `0xFFFF_FE00_0000_0000`,
+  round-safe latched bit-8 hardware barrier, cluster MPU (`CL-PRIV*`,
+  `CL-MPU-BASE*`, `CL-MPU-LIMIT*` enforcing the HBW user-mode block and
+  `[base, limit)` window while exempting SPAD and MMIO), and arbitrated
+  cluster-shared CRC and SHA-256 engines.
+- `simulator/accel/platform_bindings.h` admits aligned 64-bit writes to
+  SysInfo `CLUSTER_EN` (`+0x18`) on topologies with `clusters > 0` (keeping
+  0-cluster profiles strictly read-only) and invokes `HostedCores`' cluster
+  enable/disable reset handler. `simulator/accel/semantic_executor.cpp` adds
+  a per-turn MPU filter (`NativeProgram::set_mpu`) that declines direct fast
+  paths and falls back to Python on any user-mode violation.
+- `simulator/cores.py`, `simulator/memory.py`, `simulator/runtime.py`,
+  `simulator/core_words.py`, and `simulator/native_execution.py` admit
+  topologies with 1–4 full cores and 0–3 clusters (up to 16 cores), lay out
+  disjoint 4 KiB per-microcore stack zones below the full-core stack zones,
+  compile and gate `KERNEL: ... ;KERNEL` against the exact 87-primitive /
+  22-directive contract (`docs/microcore-kernel-contract.md`), enforce the
+  `-21` trap on direct full-core invocation (both Python and native), and run
+  microcore kernels with fault-to-result-code recovery (`-9`, `-10`, `-21`,
+  `-22`, `-23`) and automatic return to `CL-PRIV = 0`.
+- Tests: `tests/test_microcore_differential.py` runs the full kernel, fault,
+  2-round barrier, SPAD, parallel CRC-32C, parallel SHA-256, and 4-way /
+  12-way pattern scan workloads bit-for-bit identically across the BIOS
+  emulator, Python simulator, and Native simulator on `(4, 1)` and `(4, 3)`,
+  checks exact Python-vs-Native clock and per-core step determinism, and
+  covers `(1, 1)` and `(1, 0)` topology boundaries.
 
 ### Stage 8. Parallel rounds (3b)
 

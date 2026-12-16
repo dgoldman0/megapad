@@ -28,9 +28,29 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from shared.cells import u64
 from simulator import tacc as tacc_service
-from simulator.errors import ExecutionError, ForthAbort
-from simulator.stacks import STACK_RESERVE, DataStack, ReturnStack
+from simulator.clusters import (
+    MICROCORES_PER_CLUSTER,
+    HostedCluster,
+)
+from simulator.errors import (
+    AlignmentFault,
+    DivideByZeroFault,
+    ExecutionError,
+    ForthAbort,
+    IllegalInstructionFault,
+    PrivilegeFault,
+    StackFault,
+)
+from simulator.memory import MemoryAccessError as GuestMemoryError
+from simulator.stacks import (
+    STACK_RESERVE,
+    DataStack,
+    ReturnStack,
+    StackOverflow,
+    StackUnderflow,
+)
 from simulator.tile import HostedTileService
 
 if TYPE_CHECKING:
@@ -48,6 +68,10 @@ REST_STEP_LIMIT = 4096
 # data stack in the lower, as bios.asm lays them out.
 STACK_ZONE_BYTES = 0x10000
 WORKER_DATA_BELOW_TOP = 0x8000
+# Each microcore's 4 KiB zone: 2 KiB return stack [Z-0x800, Z) and 2 KiB
+# data-stack spill area [Z-0x1000, Z-0x800) below the full-core stack zones.
+MICRO_STACK_ZONE_BYTES = 0x1000
+MICRO_DATA_BELOW_TOP = 0x800
 # The zones lie below Bank 0's top or 1 MiB, whichever is lower.
 STACK_ZONES_LIMIT = 1 << 20
 
@@ -69,6 +93,17 @@ def stack_zone_top(bank0, core: int) -> int:
     return min(bank0.limit, STACK_ZONES_LIMIT) - core * STACK_ZONE_BYTES
 
 
+def micro_stack_zone_top(bank0, full_cores: int, core: int) -> int:
+    """The top of microcore ``core``'s 4 KiB stack zone in Bank 0."""
+
+    micro_idx = core - full_cores
+    return (
+        min(bank0.limit, STACK_ZONES_LIMIT)
+        - full_cores * STACK_ZONE_BYTES
+        - micro_idx * MICRO_STACK_ZONE_BYTES
+    )
+
+
 class HostedCores:
     """The full cores of one runtime, their worker loop and their rounds."""
 
@@ -77,6 +112,7 @@ class HostedCores:
         runtime: MegaForthRuntime,
         *,
         full_cores: int,
+        clusters: int = 0,
         quantum: int,
     ) -> None:
         from simulator.native_execution import load_native_extension
@@ -92,24 +128,42 @@ class HostedCores:
         extension = load_native_extension(required=True)
         self.runtime = runtime
         self.full_cores = full_cores
-        self.scheduler = extension.CoreScheduler(full_cores, quantum)
+        self.cluster_count = clusters
+        self.total_cores = full_cores + MICROCORES_PER_CLUSTER * clusters
+        self.clusters: tuple[HostedCluster, ...] = tuple(
+            HostedCluster(cid, full_cores + cid * MICROCORES_PER_CLUSTER)
+            for cid in range(clusters)
+        )
+        self.scheduler = extension.CoreScheduler(self.total_cores, quantum)
         self._turn_end = extension.TurnEnd
         self._idle = extension.CoreState.IDLE
         self.active = 0
-        # The worker slots, which CORE-STATUS reads: the job each core was
-        # last given, zero once it ends. Core 0's slot takes a job and keeps
-        # it, since core 0 has no worker loop.
-        self._jobs = [0] * full_cores
+        # The worker slots, which CORE-STATUS / KERNEL-STATUS read: the job
+        # each core was last given, zero once it ends. Core 0's slot takes a
+        # job and keeps it, since core 0 has no worker loop.
+        self._jobs = [0] * self.total_cores
+        self._micro_args = [0] * self.total_cores
+        self._micro_results = [0] * self.total_cores
         # Each worker's job between its turns; core 0's suspension is the
         # host's (MegaForthRuntime._suspended_execution).
-        self._suspensions: list[object | None] = [None] * full_cores
-        self._peak_ds = [0] * full_cores
-        self._peak_rs = [0] * full_cores
+        self._suspensions: list[object | None] = [None] * self.total_cores
+        self._peak_ds = [0] * self.total_cores
+        self._peak_rs = [0] * self.total_cores
         self._full_mask = (1 << full_cores) - 1
         bank0 = runtime._bank0
-        self._zone_tops = [stack_zone_top(bank0, core) for core in range(full_cores)]
-        if self._zone_tops[-1] - STACK_ZONE_BYTES <= bank0.base + bank0.size // 4:
-            raise ValueError("Bank 0 is too small for every full core's stacks")
+        self._zone_tops = [
+            stack_zone_top(bank0, core) for core in range(full_cores)
+        ] + [
+            micro_stack_zone_top(bank0, full_cores, core)
+            for core in range(full_cores, self.total_cores)
+        ]
+        lowest_floor = (
+            self._zone_tops[-1] - MICRO_STACK_ZONE_BYTES
+            if clusters > 0
+            else self._zone_tops[-1] - STACK_ZONE_BYTES
+        )
+        if lowest_floor <= bank0.base + bank0.size // 4:
+            raise ValueError("Bank 0 is too small for every core's stacks")
         platform = runtime.memory.mmio
         self.mailbox = platform.mailbox
         self.table = self.mailbox.table
@@ -117,17 +171,24 @@ class HostedCores:
         # A worker's IPI handler takes a chiplet's signal as soon as one of
         # the worker's own accesses steps the chiplet into raising it.
         platform.signal_takers.takers = self._full_mask & ~1
-        # The engines of the cores whose turn is not running: each core's
+        if clusters > 0 and platform.sysinfo is not None:
+            platform.sysinfo.set_cluster_en_handler(self._on_cluster_en_change)
+        # The engines of the cores whose turn is not running: each full core's
         # tile mode, control and source 1, its TACC and its FPCSR, all as at
-        # reset. The BIOS words' scalar service is the one the runtime made.
+        # reset. Each cluster shares one tile engine across its 4 microcores,
+        # while every core keeps its own FPCSR.
         ports = runtime.chiplet_ports
         link = None if ports is None else ports.link
         self._tile_states: list[tuple | None] = [None] + [
             (0, 0, 0, tacc_service.HostedTACCService(runtime.memory, link))
             for _core in range(1, full_cores)
         ]
+        self._cluster_tile_states: list[tuple] = [
+            (0, 0, 0, tacc_service.HostedTACCService(runtime.memory, link))
+            for _cluster in range(clusters)
+        ]
         self._scalar_float = runtime.scalar_float
-        self._fpcsrs = [0] * full_cores
+        self._fpcsrs = [0] * self.total_cores
         # The host's quantum for core 0's dispatch, kept while it runs.
         self._host_quantum: int | None = None
         # Whether another core has run since core 0's dispatch suspended:
@@ -158,6 +219,89 @@ class HostedCores:
     def steps(self, core: int) -> int:
         return self.scheduler.steps(core)
 
+    def cluster_for(self, core: int) -> HostedCluster | None:
+        """Return the HostedCluster owning ``core``, or None for full cores."""
+
+        if self.full_cores <= core < self.total_cores:
+            return self.clusters[(core - self.full_cores) // MICROCORES_PER_CLUSTER]
+        return None
+
+    def _on_cluster_en_change(self, mask: int) -> None:
+        """Apply a SysInfo CLUSTER_EN mask update (resetting changed clusters)."""
+
+        for cluster in self.clusters:
+            want = bool((mask >> cluster.cluster_id) & 1)
+            if want == cluster.enabled:
+                continue
+            cluster.enabled = want
+            cluster.reset_shared_state()
+            for mc in range(cluster.id_base, cluster.id_base + MICROCORES_PER_CLUSTER):
+                suspended = self._suspensions[mc]
+                if suspended is not None:
+                    self._suspensions[mc] = None
+                    self.runtime._abandon_scheduled(suspended)
+                self._jobs[mc] = 0
+                self._micro_args[mc] = 0
+                self._micro_results[mc] = 0
+                self.acknowledge_all(mc)
+                if self.scheduler.current != mc:
+                    self.scheduler.rest(mc)
+
+    def sync_active_mpu(self) -> None:
+        """Synchronize the native executor's MPU filter with the active core."""
+
+        native = self.runtime._native_execution
+        if native is None:
+            return
+        cluster = self.cluster_for(self.active)
+        if cluster is not None and cluster.cl_priv_level:
+            memory = self.runtime.memory
+            native.program.set_mpu(
+                True,
+                cluster.cl_mpu_base,
+                cluster.cl_mpu_limit,
+                memory._hbw_base,
+                memory._hbw_limit,
+            )
+        else:
+            native.program.set_mpu(False, 0, 0, 0, 0)
+
+    def kernel_run(self, arg: int, xt: int, core: int) -> int:
+        """``KERNEL-RUN ( arg xt core -- status )``."""
+
+        cluster = self.cluster_for(core)
+        if cluster is None or not cluster.enabled:
+            return u64(-1)
+        if not self.runtime.is_kernel_xt(xt):
+            return u64(-2)
+        if self._jobs[core] != 0:
+            return u64(-3)
+        self._micro_args[core] = u64(arg)
+        self._micro_results[core] = 0
+        self._jobs[core] = u64(xt)
+        self.runtime.ipi_send(xt, core)
+        return 0
+
+    def kernel_wait_poll(self, core: int) -> tuple[bool, int]:
+        """Poll microcore ``core`` for ``KERNEL-WAIT``. Returns ``(done, result)``."""
+
+        cluster = self.cluster_for(core)
+        if cluster is None or not cluster.enabled:
+            return (True, u64(-1))
+        if self._jobs[core] != 0:
+            return (False, 0)
+        return (True, self._micro_results[core])
+
+    def kernel_status(self, core: int) -> int:
+        if 0 <= core < self.total_cores:
+            return self._jobs[core]
+        return 0
+
+    def kernel_result(self, core: int) -> int:
+        if 0 <= core < self.total_cores:
+            return self._micro_results[core]
+        return 0
+
     def status(self) -> list[dict[str, object]]:
         """Each core's state, semantic steps, turns and job, for host
         diagnosis."""
@@ -172,7 +316,7 @@ class HostedCores:
                 "job": self._jobs[core],
                 "deadline_ms": scheduler.deadline(core),
             }
-            for core in range(self.full_cores)
+            for core in range(self.total_cores)
         ]
 
     def suspended_call_chains(self):
@@ -183,7 +327,7 @@ class HostedCores:
         from simulator.stacks import Continuation
 
         snapshot = self.runtime._stack_snapshot
-        for core in range(1, self.full_cores):
+        for core in range(1, self.total_cores):
             suspended = self._suspensions[core]
             if suspended is None:
                 continue
@@ -203,7 +347,10 @@ class HostedCores:
 
         any_pending = self.table.any_pending
         lines = 0
-        for core in range(self.full_cores):
+        for core in range(self.total_cores):
+            cluster = self.cluster_for(core)
+            if cluster is not None and not cluster.enabled:
+                continue
             if any_pending(core):
                 lines |= 1 << core
         return lines
@@ -247,24 +394,29 @@ class HostedCores:
             self._swap_engines(self.active, core)
         self.active = core
         self._platform_table.requester = core
+        self.runtime.memory._active_cluster = self.cluster_for(core)
         native = self.runtime._native_execution
         if native is not None:
             native.program.set_core(core)
+        self.sync_active_mpu()
 
     def _swap_engines(self, old: int, new: int) -> None:
-        """Each full core has its own tile engine, TACC and FPCSR, as on the
-        machine. The runtime's services hold the running core's; a turn
-        switch puts the old core's away and brings the new core's in. The
-        accumulator and the tile operand registers are the Field ALU's,
-        which keeps them by core already."""
+        """Each full core has its own tile engine, TACC and FPCSR; each
+        microcore cluster shares one tile engine across its 4 microcores
+        while every core keeps its own FPCSR."""
 
         tile = self.runtime.tile
         if isinstance(tile, HostedTileService):
-            self._tile_states[old] = (
-                tile._mode, tile._control, tile._source1, tile._tacc,
-            )
-            (tile._mode, tile._control, tile._source1,
-             tile._tacc) = self._tile_states[new]
+            state = (tile._mode, tile._control, tile._source1, tile._tacc)
+            if old < self.full_cores:
+                self._tile_states[old] = state
+            else:
+                self._cluster_tile_states[(old - self.full_cores) // MICROCORES_PER_CLUSTER] = state
+            if new < self.full_cores:
+                next_state = self._tile_states[new]
+            else:
+                next_state = self._cluster_tile_states[(new - self.full_cores) // MICROCORES_PER_CLUSTER]
+            (tile._mode, tile._control, tile._source1, tile._tacc) = next_state
             tile._core_id = new
         scalar = self._scalar_float
         self._fpcsrs[old] = scalar._fpcsr
@@ -696,7 +848,150 @@ class HostedCores:
             ),
         )
 
+    def _micro_context(self, core: int):
+        """Fresh 4 KiB stacks for a microcore kernel, matching bios.asm."""
+
+        from simulator.runtime import ExecutionContext
+
+        memory = self.runtime.memory
+        top = self._zone_tops[core]
+        data_top = top - MICRO_DATA_BELOW_TOP
+        zone_base = top - MICRO_STACK_ZONE_BYTES
+        return ExecutionContext(
+            data=DataStack(
+                memory=memory,
+                floor=zone_base,
+                empty_pointer=data_top,
+                backing_floor=zone_base,
+            ),
+            returns=ReturnStack(
+                memory=memory,
+                floor=data_top,
+                empty_pointer=top,
+                backing_floor=data_top,
+            ),
+        )
+
+    def _micro_worker_turn(self, core: int) -> None:
+        """Run one turn of a microcore kernel with fault-to-result-code recovery."""
+
+        runtime = self.runtime
+        scheduler = self.scheduler
+        turn_end = self._turn_end
+        cluster = self.cluster_for(core)
+        if cluster is None or not cluster.enabled:
+            self._jobs[core] = 0
+            scheduler.end_turn(turn_end.DONE)
+            return
+        self.switch_to(core)
+        self.others_ran = True
+        suspended = None
+        meter = None
+        before = 0
+        ended = False
+        active_context = None
+        fault_code: int | None = None
+        try:
+            self.take_signals(core)
+            budget = scheduler.turn_left
+            prior = self._suspensions[core]
+            if prior is None:
+                xt = self._jobs[core]
+                if xt == 0:
+                    scheduler.end_turn(turn_end.DONE)
+                    ended = True
+                    return
+                if not runtime.is_kernel_xt(xt):
+                    self._micro_results[core] = u64(-21)
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                    ended = True
+                    return
+                from simulator.runtime import _StepMeter
+
+                meter = _StepMeter(None, runtime._account_semantic_step)
+                word = runtime._resolve_dispatch_word(xt)
+                active_context = self._micro_context(core)
+                active_context.data.push(self._micro_args[core])
+                suspended = runtime._execute_guarded(
+                    word,
+                    active_context,
+                    meter,
+                    allow_idle=True,
+                    quantum_steps=budget,
+                    publish=False,
+                )
+            else:
+                meter = prior.meter
+                before = meter.steps
+                active_context = prior.context
+                self._suspensions[core] = None
+                suspended = runtime._resume_scheduled(prior, budget)
+        except PrivilegeFault:
+            fault_code = -22
+            suspended = None
+        except DivideByZeroFault:
+            fault_code = -10
+            suspended = None
+        except AlignmentFault:
+            fault_code = -23
+            suspended = None
+        except GuestMemoryError:
+            fault_code = -9
+            suspended = None
+        except (
+            StackFault,
+            StackOverflow,
+            StackUnderflow,
+            IllegalInstructionFault,
+            ForthAbort,
+            ExecutionError,
+        ):
+            fault_code = -21
+            suspended = None
+        finally:
+            self._record_worker_peaks(core, active_context)
+            if not ended:
+                if meter is not None:
+                    scheduler.account(meter.steps - before)
+                    self.other_steps += meter.steps - before
+                if fault_code is not None:
+                    cluster.set_priv_level(0)
+                    cluster.clear_barrier_pending_ack(core)
+                    if cluster.crc_owner == core:
+                        cluster.crc_owner = None
+                    if cluster.sha_owner == core:
+                        cluster.sha_owner = None
+                    self._micro_results[core] = u64(fault_code)
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                elif suspended is None:
+                    cluster.clear_barrier_pending_ack(core)
+                    if active_context is not None and active_context.data.depth() > 0:
+                        self._micro_results[core] = u64(active_context.data.peek())
+                    else:
+                        self._micro_results[core] = 0
+                    self._jobs[core] = 0
+                    scheduler.end_turn(turn_end.DONE)
+                else:
+                    self._suspensions[core] = suspended
+                    if suspended.cursor.host_yield:
+                        scheduler.end_turn(
+                            turn_end.SPIN
+                            if runtime._turn_end_requested
+                            else turn_end.QUANTUM
+                        )
+                    else:
+                        scheduler.end_turn(
+                            turn_end.SLEEP, runtime._idle_deadline_ms
+                        )
+            runtime._turn_end_requested = False
+            self.switch_to(0)
+
     def _worker_turn(self, core: int) -> None:
+        if core >= self.full_cores:
+            self._micro_worker_turn(core)
+            return
         runtime = self.runtime
         scheduler = self.scheduler
         turn_end = self._turn_end

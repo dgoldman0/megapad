@@ -52,6 +52,13 @@ from simulator.timer import HostedTimerService
 _FRAME_IF, _FRAME_DO, _FRAME_BEGIN, _FRAME_WHILE, _FRAME_CASE, _FRAME_OF = range(6)
 
 
+_EXCLUDED_DIRECTIVES = frozenset((
+    DirectiveKind.NONAME,
+    DirectiveKind.KERNEL_COLON,
+    DirectiveKind.SEMI_KERNEL,
+))
+
+
 class NativeSourceWalker:
     """One overlay's binding to the native line walker."""
 
@@ -84,12 +91,13 @@ class NativeSourceWalker:
         self._tappable = cells[5] == evaluator.line_address
         self._native = extension.NativeLineWalker(
             native,
-            # The walker compiles named definitions only.  It is not told of
-            # :NONAME, so it hands a line that holds one to Python.
+            # The walker compiles ordinary named definitions only.  It is not
+            # told of :NONAME, KERNEL:, or ;KERNEL, so it hands lines holding
+            # them to Python.
             {
                 kind.name: kind.value
                 for kind in DirectiveKind
-                if kind is not DirectiveKind.NONAME
+                if kind not in _EXCLUDED_DIRECTIVES
             },
             [
                 (word.xt, word.name.decode("ascii"))
@@ -240,7 +248,7 @@ def _state_admits(runtime, context, meter, compiler_state) -> bool:
         compiler_state.conditional_skip is None
         and (
             compiler is None
-            or not (compiler.temporary or compiler.anonymous)
+            or not (compiler.temporary or compiler.anonymous or compiler.is_kernel)
         )
         and runtime._suspended_execution is None
         and type(context.data) is DataStack
@@ -317,7 +325,7 @@ class NativeTokenWalker:
             {
                 kind.name: kind.value
                 for kind in DirectiveKind
-                if kind is not DirectiveKind.NONAME
+                if kind not in _EXCLUDED_DIRECTIVES
             },
             [
                 (word.xt, word.name.decode("ascii"))

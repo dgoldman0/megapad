@@ -179,8 +179,9 @@ The simulator does not claim compatibility for:
 - emulator snapshot compatibility; or
 - execution of native MF64 dictionary images.
 
-A machine profile has one to four full cores and no microcore cluster, and
-section 5 describes how its cores run. Three promises carry the claims above
+A machine profile has one to four full cores and zero to three four-core
+microcore clusters (up to 16 cores total), and section 5 describes how its
+cores run. Three promises carry the claims above
 across cores. First, a run's results depend only on its initial state,
 machine profile, clock policy, entropy and ingress schedule: the Python and
 native executors give the same results, and the host never decides which
@@ -942,15 +943,16 @@ instructions, CSRs, hardware arbitration, DMA, or accelerator latency.
 Runtime construction requires that qword to be readable and rejects capability
 bits without an admitted service; missing or malformed SysInfo never enables a
 host fallback implicitly. Runtime construction likewise requires the
-topology qwords to report one to four full cores, every core a full core,
-with no microcore cluster. System Info is built from the profile's topology
+topology qwords to report one to four full cores and zero to three four-core
+microcore clusters (`NUM_CORES = NUM_FULL + 4 * clusters`). System Info is
+built from the profile's topology
 and the address space's geometry, and reports `NUM_BUS_PORTS` as the
 emulator does, full cores plus clusters plus the NIC, disk and WOTS
-requesters, which is the full cores plus 3 here; only the WOTS deadlines
+requesters; only the WOTS deadlines
 read it, and WOTS is not admitted.
 
-`COREID` answers the core whose turn it is, and `NCORES`, `N-FULL` and
-`N-FULL-CORES` the profile's full cores. `CORE-STATUS ( core -- xt|0 )` reads
+`COREID` answers the core whose turn it is, `NCORES` the total cores, and
+`N-FULL` and `N-FULL-CORES` the profile's full cores. `CORE-STATUS ( core -- xt|0 )` reads
 a full core's worker slot: the job it was sent and has not finished, or
 zero. A worker's slot empties when its job ends; core 0 has no worker loop,
 so a job sent to core 0 stays in its slot, and zero there says nothing about
@@ -1056,20 +1058,31 @@ faults at its start, as does a store image beyond the ports built. What the
 chiplet is sent, the answer's effect and the fault addresses are
 compatibility claims; the link's 255-cycle bounds never expire here.
 
-It also has no micro-core cluster. `CLUSTER-EN@` returns zero, and
-`CLUSTER-EN!` accepts only zero as an idempotent disable; a nonzero mask fails
-before it is consumed. This semantic BIOS substitution is coherent with the
-direct hosted SysInfo value at `+0x18`, while the direct SysInfo window remains
-read-only. `BARRIER-ARRIVE` and `BARRIER-STATUS` fail without stack mutation,
-so software cannot mistake an absent barrier for completion or enter a hidden
-infinite poll. `CL-PRIV*` and `CL-MPU-*` similarly fail without consuming a
-store operand or pushing a fetch value because there is no caller-relative
-cluster register domain.
+On zero-cluster profiles (`clusters == 0`), there is no micro-core cluster:
+`CLUSTER-EN@` returns zero, `CLUSTER-EN!` accepts only zero as an idempotent
+disable (a nonzero mask fails before it is consumed), the direct SysInfo
+window remains read-only, `BARRIER-ARRIVE`, `BARRIER-STATUS`, `CL-PRIV*`, and
+`CL-MPU-*` fail without stack mutation, `SPAD` returns the sentinel
+`0xFFFF_FE00_0000_0000` with no mapped storage, and `KERNEL-RUN` /
+`KERNEL-WAIT` fail closed with `-1`.
 
-`SPAD` remains an address-producing BIOS word and returns the architectural
-sentinel `0xFFFF_FE00_0000_0000`; the simulator maps no storage there, so an
-access fails through the normal unmapped-memory contract. `MICRO?` preserves
-the executable BIOS's unsigned `id >= N-FULL` classification rather than
+On clustered profiles (`clusters` in `1..3`), each cluster owns four
+microcores (`NUM_FULL` through `NUM_CORES - 1`) with disjoint 4 KiB stack
+zones below the full-core stack zones, a 1 KiB cluster scratchpad at
+`0xFFFF_FE00_0000_0000` (byte/half/word/dword lanes), a latched bit-8
+hardware barrier, cluster MPU registers (`CL-PRIV*`, `CL-MPU-BASE*`,
+`CL-MPU-LIMIT*` enforcing the user-mode HBW block and `[base, limit)` window
+while exempting SPAD and MMIO), and arbitrated cluster-shared CRC and SHA-256
+engines (`KRN-CRC-*`, `KRN-SHA256-*`). SysInfo `CLUSTER_EN` (`+0x18`) and
+`CLUSTER-EN!` enable or disable clusters and reset shared state and microcore
+jobs on transitions. Microcores execute only words compiled with
+`KERNEL: ... ;KERNEL` (`docs/microcore-kernel-contract.md`), launched via
+`KERNEL-RUN` and collected via `KERNEL-WAIT` / `KERNEL-STATUS` /
+`KERNEL-RESULT@`, with hardware faults mapped to negative result codes (`-9`,
+`-10`, `-21`, `-22`, `-23`) and automatic return to `CL-PRIV = 0`. Direct
+full-core invocation of a `KERNEL:` word or `KRN-*` primitive traps `-21`.
+`MICRO?` preserves the executable BIOS's unsigned `id >= N-FULL`
+classification rather than
 performing topology validation: IDs below `N-FULL` are false and every other
 uint64 cell is true, including cells that cannot name a hosted core. Its
 true flag, like those of `RESIZED?` and `RESIZE-DENIED?`, is the full-width

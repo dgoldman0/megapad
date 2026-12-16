@@ -88,6 +88,7 @@ struct Topology {
 class SysInfo final : public mmio::Device {
 public:
     static constexpr Offset OFFSET = 0x300;
+    static constexpr Offset CLUSTER_EN_OFFSET = OFFSET + 0x18;
     static constexpr std::size_t REGISTERS = 15;
     static constexpr Offset SIZE = 8 * REGISTERS;
     static constexpr Offset LIMIT = OFFSET + SIZE;
@@ -101,13 +102,15 @@ public:
 
     SysInfo(std::uint64_t board_id, const Topology& topology,
             const Geometry& geometry, std::uint64_t crypto_capabilities,
-            std::uint64_t chiplet_ports) {
+            std::uint64_t chiplet_ports)
+        : clusters_(topology.clusters),
+          cluster_enable_mask_(topology.cluster_enable()) {
         topology.validate();
         registers_ = {
             board_id,
             geometry.bank0_size,
             static_cast<std::uint64_t>(topology.core_count()),
-            topology.cluster_enable(),
+            cluster_enable_mask_,
             geometry.hbw_base,
             geometry.hbw_size,
             geometry.bank0_size + geometry.hbw_size,
@@ -126,6 +129,19 @@ public:
         return registers_;
     }
 
+    std::uint64_t cluster_enable() const noexcept { return registers_[3]; }
+
+    void set_cluster_enable(std::uint64_t mask) {
+        const std::uint64_t masked = mask & cluster_enable_mask_;
+        registers_[3] = masked;
+        if (!on_cluster_en_write_.is_none())
+            on_cluster_en_write_(masked);
+    }
+
+    void set_cluster_en_handler(py::object handler) {
+        on_cluster_en_write_ = std::move(handler);
+    }
+
     Verdict preflight(Offset offset, unsigned width, bool write,
                       Requester) override {
         if (!mmio::scalar_width(width))
@@ -134,8 +150,11 @@ public:
             return Verdict::refuse("access is outside the exact SysInfo MMIO window");
         if (offset % width != 0)
             return Verdict::refuse("SysInfo access is not naturally aligned");
-        if (write)
+        if (write) {
+            if (clusters_ > 0 && offset == CLUSTER_EN_OFFSET && width == 8)
+                return Verdict::admit();
             return Verdict::refuse("the hosted SysInfo window is read-only");
+        }
         return Verdict::admit();
     }
 
@@ -146,14 +165,38 @@ public:
         return static_cast<std::uint8_t>(registers_[local / 8] >> (8 * (local % 8)));
     }
 
-    void write8(Offset offset, std::uint8_t, Requester) override {
+    void write8(Offset offset, std::uint8_t value, Requester) override {
         if (offset < OFFSET || offset >= LIMIT)
             throw mmio::Refused("byte access is outside the exact SysInfo MMIO window");
+        if (clusters_ > 0 && offset >= CLUSTER_EN_OFFSET &&
+            offset < CLUSTER_EN_OFFSET + 8) {
+            const unsigned index = static_cast<unsigned>(offset - CLUSTER_EN_OFFSET);
+            cluster_latch_[index] = value;
+            if (index == 7) {
+                std::uint64_t word = 0;
+                for (int byte = 7; byte >= 0; --byte)
+                    word = (word << 8) | cluster_latch_[static_cast<std::size_t>(byte)];
+                set_cluster_enable(word);
+            }
+            return;
+        }
         throw mmio::Refused("the hosted SysInfo window is read-only");
     }
 
+    int gc_traverse(visitproc visit, void* arg) const noexcept {
+        Py_VISIT(on_cluster_en_write_.ptr());
+        return 0;
+    }
+    void gc_clear() noexcept {
+        py::object h = std::move(on_cluster_en_write_);
+    }
+
 private:
+    int clusters_ = 0;
+    std::uint64_t cluster_enable_mask_ = 0;
     std::array<std::uint64_t, REGISTERS> registers_{};
+    std::array<std::uint8_t, 8> cluster_latch_{};
+    py::object on_cluster_en_write_ = py::none();
 };
 
 // ---------------------------------------------------------------------------
@@ -731,7 +774,7 @@ inline void register_bindings(py::module_& module) {
     module.attr("LINE_WAKE") = py::int_(static_cast<unsigned>(mmio::LINE_WAKE));
 
     py::class_<SysInfo, mmio::Device, std::shared_ptr<SysInfo>>(
-        module, "SysInfo", py::module_local())
+        module, "SysInfo", py::module_local(), collected::setup<SysInfo>())
         .def(py::init([](std::uint64_t board_id, int full_cores, int clusters,
                          std::uint64_t bank0_size, std::uint64_t hbw_base,
                          std::uint64_t hbw_size, std::uint64_t external_base,
@@ -758,6 +801,9 @@ inline void register_bindings(py::module_& module) {
         .def_property_readonly("registers", [](const SysInfo& info) {
             return py::tuple(py::cast(info.registers()));
         })
+        .def_property_readonly("cluster_enable", &SysInfo::cluster_enable)
+        .def("set_cluster_enable", &SysInfo::set_cluster_enable, py::arg("mask"))
+        .def("set_cluster_en_handler", &SysInfo::set_cluster_en_handler, py::arg("handler"))
         .def_property_readonly_static("OFFSET", [](py::object) { return SysInfo::OFFSET; })
         .def_property_readonly_static("SIZE", [](py::object) { return SysInfo::SIZE; });
 

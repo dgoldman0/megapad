@@ -1105,6 +1105,28 @@ public:
     }
     int core() const noexcept { return core_id_; }
 
+    // Active microcore cluster MPU window (off for full cores and S-mode).
+    void set_mpu(bool active, Cell base, Cell limit, Cell hbw_base, Cell hbw_limit) noexcept {
+        mpu_active_ = active;
+        mpu_base_ = base;
+        mpu_limit_ = limit;
+        mpu_hbw_base_ = hbw_base;
+        mpu_hbw_limit_ = hbw_limit;
+    }
+
+    bool mpu_blocks(Cell address, unsigned width) const noexcept {
+        if (!mpu_active_) return false;
+        if (width == 0 || address > MASK - width + 1) return true;
+        const Cell end = address + width;
+        if (mpu_hbw_limit_ > mpu_hbw_base_ &&
+            address < mpu_hbw_limit_ && end > mpu_hbw_base_)
+            return true;
+        if (mpu_limit_ > mpu_base_ &&
+            (address < mpu_base_ || end > mpu_limit_))
+            return true;
+        return false;
+    }
+
     // The task slot core 0 runs, 0 for its foreground, as the runtime
     // enters and leaves a slot (simulator/tasks.py).
     void set_task(int task) {
@@ -1315,7 +1337,7 @@ public:
                 // A callback's word returns into the machine through a slot
                 // only return_slot knows, so the direct path stays outside
                 // callbacks.
-                if (state.frames.empty()) {
+                if (state.frames.empty() && !mpu_active_) {
                     const Cell before = state.steps;
                     plan = run_direct(state, memory, plan, remaining_steps);
                     direct_steps_ += state.steps - before;
@@ -1795,6 +1817,7 @@ private:
         void begin(Cell own) noexcept { s.operation_cost = own; }
         void count(Cell taken) noexcept { steps += taken; }
         bool ordinary(Cell address, unsigned width, bool write, Memory& cell) {
+            if (program.mpu_blocks(address, width)) return false;
             return memory.resolve(address, width, write, true, cell);
         }
         SlotKind kind(Cell slot, Cell raw, ContinuationUpdate& value) {
@@ -2781,6 +2804,12 @@ private:
     int core_id_ = 0;
     // The task slot core 0 runs; TASK-ID pushes it there.
     int task_id_ = 0;
+    // Active microcore cluster MPU window (only active in U-mode on a microcore).
+    bool mpu_active_ = false;
+    Cell mpu_base_ = 0;
+    Cell mpu_limit_ = 0;
+    Cell mpu_hbw_base_ = 0;
+    Cell mpu_hbw_limit_ = 0;
     py::object crc_owner_;
     // The bound storage services by unit and their Python objects, the
     // memory they move data through and the spinlock bank.
@@ -2837,6 +2866,9 @@ PYBIND11_MODULE(_megaforth_native, module) {
         .def("take_field_raw", &NativeProgram::take_field_raw)
         .def("set_core", &NativeProgram::set_core, py::arg("core"))
         .def_property_readonly("core", &NativeProgram::core)
+        .def("set_mpu", &NativeProgram::set_mpu,
+             py::arg("active"), py::arg("base"), py::arg("limit"),
+             py::arg("hbw_base"), py::arg("hbw_limit"))
         .def("set_task", &NativeProgram::set_task, py::arg("task"))
         .def_property_readonly("task", &NativeProgram::task)
         .def("bind_storage", &NativeProgram::bind_storage, py::arg("services"),

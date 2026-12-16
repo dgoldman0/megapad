@@ -654,7 +654,17 @@ class NativeExecutor:
                     append(entry if type(entry) is tuple else entry(instruction))
                 elif kind is ir.Call:
                     target = live_word(instruction.xt)
-                    append(stop if target is None else self._call(target, pending))
+                    if (
+                        target is None
+                        or (
+                            isinstance(target.implementation, rt.ColonDefinition)
+                            and target.implementation.is_kernel
+                            and not word.implementation.is_kernel
+                        )
+                    ):
+                        append(stop)
+                    else:
+                        append(self._call(target, pending))
                 elif kind is ir.CallSelf:
                     append(self._call(word, pending))
                 elif kind is ir.PushStringLiteral:
