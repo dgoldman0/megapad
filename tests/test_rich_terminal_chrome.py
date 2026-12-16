@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import struct
 
 import pytest
@@ -36,6 +37,7 @@ from rich_terminal.retained_scene import (
     StatusSeverity,
 )
 from rich_terminal.retained_view import (
+    DisplayScope,
     DividerDraw,
     DocumentDraw,
     ItemViewDraw,
@@ -358,3 +360,71 @@ def test_pygame_scrollbar_divider_inline_and_status_inset():
         for x in range(8 + 80 - 4, 8 + 80):
             for y in range(24, 36):
                 assert s_sf.get_at((x, y))[:3] == bg
+
+
+def test_shared_session_wire_roundtrips_scrollbar_and_divider_full_and_delta() -> None:
+    from shared.session import TerminalCell, TerminalDisplayOffer, TerminalSnapshot
+    from shared_session import (
+        display_offer_from_wire,
+        display_offer_to_wire,
+        retained_draw_plane_from_wire,
+        retained_draw_plane_to_wire,
+    )
+
+    sb = ScrollbarDraw(
+        51, 1, ObjectBounds(11, 1, 1, 10), ChromeOrientation.VERTICAL, 40, 5, 10, True,
+        (ObjectBounds(0, 0, 20, 12),),
+    )
+    div = DividerDraw(
+        52, 0, ObjectBounds(12, 1, 1, 10), ChromeOrientation.VERTICAL, False,
+        (ObjectBounds(0, 0, 20, 12),),
+    )
+    def _wire_plane(*draws):
+        return RetainedDrawPlane(
+            True, True, (RetainedRegionDraw(1, 1, 1, 0, 0, 20, 12, 0, 0, 20, 12, 0, True, tuple(draws)),)
+        )
+
+    plane = _wire_plane(div, sb)
+    wire = retained_draw_plane_to_wire(plane)
+    assert wire["regions"][0]["draws"][0] == {
+        "kind": "divider",
+        "object_id": 52,
+        "z_order": 0,
+        "bounds": [12, 1, 1, 10],
+        "parent_bounds": [[0, 0, 20, 12]],
+        "orientation": 0,
+        "emphasized": False,
+    }
+    assert wire["regions"][0]["draws"][1] == {
+        "kind": "scrollbar",
+        "object_id": 51,
+        "z_order": 1,
+        "bounds": [11, 1, 1, 10],
+        "parent_bounds": [[0, 0, 20, 12]],
+        "orientation": 0,
+        "total": 40,
+        "offset": 5,
+        "visible": 10,
+        "focused": True,
+    }
+    assert retained_draw_plane_from_wire(json.loads(json.dumps(wire))) == plane
+
+    # Delta offer updates only the scrolled scrollbar while keeping the divider.
+    cell = TerminalCell(" ", (255, 255, 255), (0, 0, 0), 0)
+    snap = TerminalSnapshot(20, 12, ((cell,) * 20,) * 12, 0, 0, False, False)
+    offer1 = TerminalDisplayOffer(1, DisplayScope(1, 1, 1, 1, 0, 1, 1), snap, plane)
+    plane2 = _wire_plane(div, replace(sb, offset=9, focused=False))
+    offer2 = TerminalDisplayOffer(2, DisplayScope(1, 1, 1, 2, 0, 2, 2), snap, plane2)
+    delta_wire = display_offer_to_wire(offer2, base=offer1)
+    assert [d["kind"] for d in delta_wire["retained"]["regions"][0]["changed"]] == ["scrollbar"]
+    assert display_offer_from_wire(json.loads(json.dumps(delta_wire)), base=offer1) == offer2
+
+    # Invalid orientation or unknown fields are rejected strictly.
+    bad = json.loads(json.dumps(wire))
+    bad["regions"][0]["draws"][1]["orientation"] = 2
+    with pytest.raises((TypeError, ValueError)):
+        retained_draw_plane_from_wire(bad)
+    bad2 = json.loads(json.dumps(wire))
+    bad2["regions"][0]["draws"][0]["extra"] = 1
+    with pytest.raises(ValueError):
+        retained_draw_plane_from_wire(bad2)

@@ -26,6 +26,7 @@ from rich_terminal.apt1 import UINT32_MAX, UINT64_MAX
 from rich_terminal.retained_view import (
     ButtonDraw,
     DialogDraw,
+    DividerDraw,
     INT32_MAX,
     INT32_MIN,
     INT64_MAX,
@@ -48,6 +49,7 @@ from rich_terminal.retained_view import (
     ReadoutDraw,
     RetainedDrawPlane,
     RetainedRegionDraw,
+    ScrollbarDraw,
     SeriesHistoryDraw,
     StatusDraw,
     StatusFieldDraw,
@@ -62,6 +64,7 @@ from rich_terminal.retained_view import (
     retained_draw_order,
 )
 from rich_terminal.retained_scene import (
+    ChromeOrientation,
     ControlKind,
     ControlState,
     ImageClip,
@@ -677,6 +680,27 @@ _STATUS_FIELD_WIRE_FIELDS = (
     "severity",
     "emphasized",
 )
+_SCROLLBAR_WIRE_FIELDS = (
+    "kind",
+    "object_id",
+    "z_order",
+    "bounds",
+    "parent_bounds",
+    "orientation",
+    "total",
+    "offset",
+    "visible",
+    "focused",
+)
+_DIVIDER_WIRE_FIELDS = (
+    "kind",
+    "object_id",
+    "z_order",
+    "bounds",
+    "parent_bounds",
+    "orientation",
+    "emphasized",
+)
 _READOUT_WIRE_FIELDS = (
     "kind",
     "object_id",
@@ -1174,6 +1198,8 @@ def _retained_draw_to_wire(
         | ImageDraw
         | PaneDraw
         | StatusFieldDraw
+        | ScrollbarDraw
+        | DividerDraw
         | ReadoutDraw
         | MeterDraw
         | StatusDraw
@@ -1266,6 +1292,29 @@ def _retained_draw_to_wire(
             "value": draw.value,
             "label_cols": draw.label_cols,
             "severity": int(draw.severity),
+            "emphasized": draw.emphasized,
+        }
+    if isinstance(draw, ScrollbarDraw):
+        return {
+            "kind": "scrollbar",
+            "object_id": draw.object_id,
+            "z_order": draw.z_order,
+            "bounds": _bounds_to_wire(draw.bounds),
+            "parent_bounds": _bounds_path_to_wire(draw.parent_bounds),
+            "orientation": int(draw.orientation),
+            "total": draw.total,
+            "offset": draw.offset,
+            "visible": draw.visible,
+            "focused": draw.focused,
+        }
+    if isinstance(draw, DividerDraw):
+        return {
+            "kind": "divider",
+            "object_id": draw.object_id,
+            "z_order": draw.z_order,
+            "bounds": _bounds_to_wire(draw.bounds),
+            "parent_bounds": _bounds_path_to_wire(draw.parent_bounds),
+            "orientation": int(draw.orientation),
             "emphasized": draw.emphasized,
         }
     if isinstance(draw, ReadoutDraw):
@@ -1996,6 +2045,8 @@ def _retained_draw_from_wire(
     | ImageDraw
     | PaneDraw
     | StatusFieldDraw
+    | ScrollbarDraw
+    | DividerDraw
     | ReadoutDraw
     | MeterDraw
     | StatusDraw
@@ -2172,6 +2223,53 @@ def _retained_draw_from_wire(
             ),
             severity=StatusSeverity(_wire_integer(
                 wire["severity"], f"{name} severity", minimum=0, maximum=4
+            )),
+            emphasized=_wire_boolean(wire["emphasized"], f"{name} emphasized"),
+            parent_bounds=_cell_bounds_path_from_wire(
+                wire["parent_bounds"], f"{name} parent_bounds"
+            ),
+        )
+    if kind == "scrollbar":
+        wire = _wire_object(data, name, _SCROLLBAR_WIRE_FIELDS)
+        return ScrollbarDraw(
+            object_id=_wire_integer(
+                wire["object_id"], f"{name} object_id", minimum=1, maximum=UINT64_MAX
+            ),
+            z_order=_wire_integer(
+                wire["z_order"], f"{name} z_order",
+                minimum=INT32_MIN, maximum=INT32_MAX,
+            ),
+            bounds=_cell_bounds_from_wire(wire["bounds"], f"{name} bounds"),
+            orientation=ChromeOrientation(_wire_integer(
+                wire["orientation"], f"{name} orientation", minimum=0, maximum=1
+            )),
+            total=_wire_integer(
+                wire["total"], f"{name} total", minimum=0, maximum=UINT32_MAX
+            ),
+            offset=_wire_integer(
+                wire["offset"], f"{name} offset", minimum=0, maximum=UINT32_MAX
+            ),
+            visible=_wire_integer(
+                wire["visible"], f"{name} visible", minimum=0, maximum=UINT32_MAX
+            ),
+            focused=_wire_boolean(wire["focused"], f"{name} focused"),
+            parent_bounds=_cell_bounds_path_from_wire(
+                wire["parent_bounds"], f"{name} parent_bounds"
+            ),
+        )
+    if kind == "divider":
+        wire = _wire_object(data, name, _DIVIDER_WIRE_FIELDS)
+        return DividerDraw(
+            object_id=_wire_integer(
+                wire["object_id"], f"{name} object_id", minimum=1, maximum=UINT64_MAX
+            ),
+            z_order=_wire_integer(
+                wire["z_order"], f"{name} z_order",
+                minimum=INT32_MIN, maximum=INT32_MAX,
+            ),
+            bounds=_cell_bounds_from_wire(wire["bounds"], f"{name} bounds"),
+            orientation=ChromeOrientation(_wire_integer(
+                wire["orientation"], f"{name} orientation", minimum=0, maximum=1
             )),
             emphasized=_wire_boolean(wire["emphasized"], f"{name} emphasized"),
             parent_bounds=_cell_bounds_path_from_wire(
