@@ -18,8 +18,9 @@ from rich_terminal.retained_wire import (
 )
 from rich_terminal.semantic_content import SemanticContentError, SemanticContentErrorCode
 from rich_terminal.semantic_dialogs import (
-    ButtonContent, ButtonFlag, DialogContent, DialogFlag, decode_button_content,
-    decode_dialog_content, encode_button_content, encode_dialog_content,
+    ButtonContent, ButtonFlag, DialogContent, DialogFlag, DialogLineLook,
+    decode_button_content, decode_dialog_content, encode_button_content,
+    encode_dialog_content,
 )
 from rich_terminal.semantic_fields import FieldRect
 
@@ -61,7 +62,7 @@ def test_dlg1_has_an_exact_56_byte_header_then_its_message():
 @pytest.mark.parametrize("offset,fmt,value,code", [
     (0, "<I", 0, SemanticContentErrorCode.ENUM),
     (4, "<H", 2, SemanticContentErrorCode.ENUM),
-    (6, "<H", 2, SemanticContentErrorCode.RESERVED),
+    (6, "<H", 8, SemanticContentErrorCode.RESERVED),
     (8, "<Q", 0, SemanticContentErrorCode.CONSISTENCY),
     (16, "<I", 5, SemanticContentErrorCode.ENUM),
     (20, "<I", 0xFFFF, SemanticContentErrorCode.PAYLOAD),
@@ -133,9 +134,47 @@ def test_region_flag_bit_two_is_modal():
     assert region.modal and region.visible and not region.clipped
     assert encode_region_definition(region) == raw
     with pytest.raises(RetainedWireError):
-        decode_region_definition(raw[:-4] + struct.pack("<I", 0x9))
+        decode_region_definition(raw[:-4] + struct.pack("<I", 0x11))
     with pytest.raises(ValueError):
-        RegionWireDefinition(7, 2, 3, 0, 0, 24, 12, 0, 0, 0, 0, 9, 0x8)
+        RegionWireDefinition(7, 2, 3, 0, 0, 24, 12, 0, 0, 0, 0, 9, 0x10)
+
+
+def test_dlg1_optional_scroll_and_line_looks_round_trip():
+    content = DialogContent(
+        content_revision=7,
+        flags=DialogFlag.HAS_SCROLL | DialogFlag.HAS_LINE_LOOKS,
+        severity=0,
+        title_bounds=FieldRect(1, 0, 18, 1),
+        message_bounds=FieldRect(1, 1, 18, 3),
+        message="Heading\nValue\nPgDn: more below",
+        scroll_top=2,
+        scroll_total=12,
+        scroll_view=2,
+        line_looks=(DialogLineLook.HEADING, DialogLineLook.VALUE, DialogLineLook.HINT),
+    )
+    raw = encode_dialog_content(content)
+    assert len(raw) == content.wire_bytes == 56 + len(content.message.encode()) + 12 + 3
+    assert content.utf8_bytes == len(content.message.encode())
+    assert decode_dialog_content(raw) == content
+
+    # Invalid look enum rejects with ENUM.
+    bad_look = bytearray(raw)
+    bad_look[-1] = 6
+    with pytest.raises(SemanticContentError) as err:
+        decode_dialog_content(bad_look)
+    assert err.value.code is SemanticContentErrorCode.ENUM
+
+    # Truncated trailer rejects with PAYLOAD.
+    with pytest.raises(SemanticContentError) as err:
+        decode_dialog_content(raw[:-1])
+    assert err.value.code is SemanticContentErrorCode.PAYLOAD
+
+    # Out-of-range scroll_top rejects with CONSISTENCY.
+    bad_scroll = bytearray(raw)
+    struct.pack_into("<I", bad_scroll, 56 + len(content.message.encode()), 11)
+    with pytest.raises(SemanticContentError) as err:
+        decode_dialog_content(bad_scroll)
+    assert err.value.code is SemanticContentErrorCode.CONSISTENCY
 
 
 @pytest.mark.parametrize("kind", [ControlEventKind.PLACE, ControlEventKind.EXTEND])

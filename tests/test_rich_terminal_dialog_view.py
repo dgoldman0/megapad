@@ -28,7 +28,9 @@ from rich_terminal.retained_scene import (
 from rich_terminal.retained_view import (
     ButtonDraw, DialogDraw, FieldDraw, project_composite_draw_plane,
 )
-from rich_terminal.semantic_dialogs import ButtonContent, ButtonFlag, DialogContent, DialogFlag
+from rich_terminal.semantic_dialogs import (
+    ButtonContent, ButtonFlag, DialogContent, DialogFlag, DialogLineLook,
+)
 from rich_terminal.semantic_fields import FieldContent, FieldFlag, FieldKind, FieldRect
 from rich_terminal.update_authority import TerminalGeometry
 from shared_session import retained_draw_plane_from_wire, retained_draw_plane_to_wire
@@ -280,3 +282,53 @@ def test_the_shared_viewer_transport_carries_dialogs_buttons_and_modality():
     broken["regions"][0]["inactive_controls"] = [99]
     with pytest.raises(ValueError):
         retained_draw_plane_from_wire(broken)
+
+
+def test_dialog_scroll_and_line_looks_paint_scrollbar_and_distinct_styles(monkeypatch):
+    seen_text = []
+    seen_scroll = []
+    orig_text = pygame_view._paint_bounded_text
+    orig_scroll = pygame_view._paint_inline_scrollbar
+
+    def record_text(pygame_module, surface, font, text, color, visible_rect, **kwargs):
+        seen_text.append((text, color, font.get_bold()))
+        return orig_text(pygame_module, surface, font, text, color, visible_rect, **kwargs)
+
+    def record_scroll(*args, **kwargs):
+        seen_scroll.append((kwargs["total"], kwargs["offset"], kwargs["visible"]))
+        return orig_scroll(*args, **kwargs)
+
+    monkeypatch.setattr(pygame_view, "_paint_bounded_text", record_text)
+    monkeypatch.setattr(pygame_view, "_paint_inline_scrollbar", record_scroll)
+    dialog = _dialog(
+        bounds=ObjectBounds(0, 0, 22, 7),
+        content=DialogContent(
+            4,
+            DialogFlag.HAS_SCROLL | DialogFlag.HAS_LINE_LOOKS,
+            0,
+            FieldRect(1, 0, 20, 1),
+            FieldRect(1, 1, 20, 4),
+            "Summary\nOperation:\ncopy\nDenied",
+            scroll_top=2,
+            scroll_total=10,
+            scroll_view=4,
+            line_looks=(
+                DialogLineLook.HEADING,
+                DialogLineLook.LABEL,
+                DialogLineLook.VALUE,
+                DialogLineLook.FAULT,
+            ),
+        ),
+    )
+    plane = _plane([dialog])
+    _paint(plane)
+    by_text = {text: (color, bold) for text, color, bold in seen_text}
+    assert by_text["Summary"][1] is True
+    assert by_text["Operation:"][1] is True
+    assert by_text["copy"][1] is False
+    assert by_text["Denied"][1] is True
+    assert len({by_text["Operation:"][0], by_text["copy"][0], by_text["Denied"][0]}) == 3
+    assert seen_scroll == [(10, 2, 4)]
+    # Shared viewer wire round-trip preserves scroll and line looks.
+    wire = retained_draw_plane_to_wire(plane)
+    assert retained_draw_plane_from_wire(json.loads(json.dumps(wire))) == plane

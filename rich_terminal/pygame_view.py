@@ -69,6 +69,7 @@ from .semantic_items import (
     card_field_width,
     card_row_count,
 )
+from .semantic_dialogs import DialogLineLook
 from .semantic_fields import FieldKind
 from .semantic_documents import BlockKind, ContainerKind, placed_blocks
 
@@ -3600,25 +3601,67 @@ def _paint_dialog(
                 surface.fill(accent, stripe)
         slots = []
         if not content.title_bounds.empty:
-            slots.append((content.title_bounds, (draw.title,), _TEXT))
+            slots.append((content.title_bounds, (draw.title,), None, _TEXT))
         if not content.message_bounds.empty:
-            slots.append((content.message_bounds, content.lines,
-                          _TEXT if neutral or content.notice else accent))
-        for bounds, lines, color in slots:
+            slots.append((
+                content.message_bounds,
+                content.lines,
+                content.line_looks if content.has_line_looks else None,
+                _TEXT if neutral or content.notice else accent,
+            ))
+        has_scrollbar = (
+            content.has_scroll
+            and content.scroll_total > content.scroll_view
+            and not content.message_bounds.empty
+        )
+        look_colors = {
+            DialogLineLook.TEXT: _TEXT if neutral or content.notice else accent,
+            DialogLineLook.LABEL: (235, 206, 130),
+            DialogLineLook.VALUE: (148, 224, 240),
+            DialogLineLook.FAULT: _SEVERITY_COLORS[StatusSeverity.ERROR],
+            DialogLineLook.HEADING: _TEXT,
+            DialogLineLook.HINT: _MUTED_TEXT,
+        }
+        for bounds, lines, looks, default_color in slots:
             slot = _WideRect(anchor.left + bounds.x * cell_width,
                              anchor.top + bounds.y * cell_height,
                              bounds.cols * cell_width, bounds.rows * cell_height)
+            is_message = bounds == content.message_bounds and not content.message_bounds.empty
+            text_right = slot.right - (6 if is_message and has_scrollbar and slot.width > 12 else 0)
             for index, line in enumerate(lines):
                 top = slot.top + index * cell_height
-                line_rect = _WideRect(slot.left, top, slot.width, cell_height)
+                line_rect = _WideRect(slot.left, top, max(0, text_right - slot.left), cell_height)
                 line_clip = _bounded_pygame_rect(pygame_module, line_rect, visible)
                 if line_clip.width <= 0 or line_clip.height <= 0 or not line:
                     continue
-                _paint_bounded_text(
-                    pygame_module, surface, font, line, color, line_clip,
-                    left=_label_left(font, line, slot.left, slot.right, tab_advance),
-                    right=slot.right, top=top, bottom=top + cell_height,
-                    tab_advance=tab_advance,
+                look = looks[index] if looks is not None and index < len(looks) else None
+                color = look_colors.get(look, default_color) if look is not None else default_color
+                bold = look in (DialogLineLook.LABEL, DialogLineLook.FAULT, DialogLineLook.HEADING)
+                styled = bold and callable(getattr(font, "set_bold", None))
+                if styled:
+                    prior_bold = font.get_bold()
+                    font.set_bold(True)
+                try:
+                    _paint_bounded_text(
+                        pygame_module, surface, font, line, color, line_clip,
+                        left=_label_left(font, line, slot.left, text_right, tab_advance),
+                        right=text_right, top=top, bottom=top + cell_height,
+                        tab_advance=tab_advance,
+                    )
+                finally:
+                    if styled:
+                        font.set_bold(prior_bold)
+            if is_message and has_scrollbar:
+                _paint_inline_scrollbar(
+                    pygame_module, surface, slot, visible,
+                    orientation=ChromeOrientation.VERTICAL,
+                    total=content.scroll_total,
+                    offset=content.scroll_top,
+                    visible=content.scroll_view,
+                    focused=True,
+                    cell_w=cell_width,
+                    cell_h=cell_height,
+                    appearance=appearance,
                 )
     finally:
         surface.set_clip(prior_clip)

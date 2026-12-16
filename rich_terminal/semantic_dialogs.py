@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from enum import IntFlag
+from enum import IntEnum, IntFlag
 
 from .apt1 import UINT32_MAX, UINT64_MAX
 from .semantic_content import SemanticContentError, SemanticContentErrorCode, _integer
@@ -23,18 +23,31 @@ from .semantic_fields import FieldRect
 
 DIALOG_CONTENT_TAG = 0x31474C44  # little-endian DLG1
 DIALOG_CONTENT_VERSION = 1
-DIALOG_FLAG_MASK = 1
+DIALOG_FLAG_MASK = 7
+DIALOG_LINE_LOOK_MAX = 5
 BUTTON_CONTENT_TAG = 0x314E5442  # little-endian BTN1
 BUTTON_CONTENT_VERSION = 1
 BUTTON_FLAG_MASK = 7
 # Severities are STATUS_FIELD's: NEUTRAL 0, INFO 1, SUCCESS 2, WARNING 3, ERROR 4.
 DIALOG_SEVERITY_MAX = 4
 _DIALOG_HEADER = struct.Struct("<IHHQIIiiIIiiII")
+_DIALOG_SCROLL = struct.Struct("<III")
 _BUTTON = struct.Struct("<IHH")
 
 
 class DialogFlag(IntFlag):
     NOTICE = 1
+    HAS_SCROLL = 2
+    HAS_LINE_LOOKS = 4
+
+
+class DialogLineLook(IntEnum):
+    TEXT = 0
+    LABEL = 1
+    VALUE = 2
+    FAULT = 3
+    HEADING = 4
+    HINT = 5
 
 
 class ButtonFlag(IntFlag):
@@ -72,6 +85,10 @@ class DialogContent:
     title_bounds: FieldRect
     message_bounds: FieldRect
     message: str = ""
+    scroll_top: int = 0
+    scroll_total: int = 0
+    scroll_view: int = 0
+    line_looks: tuple[DialogLineLook, ...] = ()
     _message_bytes: int = field(init=False, repr=False, compare=False)
     _lines: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
@@ -81,7 +98,8 @@ class DialogContent:
         flags = _integer("flags", self.flags, minimum=0, maximum=0xFFFF)
         if flags & ~DIALOG_FLAG_MASK:
             raise ValueError("dialog flags contain reserved bits")
-        object.__setattr__(self, "flags", DialogFlag(flags))
+        parsed_flags = DialogFlag(flags)
+        object.__setattr__(self, "flags", parsed_flags)
         object.__setattr__(self, "severity", _integer(
             "severity", self.severity, minimum=0, maximum=DIALOG_SEVERITY_MAX))
         for name in ("title_bounds", "message_bounds"):
@@ -94,12 +112,53 @@ class DialogContent:
                 "message bounds must be positive exactly when the message is nonempty")
         if len(lines) > self.message_bounds.rows:
             raise ValueError("a dialog message has more lines than its rectangle has rows")
+        scroll_top = _integer("scroll_top", self.scroll_top, minimum=0, maximum=UINT32_MAX)
+        scroll_total = _integer("scroll_total", self.scroll_total, minimum=0, maximum=UINT32_MAX)
+        scroll_view = _integer("scroll_view", self.scroll_view, minimum=0, maximum=UINT32_MAX)
+        if parsed_flags & DialogFlag.HAS_SCROLL:
+            if parsed_flags & DialogFlag.NOTICE:
+                raise ValueError("a notice dialog may not carry scroll metadata")
+            if self.message_bounds.empty:
+                raise ValueError("dialog scroll metadata requires a nonempty message")
+            if scroll_total == 0 or scroll_view == 0:
+                raise ValueError("dialog scroll_total and scroll_view must be positive")
+            max_top = max(0, scroll_total - scroll_view)
+            if scroll_top > max_top:
+                raise ValueError("dialog scroll_top exceeds scrollable range")
+        elif scroll_top or scroll_total or scroll_view:
+            raise ValueError("dialog scroll values must be zero unless HAS_SCROLL is set")
+        object.__setattr__(self, "scroll_top", scroll_top)
+        object.__setattr__(self, "scroll_total", scroll_total)
+        object.__setattr__(self, "scroll_view", scroll_view)
+        looks = tuple(self.line_looks)
+        if parsed_flags & DialogFlag.HAS_LINE_LOOKS:
+            if self.message_bounds.empty:
+                raise ValueError("dialog line_looks requires a nonempty message")
+            if len(looks) != len(lines):
+                raise ValueError("dialog line_looks length must match message line count")
+            parsed_looks = tuple(
+                DialogLineLook(_integer("line_look", item, minimum=0, maximum=DIALOG_LINE_LOOK_MAX))
+                for item in looks
+            )
+            object.__setattr__(self, "line_looks", parsed_looks)
+        else:
+            if looks:
+                raise ValueError("dialog line_looks must be empty unless HAS_LINE_LOOKS is set")
+            object.__setattr__(self, "line_looks", ())
         object.__setattr__(self, "_message_bytes", len(encoded))
         object.__setattr__(self, "_lines", lines)
 
     @property
     def notice(self) -> bool:
         return bool(self.flags & DialogFlag.NOTICE)
+
+    @property
+    def has_scroll(self) -> bool:
+        return bool(self.flags & DialogFlag.HAS_SCROLL)
+
+    @property
+    def has_line_looks(self) -> bool:
+        return bool(self.flags & DialogFlag.HAS_LINE_LOOKS)
 
     @property
     def lines(self) -> tuple[str, ...]:
@@ -119,7 +178,8 @@ class DialogContent:
 
     @property
     def wire_bytes(self) -> int:
-        return _DIALOG_HEADER.size + self._message_bytes
+        extra = (_DIALOG_SCROLL.size if self.has_scroll else 0) + len(self.line_looks)
+        return _DIALOG_HEADER.size + self._message_bytes + extra
 
     def validate_geometry(self, *, cols: int, rows: int, title: str) -> None:
         """Check the rectangles against the enclosing DIALOG bounds and title."""
@@ -186,11 +246,20 @@ def encode_dialog_content(content: DialogContent) -> bytes:
     if not isinstance(content, DialogContent):
         raise TypeError("content must be DialogContent")
     message = content.message.encode("utf-8", "strict")
-    return _DIALOG_HEADER.pack(
-        DIALOG_CONTENT_TAG, DIALOG_CONTENT_VERSION, int(content.flags),
-        content.content_revision, int(content.severity), len(message),
-        *content.title_bounds.as_tuple(), *content.message_bounds.as_tuple(),
-    ) + message
+    parts = [
+        _DIALOG_HEADER.pack(
+            DIALOG_CONTENT_TAG, DIALOG_CONTENT_VERSION, int(content.flags),
+            content.content_revision, int(content.severity), len(message),
+            *content.title_bounds.as_tuple(), *content.message_bounds.as_tuple(),
+        ),
+        message,
+    ]
+    if content.has_scroll:
+        parts.append(_DIALOG_SCROLL.pack(
+            content.scroll_top, content.scroll_total, content.scroll_view))
+    if content.has_line_looks:
+        parts.append(bytes(int(look) for look in content.line_looks))
+    return b"".join(parts)
 
 
 def encode_button_content(content: ButtonContent) -> bytes:
@@ -223,17 +292,48 @@ def decode_dialog_content(payload) -> DialogContent:
     if severity > DIALOG_SEVERITY_MAX:
         raise SemanticContentError(SemanticContentErrorCode.ENUM,
                                    "DIALOG severity is reserved")
-    if message_bytes != len(raw) - _DIALOG_HEADER.size:
+    offset = _DIALOG_HEADER.size
+    if message_bytes > len(raw) - offset:
         raise SemanticContentError(SemanticContentErrorCode.PAYLOAD,
-                                   "DIALOG message length or trailing bytes are noncanonical")
+                                   "DIALOG message length exceeds payload")
     try:
-        message = raw[_DIALOG_HEADER.size:].decode("utf-8", "strict")
+        message = raw[offset:offset + message_bytes].decode("utf-8", "strict")
         _clean("dialog message", message, line_feed=True)
     except (UnicodeDecodeError, ValueError) as exc:
         raise SemanticContentError(SemanticContentErrorCode.SCALAR, str(exc)) from exc
+    offset += message_bytes
+    scroll_top = 0
+    scroll_total = 0
+    scroll_view = 0
+    if flags & DialogFlag.HAS_SCROLL:
+        if len(raw) - offset < _DIALOG_SCROLL.size:
+            raise SemanticContentError(SemanticContentErrorCode.PAYLOAD,
+                                       "DIALOG scroll metadata is truncated")
+        scroll_top, scroll_total, scroll_view = _DIALOG_SCROLL.unpack_from(raw, offset)
+        offset += _DIALOG_SCROLL.size
+    line_looks: tuple[DialogLineLook, ...] = ()
+    if flags & DialogFlag.HAS_LINE_LOOKS:
+        line_count = len(message.split("\n")) if message else 0
+        if len(raw) - offset < line_count:
+            raise SemanticContentError(SemanticContentErrorCode.PAYLOAD,
+                                       "DIALOG line looks are truncated")
+        look_bytes = raw[offset:offset + line_count]
+        for byte in look_bytes:
+            if byte > DIALOG_LINE_LOOK_MAX:
+                raise SemanticContentError(SemanticContentErrorCode.ENUM,
+                                           "DIALOG line look is reserved")
+        line_looks = tuple(DialogLineLook(byte) for byte in look_bytes)
+        offset += line_count
+    if offset != len(raw):
+        raise SemanticContentError(SemanticContentErrorCode.PAYLOAD,
+                                   "DIALOG trailing bytes are noncanonical")
     try:
-        return DialogContent(revision, flags, severity, FieldRect(*rects[:4]),
-                             FieldRect(*rects[4:]), message)
+        return DialogContent(
+            revision, flags, severity, FieldRect(*rects[:4]),
+            FieldRect(*rects[4:]), message,
+            scroll_top=scroll_top, scroll_total=scroll_total, scroll_view=scroll_view,
+            line_looks=line_looks,
+        )
     except (TypeError, ValueError) as exc:
         raise SemanticContentError(SemanticContentErrorCode.CONSISTENCY, str(exc)) from exc
 
@@ -260,7 +360,7 @@ __all__ = [
     "BUTTON_CONTENT_TAG", "BUTTON_CONTENT_VERSION", "BUTTON_FLAG_MASK",
     "ButtonContent", "ButtonFlag",
     "DIALOG_CONTENT_TAG", "DIALOG_CONTENT_VERSION", "DIALOG_FLAG_MASK",
-    "DialogContent", "DialogFlag",
+    "DIALOG_LINE_LOOK_MAX", "DialogContent", "DialogFlag", "DialogLineLook",
     "decode_button_content", "decode_dialog_content",
     "encode_button_content", "encode_dialog_content",
 ]

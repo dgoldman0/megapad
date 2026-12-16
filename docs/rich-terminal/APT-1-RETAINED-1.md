@@ -1558,7 +1558,7 @@ the exact message bytes follow it with no padding:
 |---:|---|---|
 | 0 | tag = `0x31474C44` (`DLG1`) | u32 |
 | 4 | version = 1 | u16 |
-| 6 | flags: NOTICE bit 0; other bits zero | u16 |
+| 6 | flags: NOTICE bit 0, HAS_SCROLL bit 1, HAS_LINE_LOOKS bit 2; other bits zero | u16 |
 | 8 | content revision, positive | u64 |
 | 16 | severity | u32 |
 | 20 | message byte count | u32 |
@@ -1586,6 +1586,18 @@ paragraph of automatic direction aligned to its start edge, and the title is
 shown in the title rectangle the same way. Both are logical text laid out as
 renderer-laid-out labels are (`APT-1-TEXT.md` Section 10), and a line or title
 wider than its rectangle is clipped at its end side.
+
+Optional trailers follow the message bytes with no padding, in bit order:
+
+- When `HAS_SCROLL` (bit 1) is set (only on non-notice dialogs with a nonempty
+  message), 12 bytes `<III` carry `(scroll_top, scroll_total, scroll_view)` with
+  `scroll_total >= 1`, `scroll_view >= 1`, and
+  `scroll_top <= max(0, scroll_total - scroll_view)`. When `scroll_total >
+  scroll_view`, the renderer paints a look-owned scrollbar beside the message.
+- When `HAS_LINE_LOOKS` (bit 2) is set (only with a nonempty message), exactly
+  one byte per visible message line carries its semantic emphasis role:
+  `TEXT=0`, `LABEL=1`, `VALUE=2`, `FAULT=3`, `HEADING=4`, `HINT=5`; other values
+  are reserved. Neither trailer consumes aggregate UTF-8 quota.
 
 The renderer draws the dialog's frame and background over its root, its title
 and message in their rectangles, and nothing else; the dialog's contents draw
