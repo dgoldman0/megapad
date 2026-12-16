@@ -37,7 +37,7 @@ from diskutil import MP64FS, FTYPE_NAMES, FTYPE_FREE, FTYPE_DIR
 from rich_terminal import text_rules
 
 if TYPE_CHECKING:
-    from system import MegapadSystem
+    from emulator.system import MegapadSystem
 
 # Memory map constants (must match system.py)
 HBW_BASE = 0xFFD0_0000

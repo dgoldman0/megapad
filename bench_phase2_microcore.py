@@ -82,8 +82,8 @@ from pathlib import Path
 import _mp64_accel
 
 from asm import assemble
-from megapad64 import MICRO_PER_CLUSTER
-from system import MegapadSystem
+from emulator.megapad64 import MICRO_PER_CLUSTER
+from emulator.system import MegapadSystem
 
 
 REPORT_SCHEMA = "megapad.phase2-single-active-microcore-baseline"

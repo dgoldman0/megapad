@@ -477,8 +477,7 @@ make test-net              # requires mp64tap0 TAP device (see cli.py --nic-tap)
 | `emulator/accel/` | Optional multi-source pybind11 execution kernel |
 | `emulator/accel_wrapper.py` | Drop-in Python wrapper for the C++ CPU core |
 | `emulator/system.py` | SoC integration and batched execution |
-| `bios.asm` | Forth BIOS in assembly: boot, devices, multicore, and checked crypto |
-| `bios.rom` | Pre-assembled BIOS binary |
+| `bios.asm` | Forth BIOS in assembly: boot, devices, multicore, and checked crypto (build `bios.rom` with `make bios.rom`) |
 | `kdos.f` | Bank 0 KDOS core: compute, storage, scheduler, UI, modules, crypto, and multicore |
 | `networking.f` | Userland Ethernet-through-TLS module, sockets, and UDP data-port transport |
 | `cli.py` | CLI, boot modes, headless TCP terminal, and debug monitor |
@@ -529,7 +528,7 @@ Forth might seem like an unusual choice for a modern system, but it's
 remarkably well-suited to this architecture:
 
 **Compactness** — The entire BIOS interpreter, compiler, and 481 built-in
-words fit in an ~83 KiB ROM image (`bios.rom`).  Forth is one of the most
+words fit in an ~97 KiB ROM image (built from `bios.asm` with `make bios.rom`).  Forth is one of the most
 space-efficient programming environments ever created.
 
 **Interactivity** — Type a word, it executes immediately.  Development is

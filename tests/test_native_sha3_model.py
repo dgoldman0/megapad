@@ -13,10 +13,10 @@ import random
 import pytest
 
 import _mp64_accel
-from accel_wrapper import NativeSystemState
+from emulator.accel_wrapper import NativeSystemState
 from asm import assemble
-from devices import MMIO_BASE, SHA3_BASE
-from system import MegapadSystem
+from emulator.devices import MMIO_BASE, SHA3_BASE
+from emulator.system import MegapadSystem
 
 
 CMD = 0x00

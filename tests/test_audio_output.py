@@ -2,7 +2,7 @@
 
 import pytest
 
-from devices import (
+from emulator.devices import (
     AUDIO_BASE,
     AUDIO_CMD_CLEAR,
     AUDIO_CMD_STOP,
@@ -18,7 +18,7 @@ from devices import (
     AUDIO_FORMAT_S16LE,
     AudioOutput,
 )
-from system import EXT_MEM_BASE, HBW_BASE, MMIO_START, VRAM_BASE, MegapadSystem
+from emulator.system import EXT_MEM_BASE, HBW_BASE, MMIO_START, VRAM_BASE, MegapadSystem
 
 
 def _write_le(device, offset, value, size):

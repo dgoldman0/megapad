@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     EXTERNAL_PHY_TIMEOUT_CYCLES,
     EW_U8,
     EW_U16,

@@ -189,8 +189,8 @@ def test_ids_from_64_up_are_tracked_outside_the_mask(table_type):
 # ---------------------------------------------------------------------------
 
 from asm import assemble  # noqa: E402
-from megapad64 import CSR_IPIACK, CSR_MBOX  # noqa: E402
-from system import MegapadSystem  # noqa: E402
+from emulator.megapad64 import CSR_IPIACK, CSR_MBOX  # noqa: E402
+from emulator.system import MegapadSystem  # noqa: E402
 
 
 _SPIN = assemble("spin:\n    br spin\n")

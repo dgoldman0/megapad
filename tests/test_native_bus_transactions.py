@@ -17,8 +17,8 @@ from __future__ import annotations
 import pytest
 
 import _mp64_accel
-from accel_wrapper import NativeSystemState
-from system import MegapadSystem
+from emulator.accel_wrapper import NativeSystemState
+from emulator.system import MegapadSystem
 
 
 BusFault = _mp64_accel.BusFault

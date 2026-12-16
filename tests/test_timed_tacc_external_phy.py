@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     EXTERNAL_PHY_TIMEOUT_CYCLES,
     EW_U8,
     IVEC_BUS_FAULT,
@@ -14,7 +14,7 @@ from megapad64 import (
     ExternalPhyWordResponse,
     TrapError,
 )
-from system import EXT_MEM_BASE, MegapadSystem
+from emulator.system import EXT_MEM_BASE, MegapadSystem
 
 
 EXT_SIZE = 512

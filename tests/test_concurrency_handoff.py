@@ -12,7 +12,7 @@ import threading
 import pytest
 
 from asm import assemble
-from devices import (
+from emulator.devices import (
     FB_BASE,
     MBOX_BASE,
     MMIO_BASE,
@@ -26,13 +26,13 @@ from devices import (
     UART_BASE,
     UART_GEOM_BASE,
 )
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_IPIACK,
     CSR_MBOX,
     IVEC_BUS_FAULT,
     IVEC_IPI,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 _SPIN = assemble(

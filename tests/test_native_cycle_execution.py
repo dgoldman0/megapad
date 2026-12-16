@@ -10,7 +10,7 @@ import pytest
 
 import _mp64_accel
 from asm import assemble
-from devices import (
+from emulator.devices import (
     AUDIO_BASE,
     MMIO_BASE,
     NIC_BASE,
@@ -35,7 +35,7 @@ from devices import (
     WOTS_KECCAK_SERVICE_CYCLES,
 )
 from shared.storage import STORAGE_UNIT_TABLE
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def _prime_instruction_cache(

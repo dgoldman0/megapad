@@ -55,7 +55,7 @@ from rich_terminal.server import (
     TerminalConfig,
     TerminalState,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 READY = struct.Struct("<IIIIIIQ")

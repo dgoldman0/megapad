@@ -8,7 +8,7 @@ import pytest
 
 from asm import AsmError, assemble
 from cli import disasm_one
-from megapad64 import (
+from emulator.megapad64 import (
     CLUSTER_SPAD_ADDR,
     CSR_TACC_CTL,
     CSR_TACC_STATUS,

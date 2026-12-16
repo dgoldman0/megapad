@@ -22,8 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from asm import assemble
-from megapad64 import CSR_CRC_MODE, MICRO_PER_CLUSTER
-from system import MegapadSystem
+from emulator.megapad64 import CSR_CRC_MODE, MICRO_PER_CLUSTER
+from emulator.system import MegapadSystem
 
 
 REPORT_SCHEMA = "megapad.phase2-cluster-resource-baseline"

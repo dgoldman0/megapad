@@ -255,7 +255,7 @@ def _ensure_snapshot():
         if _snapshot is not None:           # double-checked locking
             return
 
-        from system import MegapadSystem
+        from emulator.system import MegapadSystem
 
         bios_code = _load_bios()
         disk_path = _build_disk_image()
@@ -374,7 +374,7 @@ class LiveNetBase(unittest.TestCase):
             UART/NIC data is pending.  Default 4 s, increase for TLS.
         """
         from nic_backends import TAPBackend
-        from system import MegapadSystem
+        from emulator.system import MegapadSystem
 
         mem_bytes, cpu_state, disk_path, ext_mem_bytes = _snapshot
 
@@ -620,7 +620,7 @@ class TestLiveIntegration(LiveNetBase):
 
     def test_net_status_shows_backend(self):
         from nic_backends import TAPBackend
-        from system import MegapadSystem
+        from emulator.system import MegapadSystem
 
         with TAPLock():
             backend = TAPBackend(tap_name=_TAP_NAME)
@@ -633,7 +633,7 @@ class TestLiveIntegration(LiveNetBase):
 
     def test_backend_stats_tracking(self):
         from nic_backends import TAPBackend
-        from system import MegapadSystem
+        from emulator.system import MegapadSystem
 
         with TAPLock():
             backend = TAPBackend(tap_name=_TAP_NAME)

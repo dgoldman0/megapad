@@ -8,9 +8,9 @@ import weakref
 
 import pytest
 
-from accel_wrapper import NativeSystemState
+from emulator.accel_wrapper import NativeSystemState
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def _pool_diagnostics(owner: NativeSystemState) -> dict:

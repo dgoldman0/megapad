@@ -51,10 +51,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from asm import assemble  # noqa: E402
-from megapad64 import Megapad64Micro, TrapError  # noqa: E402
+from emulator.megapad64 import Megapad64Micro, TrapError  # noqa: E402
 from shared import ieee_fp  # noqa: E402
 from shared.ieee_fp import FP64  # noqa: E402
-from system import MicroCluster  # noqa: E402
+from emulator.system import MicroCluster  # noqa: E402
 
 
 HERE = Path(__file__).resolve().parent

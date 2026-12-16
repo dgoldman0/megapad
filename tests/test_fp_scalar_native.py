@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import CSR_FPCSR, CSR_ICACHE_CTRL, IVEC_ILLEGAL_OP, TrapError
+from emulator.megapad64 import CSR_FPCSR, CSR_ICACHE_CTRL, IVEC_ILLEGAL_OP, TrapError
 from tests.test_fp_scalar import (
     MASK64,
     NV,

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import bench_phase2_microcore as microcore_benchmark
-from accel_wrapper import Megapad64Micro
+from emulator.accel_wrapper import Megapad64Micro
 from asm import assemble
 from bench_phase2_microcore import (
     REPORT_SCHEMA,
@@ -17,7 +17,7 @@ from bench_phase2_microcore import (
     STATE_SCHEMA_VERSION,
     run_report,
 )
-from megapad64 import (
+from emulator.megapad64 import (
     CLUSTER_SPAD_ADDR,
     CPUID_MICRO,
     CSR_ACC0,
@@ -50,7 +50,7 @@ from megapad64 import (
     Megapad64Micro as PythonMegapad64Micro,
     TrapError,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 _RETAINED_SCALAR_PROGRAM = assemble(

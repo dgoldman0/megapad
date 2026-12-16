@@ -30,8 +30,8 @@ from simulator.memory import EXTERNAL_BASE, MMIO_BASE
 from simulator.platform import create_address_space
 from simulator.runtime import MegaForthRuntime
 from simulator.tacc import TACCBusFault
-from megapad64 import ExternalPhyWordResponse
-from system import HBW_SIZE, MegapadSystem, VRAM_DEFAULT_SIZE
+from emulator.megapad64 import ExternalPhyWordResponse
+from emulator.system import HBW_SIZE, MegapadSystem, VRAM_DEFAULT_SIZE
 
 
 EXT_SIZE = 0x4000

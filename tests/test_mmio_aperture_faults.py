@@ -13,9 +13,9 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from devices import MBOX_BASE, SYSINFO_BASE, UART_BASE
-from megapad64 import IVEC_BUS_FAULT, TrapError
-from system import MMIO_END, MMIO_START, MegapadSystem
+from emulator.devices import MBOX_BASE, SYSINFO_BASE, UART_BASE
+from emulator.megapad64 import IVEC_BUS_FAULT, TrapError
+from emulator.system import MMIO_END, MMIO_START, MegapadSystem
 
 
 HIGH = 1 << 32

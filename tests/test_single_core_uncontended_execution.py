@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from asm import assemble
-from devices import MMIO_BASE, SHA3_BASE, SYSINFO_BASE
-from megapad64 import IVEC_IPI, IVEC_TIMER, Megapad64 as PythonMegapad64
-from system import MegapadSystem
+from emulator.devices import MMIO_BASE, SHA3_BASE, SYSINFO_BASE
+from emulator.megapad64 import IVEC_IPI, IVEC_TIMER, Megapad64 as PythonMegapad64
+from emulator.system import MegapadSystem
 
 
 SHARED_WORD = 0x800

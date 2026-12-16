@@ -5,8 +5,8 @@ import os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 
 from asm import assemble
-from system import MegapadSystem
-from accel_wrapper import Megapad64, HaltError
+from emulator.system import MegapadSystem
+from emulator.accel_wrapper import Megapad64, HaltError
 
 BIOS_PATH = os.path.join(os.path.dirname(__file__), "bios.asm")
 KDOS_PATH = os.path.join(os.path.dirname(__file__), "kdos.f")

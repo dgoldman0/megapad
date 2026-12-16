@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     EXTERNAL_PHY_TIMEOUT_CYCLES,
     EW_U8,
     EW_U16,

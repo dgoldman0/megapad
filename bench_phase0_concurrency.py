@@ -77,9 +77,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 import _mp64_accel
-from accel_wrapper import ACCEL_AVAILABLE
+from emulator.accel_wrapper import ACCEL_AVAILABLE
 from asm import assemble
-from devices import (
+from emulator.devices import (
     MMIO_BASE,
     NIC_BASE,
     SECTOR_SIZE,
@@ -95,8 +95,8 @@ from devices import (
     SYSINFO_BASE,
     TIMER_BASE,
 )
-from megapad64 import IVEC_TIMER
-from system import MegapadSystem, VRAM_BASE
+from emulator.megapad64 import IVEC_TIMER
+from emulator.system import MegapadSystem, VRAM_BASE
 
 
 ROOT = Path(__file__).resolve().parent

@@ -16,9 +16,9 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-from accel_wrapper import Megapad64Micro, TrapError
+from emulator.accel_wrapper import Megapad64Micro, TrapError
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 REPO = Path(__file__).resolve().parents[1]

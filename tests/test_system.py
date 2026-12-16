@@ -54,12 +54,12 @@ from pathlib import Path
 
 import _mp64_accel
 
-from accel_wrapper import (
+from emulator.accel_wrapper import (
     HaltError,
     Megapad64,
     Megapad64Micro as AcceleratedMegapad64Micro,
 )
-from megapad64 import (
+from emulator.megapad64 import (
     Megapad64Micro, TrapError, IVEC_ILLEGAL_OP, IVEC_PRIV_FAULT,
     IVEC_BUS_FAULT,
     NUM_FULL_CORES, NUM_CLUSTERS, MICRO_PER_CLUSTER, NUM_ALL_CORES,
@@ -80,8 +80,8 @@ from megapad64 import (
 from asm import assemble, AsmError
 from shared import ieee_fp, scalar_fp
 from shared.storage import STORAGE_UNIT_TABLE
-from system import MegapadSystem, MMIO_START, MicroCluster
-from devices import (
+from emulator.system import MegapadSystem, MMIO_START, MicroCluster
+from emulator.devices import (
     MMIO_BASE, UART_BASE, TIMER_BASE, STORAGE_BASE, SYSINFO_BASE,
     NIC_BASE, SECTOR_SIZE, UART, Timer, Storage, SystemInfo,
     NetworkDevice, Device, DeviceBus, BusError,
@@ -1307,7 +1307,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_default_state(self):
         """Framebuffer powers on with sensible defaults."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         self.assertEqual(fb.width, 320)
         self.assertEqual(fb.height, 240)
@@ -1321,7 +1321,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_width_height_readback(self):
         """Write and read back width/height as 32-bit LE."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         # Write width = 640 (0x0280) LE across 4 bytes at offset 0x08
         fb.write8(0x08, 0x80)
@@ -1343,7 +1343,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_stride_readback(self):
         """Write and read back stride as 32-bit LE."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         # stride = 1024 (0x0400)
         fb.write8(0x18, 0x00)
@@ -1356,7 +1356,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_fb_base_64bit(self):
         """Write and read back fb_base as 64-bit LE."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         # Set base to 0xFFD0_0000 (HBW Bank 1 start)
         addr = 0xFFD0_0000
@@ -1368,7 +1368,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_mode_register(self):
         """Mode register accepts 0–3, masks higher bits."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.write8(0x20, 2)
         self.assertEqual(fb.mode, 2)
@@ -1379,7 +1379,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_enable_disable(self):
         """Enable/disable scanout and check status."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         self.assertEqual(fb.read8(0x48), 0)  # disabled
         # Enable scanout (bit 0)
@@ -1395,7 +1395,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_vsync_counter(self):
         """Vsync counter increments on tick when enabled."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.write8(0x28, 0x01)  # enable
         fb.cycles_per_frame = 100  # fast for testing
@@ -1413,7 +1413,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_vsync_disabled_no_tick(self):
         """Vsync counter does NOT tick when disabled."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.cycles_per_frame = 10
         fb.tick(100)
@@ -1421,7 +1421,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_vsync_ack(self):
         """Writing 1 to FB_VSYNC clears vblank flag."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.write8(0x28, 0x01)  # enable
         fb.cycles_per_frame = 10
@@ -1438,7 +1438,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_palette_write(self):
         """Write palette entries via idx+data sequence."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         # Set palette index 0
         fb.write8(0x38, 0)
@@ -1451,7 +1451,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_palette_auto_increment(self):
         """Palette index auto-increments after each data write."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.write8(0x38, 5)  # start at index 5
         # Write two entries
@@ -1467,7 +1467,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_palette_wraps(self):
         """Palette index wraps from 255 to 0."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.write8(0x38, 255)
         # Write one entry at index 255
@@ -1481,7 +1481,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_irq_pending(self):
         """IRQ pending only when both vsync IRQ enabled and vblank set."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         fb.cycles_per_frame = 10
         # Enable scanout only (no IRQ)
@@ -1501,7 +1501,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_frame_bytes(self):
         """frame_bytes property reflects stride × height."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         self.assertEqual(fb.frame_bytes, 320 * 240)
         # Change stride
@@ -1513,7 +1513,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_bpp_per_mode(self):
         """bpp() returns correct bytes per pixel for each mode."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         for mode, expected_bpp in [(0, 1), (1, 2), (2, 2), (3, 4)]:
             fb.write8(0x20, mode)
@@ -1522,7 +1522,7 @@ class TestFramebuffer(unittest.TestCase):
 
     def test_bus_routing(self):
         """FramebufferDevice is reachable through the DeviceBus."""
-        from devices import FramebufferDevice, DeviceBus, FB_BASE
+        from emulator.devices import FramebufferDevice, DeviceBus, FB_BASE
         bus = DeviceBus()
         fb = FramebufferDevice()
         bus.register(fb)
@@ -1539,13 +1539,13 @@ class TestFramebuffer(unittest.TestCase):
         self.assertEqual(sys.fb.width, 320)
         self.assertEqual(sys.fb.height, 240)
         # Check bus routing
-        from devices import FB_BASE
+        from emulator.devices import FB_BASE
         sys.bus.write8(FB_BASE + 0x20, 1)
         self.assertEqual(sys.fb.mode, 1)
 
     def test_default_palette_grayscale(self):
         """Default palette is a grayscale ramp."""
-        from devices import FramebufferDevice
+        from emulator.devices import FramebufferDevice
         fb = FramebufferDevice()
         self.assertEqual(fb.palette[0], 0x000000)
         self.assertEqual(fb.palette[128], 0x808080)

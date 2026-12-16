@@ -6,10 +6,10 @@ from collections import Counter
 
 import pytest
 
-from accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
 from asm import assemble
-from devices import MMIO_BASE
-from megapad64 import (
+from emulator.devices import MMIO_BASE
+from emulator.megapad64 import (
     DICT_NUM_SETS,
     DICT_NUM_WAYS,
     IVEC_BUS_FAULT,
@@ -17,7 +17,7 @@ from megapad64 import (
     Megapad64 as PythonMegapad64,
     TrapError,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 FULL_CORE_TYPES = (

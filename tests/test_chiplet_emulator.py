@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from asm import assemble
-from megapad64 import CSR_IPIACK, CSR_MBOX, IVEC_BUS_FAULT, TrapError
-from system import EXT_MEM_BASE, MMIO_START, MegapadSystem
+from emulator.megapad64 import CSR_IPIACK, CSR_MBOX, IVEC_BUS_FAULT, TrapError
+from emulator.system import EXT_MEM_BASE, MMIO_START, MegapadSystem
 
 
 WINDOW = MMIO_START + 0xE00

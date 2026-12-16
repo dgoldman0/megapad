@@ -33,10 +33,10 @@ from typing import Optional
 
 from pathlib import Path
 
-from accel_wrapper import Megapad64, HaltError, TrapError, u64, s64
+from emulator.accel_wrapper import Megapad64, HaltError, TrapError, u64, s64
 from asm import assemble, AsmError
-from system import MegapadSystem, MMIO_START
-from devices import (
+from emulator.system import MegapadSystem, MMIO_START
+from emulator.devices import (
     MMIO_BASE, UART_BASE, TIMER_BASE, STORAGE_BASE, SYSINFO_BASE,
     NIC_BASE, MBOX_BASE, SPINLOCK_BASE, SECTOR_SIZE,
 )

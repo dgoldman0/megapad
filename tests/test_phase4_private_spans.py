@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 PRIVATE_LOOP = assemble(

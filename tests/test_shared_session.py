@@ -75,7 +75,7 @@ from shared_session import (
 from emulator.shared_session import (
     SharedMachine,
 )
-from system import MegapadSystem, SystemRunStats
+from emulator.system import MegapadSystem, SystemRunStats
 
 
 ROOT = Path(__file__).resolve().parents[1]

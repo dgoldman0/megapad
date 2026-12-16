@@ -8,7 +8,7 @@ Run with:  python test_megapad64.py
 import sys
 import traceback
 
-from megapad64 import (Megapad64, HaltError, TrapError, IVEC_ILLEGAL_OP,
+from emulator.megapad64 import (Megapad64, HaltError, TrapError, IVEC_ILLEGAL_OP,
                        u64, sign_extend,
                        EW_FP16, EW_BF16)
 from asm import assemble

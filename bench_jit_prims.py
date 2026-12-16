@@ -8,7 +8,7 @@ CELL+, NEGATE, INVERT, NIP, 2DROP).  Compares step counts JIT OFF vs ON.
 
 import time
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 BIOS_PATH = "bios.asm"
 MAX_STEPS = 500_000_000

@@ -16,7 +16,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_IPIACK,
     CSR_MBOX,
     EW_FP64,
@@ -27,7 +27,7 @@ from megapad64 import (
     TACC_IMAGE_BYTES,
     TrapError,
 )
-from system import EXT_MEM_BASE, MMIO_START, MegapadSystem
+from emulator.system import EXT_MEM_BASE, MMIO_START, MegapadSystem
 
 
 WINDOW = MMIO_START + 0xE00

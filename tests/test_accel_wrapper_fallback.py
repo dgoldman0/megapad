@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-import megapad64 as python_oracle
-from accel_wrapper import Megapad64
+import emulator.megapad64 as python_oracle
+from emulator.accel_wrapper import Megapad64
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_TACC_CTL,
     CSR_TACC_STATUS,
     EW_U8,
@@ -15,7 +15,7 @@ from megapad64 import (
     TACC_OWNER_NONE,
     TrapError,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 @pytest.mark.parametrize(

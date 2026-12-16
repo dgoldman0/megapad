@@ -15,7 +15,7 @@ import struct
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_FPCSR,
     IVEC_ILLEGAL_OP,
     Megapad64,
@@ -24,7 +24,7 @@ from megapad64 import (
 )
 from shared import ieee_fp, scalar_fp
 from shared.ieee_fp import BF16, FP16, FP32, FP64
-from system import MicroCluster
+from emulator.system import MicroCluster
 
 
 MASK64 = (1 << 64) - 1
@@ -488,7 +488,7 @@ def test_random_operands_match_the_oracle(op: int) -> None:
 # Native accelerator: FPCSR is native state and EXT.FP falls back exactly
 # ---------------------------------------------------------------------------
 
-from accel_wrapper import Megapad64 as NativeMegapad64  # noqa: E402
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64  # noqa: E402
 
 _PROGRAM = """
 csrw 0x0D, r5
@@ -593,7 +593,7 @@ def test_native_fpcsr_csr_and_reset() -> None:
 
 
 def test_native_system_microcores_keep_private_fpcsr() -> None:
-    from system import MegapadSystem
+    from emulator.system import MegapadSystem
 
     system = MegapadSystem(ram_size=4096, num_cores=1, num_clusters=1,
                            hbw_size=0, ext_mem_size=0, vram_size=0)

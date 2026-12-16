@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-import system as system_module
+import emulator.system as system_module
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 @pytest.mark.parametrize(

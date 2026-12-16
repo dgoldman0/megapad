@@ -9,9 +9,9 @@ import weakref
 import pytest
 
 import _mp64_accel
-from accel_wrapper import Megapad64, NativeSystemState, TrapError
+from emulator.accel_wrapper import Megapad64, NativeSystemState, TrapError
 from asm import assemble
-from devices import (
+from emulator.devices import (
     AES_BASE,
     FB_BASE,
     MMIO_BASE,
@@ -26,14 +26,14 @@ from devices import (
     WOTS_BASE,
 )
 from nic_backends import LoopbackBackend
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_TACC_CTL,
     CSR_TACC_STATUS,
     IVEC_IPI,
     IVEC_PRIV_FAULT,
     TACC_OWNER_NONE,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 REGIONS = (

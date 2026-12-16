@@ -11,9 +11,9 @@ from bench_phase2_cluster import (
     _all_core_trace,
     _cluster_crc_trace,
 )
-from devices import MMIO_BASE, SYSINFO_BASE
-from megapad64 import CLUSTER_SPAD_ADDR
-from system import MegapadSystem
+from emulator.devices import MMIO_BASE, SYSINFO_BASE
+from emulator.megapad64 import CLUSTER_SPAD_ADDR
+from emulator.system import MegapadSystem
 
 
 SYSINFO_SINK = MMIO_BASE + SYSINFO_BASE

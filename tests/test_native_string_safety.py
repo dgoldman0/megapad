@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from accel_wrapper import Megapad64, TrapError
+from emulator.accel_wrapper import Megapad64, TrapError
 from asm import assemble
 
 

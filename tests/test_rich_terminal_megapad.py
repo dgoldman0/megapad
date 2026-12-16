@@ -8,7 +8,7 @@ from rich_terminal import (
     HostPortLimits,
     TerminalHost,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def _limits(

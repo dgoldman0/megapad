@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from asm import assemble
-from devices import (
+from emulator.devices import (
     MMIO_BASE,
     SECTOR_SIZE,
     STORAGE_BASE,
@@ -51,7 +51,7 @@ from devices import (
     Storage,
 )
 from shared.storage import STORAGE_UNIT_TABLE
-from system import (
+from emulator.system import (
     EXT_MEM_BASE,
     HBW_BASE,
     HBW_SIZE,
@@ -769,7 +769,7 @@ def test_guest_flush_survives_process_exit_without_session_close(tmp_path):
     writer = r"""
 import os
 import sys
-from devices import Storage, STORAGE_CMD_FLUSH, STORAGE_CMD_WRITE
+from emulator.devices import Storage, STORAGE_CMD_FLUSH, STORAGE_CMD_WRITE
 
 path = sys.argv[1]
 memory = bytearray(b'Z' * 512)

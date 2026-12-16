@@ -13,7 +13,7 @@ from display import load_snapshot, save_snapshot
 from emulator.session import (
     MachineSession,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def _event_signature(events) -> tuple:

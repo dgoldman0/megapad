@@ -31,7 +31,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from asm import assemble  # noqa: E402
-from megapad64 import Megapad64, TrapError  # noqa: E402
+from emulator.megapad64 import Megapad64, TrapError  # noqa: E402
 from shared import ieee_fp, scalar_fp  # noqa: E402
 from shared.ieee_fp import FP32, FP64  # noqa: E402
 

@@ -49,10 +49,10 @@ from lm1.decode import Op, encode_b, encode_i, encode_r, encode_s, encode_x  # n
 from lm1.word import tag_fixnum  # noqa: E402
 
 from asm import assemble  # noqa: E402
-from megapad64 import (  # noqa: E402
+from emulator.megapad64 import (  # noqa: E402
     CSR_IPIACK, CSR_MBOX, EW_U8, IVEC_BUS_FAULT, TrapError,
 )
-from system import EXT_MEM_BASE, MMIO_START, MegapadSystem  # noqa: E402
+from emulator.system import EXT_MEM_BASE, MMIO_START, MegapadSystem  # noqa: E402
 
 LIBRARY = lm1_chiplet.ensure_library()
 

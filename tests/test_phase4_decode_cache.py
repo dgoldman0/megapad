@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     Megapad64 as PythonMegapad64,
     Megapad64Micro as PythonMegapad64Micro,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 VARIABLE_PRIVATE_LOOP = assemble(

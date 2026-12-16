@@ -3,10 +3,10 @@ checked writes into guest memory, and the shapes of access the window takes."""
 import pytest
 
 from asm import assemble
-from megapad64 import IVEC_BUS_FAULT, TrapError
+from emulator.megapad64 import IVEC_BUS_FAULT, TrapError
 from simulator.memory import MMIO_BASE, MMIOAccessError
 from simulator.platform import create_address_space
-from system import MMIO_START, MegapadSystem
+from emulator.system import MMIO_START, MegapadSystem
 
 
 @pytest.fixture(params=["simulator", "emulator"])

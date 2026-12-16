@@ -1,4 +1,4 @@
-from devices import SECTOR_SIZE
+from emulator.devices import SECTOR_SIZE
 
 import bench_phase0_concurrency as phase0
 

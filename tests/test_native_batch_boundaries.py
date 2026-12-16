@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 import _mp64_accel
-from accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     EW_FP16,
     EW_U8,
     IVEC_ALIGN_FAULT,
@@ -17,7 +17,7 @@ from megapad64 import (
     Megapad64 as PythonMegapad64,
     TrapError,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 MMIO_START = 0xFFFF_FF00_0000_0000

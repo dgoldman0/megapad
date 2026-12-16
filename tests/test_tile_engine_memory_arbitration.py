@@ -26,8 +26,8 @@ from copy import deepcopy
 
 import pytest
 
-from megapad64 import EW_U8, EW_U32, TACC_IMAGE_BYTES
-from system import HBW_BASE, MegapadSystem
+from emulator.megapad64 import EW_U8, EW_U32, TACC_IMAGE_BYTES
+from emulator.system import HBW_BASE, MegapadSystem
 
 
 _ENGINE_OWNER_CORE_IDS = (0, 1, 2, 3, 4, 8, 12)

@@ -1,7 +1,7 @@
 import pytest
 
 from asm import assemble
-from devices import (
+from emulator.devices import (
     BusError,
     CRYPTO_CAP_CRC_REFLECT_RAW,
     CRYPTO_CAP_KECCAK_F1600,
@@ -11,8 +11,8 @@ from devices import (
     SYSINFO_BASE,
     SystemInfo,
 )
-from megapad64 import IVEC_BUS_FAULT, TrapError
-from system import MMIO_START, MegapadSystem
+from emulator.megapad64 import IVEC_BUS_FAULT, TrapError
+from emulator.system import MMIO_START, MegapadSystem
 
 
 def _read_le(bus: DeviceBus, offset: int, width: int) -> int:

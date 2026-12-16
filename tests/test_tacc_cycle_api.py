@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_TACC_CTL,
     CSR_TACC_STATUS,
     EW_BF16,
@@ -18,7 +18,7 @@ from megapad64 import (
     TACC_IMAGE_BYTES,
     TACC_OWNER_NONE,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 _STAGE_FIELDS = {

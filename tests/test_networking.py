@@ -71,7 +71,7 @@ class TestNICBackends(unittest.TestCase):
     def test_nic_device_with_loopback_backend(self):
         """NetworkDevice should work with LoopbackBackend (backward compat)."""
         from nic_backends import LoopbackBackend
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         b = LoopbackBackend()
         nic = NetworkDevice(backend=b)
         self.assertTrue(nic.link_up)
@@ -80,7 +80,7 @@ class TestNICBackends(unittest.TestCase):
     def test_nic_device_with_udp_backend(self):
         """NetworkDevice should forward TX to UDPBackend."""
         from nic_backends import UDPBackend
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         received = []
 
         b_rx = UDPBackend(bind_port=19880, peer_port=19881)
@@ -107,7 +107,7 @@ class TestNICBackends(unittest.TestCase):
     def test_nic_device_backend_rx(self):
         """Frames arriving at the backend should be queued in rx_queue."""
         from nic_backends import UDPBackend
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
 
         b_nic = UDPBackend(bind_port=19882, peer_port=19883)
         nic = NetworkDevice(backend=b_nic)
@@ -129,7 +129,7 @@ class TestNICBackends(unittest.TestCase):
 
     def test_backend_rx_rejects_oversize_without_truncation(self):
         """The Python NIC drops an oversized frame instead of queuing a prefix."""
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         nic = NetworkDevice()
         nic._backend_rx(b'\xAA' * (NIC_MAX_FRAME + 1))
         self.assertEqual(len(nic.rx_queue), 0)
@@ -174,7 +174,7 @@ class TestBackwardCompat(unittest.TestCase):
 
     def test_default_nic_no_backend(self):
         """NetworkDevice() with no args should behave as loopback."""
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         nic = NetworkDevice()
         self.assertTrue(nic.link_up)
         self.assertEqual(nic.backend_name, "loopback")
@@ -182,7 +182,7 @@ class TestBackwardCompat(unittest.TestCase):
 
     def test_inject_and_drain(self):
         """inject_frame + drain_tx should work as before."""
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         nic = NetworkDevice()
         nic.inject_frame(b'\xAA' * 20)
         self.assertEqual(len(nic.rx_queue), 1)
@@ -190,7 +190,7 @@ class TestBackwardCompat(unittest.TestCase):
 
     def test_on_tx_frame_still_works(self):
         """on_tx_frame callback should still fire on SEND."""
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         captured = []
         nic = NetworkDevice()
         nic.on_tx_frame = lambda f: captured.append(f)
@@ -206,7 +206,7 @@ class TestBackwardCompat(unittest.TestCase):
 
     def test_passthrough_legacy_still_works(self):
         """UDP passthrough constructor args should still be accepted."""
-        from devices import NetworkDevice
+        from emulator.devices import NetworkDevice
         nic = NetworkDevice(passthrough_port=19899)
         self.assertEqual(nic.backend_name, "udp-legacy:19899")
         nic.stop()

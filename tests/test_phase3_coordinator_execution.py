@@ -8,8 +8,8 @@ from collections.abc import Iterable
 import pytest
 
 from asm import assemble
-from devices import MMIO_BASE, SYSINFO_BASE
-from system import MegapadSystem
+from emulator.devices import MMIO_BASE, SYSINFO_BASE
+from emulator.system import MegapadSystem
 
 
 LINE_BYTES = 16

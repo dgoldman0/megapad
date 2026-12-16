@@ -25,9 +25,9 @@ from typing import Any, Literal
 import pytest
 
 import _mp64_accel
-from accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CLUSTER_SPAD_ADDR,
     CSR_TACC_STATUS,
     CSR_TCTRL,
@@ -3156,9 +3156,9 @@ def test_near_uint64_max_address_cannot_overflow_aperture_bounds(
         import json
         import resource
 
-        from accel_wrapper import Megapad64
+        from emulator.accel_wrapper import Megapad64
         from asm import assemble
-        from megapad64 import MASK64, TrapError
+        from emulator.megapad64 import MASK64, TrapError
 
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         cpu = Megapad64(mem_size=512)

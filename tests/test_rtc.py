@@ -2,9 +2,9 @@
 
 from unittest.mock import patch
 
-from accel_wrapper import Megapad64
+from emulator.accel_wrapper import Megapad64
 from asm import assemble
-from devices import (
+from emulator.devices import (
     CppRTCProxy,
     CppTimerProxy,
     MMIO_BASE,
@@ -12,7 +12,7 @@ from devices import (
     RTC_BASE,
     Timer,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def _read_u64(device: RTC, offset: int) -> int:
@@ -43,8 +43,8 @@ def test_virtual_rtc_advances_from_emulated_cycles():
 
 def test_virtual_rtc_default_does_not_sample_python_host_clocks():
     unavailable = AssertionError("virtual RTC sampled a host clock")
-    with patch("devices._time.time", side_effect=unavailable), patch(
-        "devices._time.monotonic",
+    with patch("emulator.devices._time.time", side_effect=unavailable), patch(
+        "emulator.devices._time.monotonic",
         side_effect=unavailable,
     ):
         reference = RTC()
@@ -75,8 +75,8 @@ def test_explicit_virtual_rtc_epoch_seeds_reference_and_native_calendar():
 
 def test_realtime_rtc_tracks_host_time_and_pauses_cleanly():
     clock = {"mono": 20.0, "wall": 1_000.0}
-    with patch("devices._time.monotonic", side_effect=lambda: clock["mono"]), \
-            patch("devices._time.time", side_effect=lambda: clock["wall"]):
+    with patch("emulator.devices._time.monotonic", side_effect=lambda: clock["mono"]), \
+            patch("emulator.devices._time.time", side_effect=lambda: clock["wall"]):
         rtc = RTC(realtime=True)
         clock["mono"] = 20.250
         rtc.tick(1)
@@ -277,8 +277,8 @@ def test_epoch_valid_follows_host_seeding():
     assert not CppRTCProxy(cpu._cs).epoch_valid
     assert RTC(initial_epoch_ms=0).epoch_valid
     assert CppRTCProxy(cpu._cs, initial_epoch_ms=0).epoch_valid
-    with patch("devices._time.time", return_value=1_000.0), patch(
-        "devices._time.monotonic",
+    with patch("emulator.devices._time.time", return_value=1_000.0), patch(
+        "emulator.devices._time.monotonic",
         return_value=5.0,
     ):
         assert RTC(realtime=True).epoch_valid

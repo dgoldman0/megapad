@@ -45,7 +45,7 @@ def make_bench_program() -> bytes:
 
 def run_python(steps: int) -> float:
     """Run pure-Python Megapad64 for N steps, return elapsed seconds."""
-    from megapad64 import Megapad64
+    from emulator.megapad64 import Megapad64
     prog, _ = make_bench_program()
     cpu = Megapad64()
     for i, b in enumerate(prog):
@@ -60,7 +60,7 @@ def run_python(steps: int) -> float:
 
 def run_accel(steps: int) -> float:
     """Run C++ accelerated Megapad64 for N steps, return elapsed seconds."""
-    from accel_wrapper import Megapad64, ACCEL_AVAILABLE
+    from emulator.accel_wrapper import Megapad64, ACCEL_AVAILABLE
     if not ACCEL_AVAILABLE:
         return -1.0
 
@@ -77,7 +77,7 @@ def run_accel(steps: int) -> float:
 
 def run_accel_perstep(steps: int) -> float:
     """Run C++ accelerated Megapad64 with per-step calls (overhead test)."""
-    from accel_wrapper import Megapad64, ACCEL_AVAILABLE
+    from emulator.accel_wrapper import Megapad64, ACCEL_AVAILABLE
     if not ACCEL_AVAILABLE:
         return -1.0
 
@@ -112,7 +112,7 @@ def main():
 
     # C++ backend — batch mode (real acceleration)
     try:
-        from accel_wrapper import ACCEL_AVAILABLE
+        from emulator.accel_wrapper import ACCEL_AVAILABLE
         if ACCEL_AVAILABLE:
             print("Running C++ batch run_steps()...", end=" ", flush=True)
             t_cpp = run_accel(steps)

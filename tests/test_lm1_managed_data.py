@@ -47,7 +47,7 @@ from asm import assemble  # noqa: E402
 from simulator.errors import ForthAbort  # noqa: E402
 from simulator.platform import Topology, create_address_space  # noqa: E402
 from simulator.runtime import MegaForthRuntime  # noqa: E402
-from system import MegapadSystem  # noqa: E402
+from emulator.system import MegapadSystem  # noqa: E402
 
 LIBRARY = lm1_chiplet.ensure_library()
 

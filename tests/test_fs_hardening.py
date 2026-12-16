@@ -272,7 +272,7 @@ class TestGeometryValidation:
         """An invalid host image cannot escape the interactive command."""
         from types import SimpleNamespace
         from cli import MegapadCLI
-        from devices import Storage
+        from emulator.devices import Storage
 
         image = tmp_path / "unaligned.img"
         image.write_bytes(b"not a sector")

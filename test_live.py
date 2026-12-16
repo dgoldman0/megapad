@@ -24,7 +24,7 @@ sys.path.insert(0, PROJECT_ROOT)
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 from nic_backends import TAPBackend, tap_available
 
 TAP_NAME = os.environ.get("MP64_TAP", "mp64tap0")

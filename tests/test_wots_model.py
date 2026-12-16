@@ -6,7 +6,7 @@ import hashlib
 
 import pytest
 
-from devices import (
+from emulator.devices import (
     BusError,
     DeviceBus,
     WOTS_BASE,

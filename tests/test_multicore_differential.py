@@ -43,7 +43,7 @@ from simulator.runtime import (
     MegaForthRuntime,
     YieldedExecution,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 ROOT = Path(__file__).resolve().parents[1]

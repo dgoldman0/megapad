@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 ROOT = Path(__file__).resolve().parent

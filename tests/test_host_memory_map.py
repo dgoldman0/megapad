@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
 from cli import disasm_one
-from megapad64 import CSR_TILE_SELFTEST, Megapad64 as PythonMegapad64
-from system import EXT_MEM_BASE, MegapadSystem
+from emulator.megapad64 import CSR_TILE_SELFTEST, Megapad64 as PythonMegapad64
+from emulator.system import EXT_MEM_BASE, MegapadSystem
 
 
 RAM = 1 << 20

@@ -29,7 +29,7 @@ import pytest
 from asm import assemble
 from simulator.platform import Topology, create_address_space
 from simulator.runtime import MegaForthRuntime
-from system import EXT_MEM_BASE, MMIO_START, MegapadSystem
+from emulator.system import EXT_MEM_BASE, MMIO_START, MegapadSystem
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTS = 16

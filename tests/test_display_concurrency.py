@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from _mp64_accel import ExternalEventKind
-from devices import FramebufferDevice
+from emulator.devices import FramebufferDevice
 from display import (
     FramebufferDisplay,
     _framebuffer_display_config,
     _framebuffer_host_present,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 class _NativeFramebuffer:

@@ -12,14 +12,14 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_TACC_CTL,
     EW_FP16,
     EW_U8,
     TACC_IMAGE_BYTES,
     TACC_OWNER_NONE,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 _BROADCAST_FP16_RMIN_R7 = bytes((0xE6, 0x01, 0x07))

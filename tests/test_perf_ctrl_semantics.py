@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-import megapad64 as python_oracle
-from accel_wrapper import Megapad64
+import emulator.megapad64 as python_oracle
+from emulator.accel_wrapper import Megapad64
 from asm import assemble
-from megapad64 import CSR_PERF_CTRL
+from emulator.megapad64 import CSR_PERF_CTRL
 
 
 @pytest.mark.parametrize(

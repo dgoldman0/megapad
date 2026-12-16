@@ -20,7 +20,7 @@ import _megaforth_native as native
 from asm import assemble
 from emulator.devices import MBOX_BASE, SPINLOCK_BASE
 from emulator.system import MMIO_START, MegapadSystem
-from megapad64 import IVEC_BUS_FAULT, TrapError
+from emulator.megapad64 import IVEC_BUS_FAULT, TrapError
 
 
 MAILBOX_BYTES = 0x10

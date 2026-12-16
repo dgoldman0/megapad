@@ -10,12 +10,12 @@ instructions.
 from __future__ import annotations
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_TACC_CTL,
     CSR_TACC_STATUS,
     TACC_OWNER_NONE,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 # Static marker for resource-safety audits.  The comparison helper below is

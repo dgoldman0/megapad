@@ -25,7 +25,7 @@ from asm import assemble
 from simulator.platform import create_address_space
 from simulator.runtime import BlockedExecution, ExecutionResult, IdleWake
 from simulator.runtime import MegaForthRuntime
-from system import VRAM_BASE, VRAM_DEFAULT_SIZE, MegapadSystem
+from emulator.system import VRAM_BASE, VRAM_DEFAULT_SIZE, MegapadSystem
 
 
 BUFFER_BYTES = 16

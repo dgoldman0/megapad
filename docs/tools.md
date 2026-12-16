@@ -639,7 +639,7 @@ the boot cost; subsequent tests restore from the cached snapshot.
 | `nic_backends.py` | Loopback, UDP-tunnel, and Linux TAP backends |
 | `data_sources.py` | Simulated network data sources |
 | `diskutil.py` | MP64FS image utility |
-| `bios.asm` / `bios.rom` | Forth BIOS source and assembled image |
+| `bios.asm` | Forth BIOS source (`make bios.rom` builds the untracked binary image) |
 | `kdos.f` | Bank 0 KDOS core |
 | `networking.f` | Loadable Ethernet-through-TLS and socket module |
 | `tools.f` / `graphics.f` | Optional network-tool and graphics modules |

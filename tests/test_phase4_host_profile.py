@@ -1,7 +1,7 @@
 import pytest
 
 import bench_phase0_concurrency as phase0
-from devices import SECTOR_SIZE
+from emulator.devices import SECTOR_SIZE
 
 
 EMPTY_JIT_SUCCESSOR_PROFILE = {

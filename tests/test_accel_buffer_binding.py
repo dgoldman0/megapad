@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import pytest
 
 import _mp64_accel
-from accel_wrapper import Megapad64
+from emulator.accel_wrapper import Megapad64
 
 
 UINT64_MAX = (1 << 64) - 1

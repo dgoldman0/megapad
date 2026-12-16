@@ -7,7 +7,7 @@ import argparse
 import json
 import time
 
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 def legacy_load(system: MegapadSystem, addr: int, data: bytes):

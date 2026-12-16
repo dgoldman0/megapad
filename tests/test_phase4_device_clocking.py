@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from devices import Device, DeviceBus
-from system import MegapadSystem
+from emulator.devices import Device, DeviceBus
+from emulator.system import MegapadSystem
 
 
 class _PassiveDevice(Device):

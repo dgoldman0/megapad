@@ -22,7 +22,7 @@ import re
 import pytest
 
 from asm import assemble
-from system import EXT_MEM_BASE, MMIO_START, MegapadSystem
+from emulator.system import EXT_MEM_BASE, MMIO_START, MegapadSystem
 
 
 MBOX_SEND = MMIO_START + 0x508

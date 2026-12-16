@@ -14,15 +14,15 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from devices import MBOX_BASE, MMIO_BASE, SHA3_BASE, SYSINFO_BASE, TIMER_BASE
-from megapad64 import (
+from emulator.devices import MBOX_BASE, MMIO_BASE, SHA3_BASE, SYSINFO_BASE, TIMER_BASE
+from emulator.megapad64 import (
     IVEC_BUS_FAULT,
     IVEC_IPI,
     IVEC_PRIV_FAULT,
     IVEC_SW_TRAP,
     IVEC_TIMER,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 RAM_SIZE = 0x10000

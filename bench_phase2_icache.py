@@ -21,19 +21,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import _mp64_accel
-from accel_wrapper import (
+from emulator.accel_wrapper import (
     Megapad64 as NativeMegapad64,
     Megapad64Micro as NativeMegapad64Micro,
 )
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_ICACHE_CTRL,
     CSR_ICACHE_HITS,
     CSR_ICACHE_MISSES,
     Megapad64 as PythonMegapad64,
     Megapad64Micro as PythonMegapad64Micro,
 )
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 REPORT_SCHEMA = "megapad.phase2-instruction-cache-baseline"

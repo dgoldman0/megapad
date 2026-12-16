@@ -76,6 +76,12 @@ build:
 serve:
 	$(VENV_PY) megapad.py $(ARGS)
 
+bios.rom: bios.asm asm.py
+	$(VENV_PY) asm.py bios.asm bios.rom
+
+fpga/bios.hex: bios.rom fpga/gen_bios_hex.py
+	$(VENV_PY) fpga/gen_bios_hex.py bios.rom fpga/bios.hex
+
 # --- Hosted source simulator ---
 # The simulator's own extension, whose native services (CRC, storage) the
 # simulator needs whichever executor runs Forth, and beside it the machine's

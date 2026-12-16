@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import pytest
 
-from accel_wrapper import Megapad64 as NativeMegapad64
-from accel_wrapper import Megapad64Micro as NativeMegapad64Micro
-from megapad64 import CSR_ICACHE_CTRL, Megapad64, Megapad64Micro
+from emulator.accel_wrapper import Megapad64 as NativeMegapad64
+from emulator.accel_wrapper import Megapad64Micro as NativeMegapad64Micro
+from emulator.megapad64 import CSR_ICACHE_CTRL, Megapad64, Megapad64Micro
 
 
 START = 0x100

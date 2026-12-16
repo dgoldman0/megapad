@@ -49,7 +49,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from asm import assemble  # noqa: E402
-from megapad64 import (  # noqa: E402
+from emulator.megapad64 import (  # noqa: E402
     EW_U16,
     EW_U32,
     EW_U8,

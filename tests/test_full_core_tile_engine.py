@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from asm import assemble
-from megapad64 import (
+from emulator.megapad64 import (
     CSR_ACC0,
     CSR_SB,
     CSR_SC,
@@ -27,7 +27,7 @@ from megapad64 import (
     TrapError,
     TACC_OWNER_NONE,
 )
-from system import MegapadSystem, MicroCluster
+from emulator.system import MegapadSystem, MicroCluster
 
 
 def _system(*, full_cores: int = 4, clusters: int = 3) -> MegapadSystem:

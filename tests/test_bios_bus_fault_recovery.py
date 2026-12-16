@@ -15,7 +15,7 @@ import os
 import re
 
 from asm import assemble
-from system import MegapadSystem
+from emulator.system import MegapadSystem
 
 
 UNMAPPED = 0x0020_0000   # past Bank 0, with no external memory

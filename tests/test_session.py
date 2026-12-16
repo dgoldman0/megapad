@@ -12,7 +12,7 @@ import pytest
 
 from cli import MegapadCLI, main as cli_main
 from dev_session import run_scenario
-from devices import UART, UART_CAP_TX_RING_BATCH
+from emulator.devices import UART, UART_CAP_TX_RING_BATCH
 from display import VirtualTerminal
 from nic_backends import LoopbackBackend
 from rich_terminal import (
@@ -43,7 +43,7 @@ from shared.session import (
     TerminalDisplayOffer,
 )
 from emulator.server import main as session_server_main
-from system import EXT_MEM_BASE, HBW_BASE, VRAM_BASE, MegapadSystem
+from emulator.system import EXT_MEM_BASE, HBW_BASE, VRAM_BASE, MegapadSystem
 
 
 ROOT = Path(__file__).resolve().parents[1]

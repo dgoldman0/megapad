@@ -14,7 +14,7 @@ import struct
 import tempfile
 from collections.abc import Callable, Sequence
 
-from devices import (
+from emulator.devices import (
     SECTOR_SIZE,
     STORAGE_CMD_READ,
     STORAGE_CMD_WRITE,
