@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Address/fetch fusion preserves intermediate stack writes and fault order."""
 import pytest
 

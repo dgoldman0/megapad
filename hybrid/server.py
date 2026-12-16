@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Start a shared semantic session that also runs declared machine routines."""
 
 from __future__ import annotations

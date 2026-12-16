@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Taskbar publication through complete Forth on both hosted executors."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Bounded execution-model comparison
 
 `bench_execution_timing.py` separates functional instruction-batch accounting

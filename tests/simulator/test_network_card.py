@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The simulator's network card: the BIOS's four network words over a host
 frame backend, with the emulator card's status bits (simulator/network.py)."""
 

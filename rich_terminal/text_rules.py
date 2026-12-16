@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The shared text rules of ``docs/rich-terminal/APT-1-TEXT.md``.
 
 This module is the terminal's implementation of the contract: characters

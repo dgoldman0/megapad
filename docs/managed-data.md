@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Managed data
 
 Status: decided on 2026-11-20. MegaPad's side is built in its chiplet

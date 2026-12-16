@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Qualified SHA3 byte submission preserves the raw device and its fault seam."""
 
 from __future__ import annotations

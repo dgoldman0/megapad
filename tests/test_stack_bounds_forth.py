@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Forth-level hardware stack-bounds tests on the accelerated MegaPad emulator.
 
 Covers DESIGN.md section 7.1 for BIOS and KDOS:

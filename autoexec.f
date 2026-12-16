@@ -1,3 +1,5 @@
+\ SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+\ SPDX-License-Identifier: Apache-2.0
 \ autoexec.f — Megapad-64 boot script
 \ Loaded automatically by KDOS at startup if present on disk.
 \ Switches to userland, loads networking, configures the link, then

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused one-core pseudo-BIOS worker-slot boundary coverage.
 
 The one-core profile has no worker: WAKE-CORE has no full core other than

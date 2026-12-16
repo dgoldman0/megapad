@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The native line walker against the Python fast path it replaces.
 
 Each case evaluates the same source through ``SOURCE-EVALUATE-CHECKED`` on

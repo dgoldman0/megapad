@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The guest module checks VECTOR's point budget and the owner's share of it."""
 
 from __future__ import annotations

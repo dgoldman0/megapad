@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Checks for the shared exact floating-point reference (shared/ieee_fp.py).
 
 The exact layer is checked against an independent rounding implementation

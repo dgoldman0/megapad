@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Typed spreadsheet roles preserve the existing immutable TEXT_GRID geometry."""
 
 from copy import copy

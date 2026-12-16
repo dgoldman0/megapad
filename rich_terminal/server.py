@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Headless APT-1 terminal session core.
 
 This module composes the production wire codec and CELL-1 model without

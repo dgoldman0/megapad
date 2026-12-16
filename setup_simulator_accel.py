@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Build the independent native MegaForth semantic executor, and the
 machine's user-mode network beside it.
 

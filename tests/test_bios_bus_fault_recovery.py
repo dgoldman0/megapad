@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS recovers from a bus fault as it recovers from an instruction fault.
 
 After its report, a bus fault on core 0 returns to the prompt through

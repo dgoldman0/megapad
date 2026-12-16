@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Public failure types for hosted source evaluation and execution."""
 
 from __future__ import annotations

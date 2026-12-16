@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Immutable RETAINED-1 scene targets and atomic definition transactions.
 
 The scene model is renderer-neutral.  It owns active and hidden immutable

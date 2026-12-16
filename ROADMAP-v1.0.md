@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ROADMAP to v1.0
 
 **Goal:** A polished, self-documenting computer system — emulator, BIOS,

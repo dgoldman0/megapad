@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Unified runtime hotspot baseline — 2026-09-30
 
 Measured the unchanged runtime at `990c144` in a separate detached worktree,

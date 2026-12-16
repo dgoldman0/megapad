@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """DICT-MACHINE-CODE? in the hosted simulator.
 
 The BIOS answers true: it compiles every definition to MP64 machine code.

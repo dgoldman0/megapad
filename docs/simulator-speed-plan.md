@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Simulator speed plan: boot compile, typing host work, guest work
 
 Status: agreed 2026-10-13 (see Decisions). Step 1 is done (see Step 1

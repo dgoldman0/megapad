@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 # =============================================================================
 # synth_genesys2.tcl — Vivado Synthesis Script for Megapad-64 on Genesys 2
 # =============================================================================

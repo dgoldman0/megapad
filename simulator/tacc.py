@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted profile's full-width tile accumulator.
 
 The service is native code, simulator/accel/tacc_service.h: core 0's

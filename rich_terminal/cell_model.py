@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Atomic renderer-neutral CELL-1 terminal output model.
 
 The model stages one bounded transaction, validates the declared wire shape,

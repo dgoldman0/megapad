@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # SEMANTIC-CONTENT-1 protocol slice
 
 Status: protocol value, wire codec, immutable retained model, server ingress,

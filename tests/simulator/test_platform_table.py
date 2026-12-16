@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted platform's attachment table and its devices.
 
 Every MMIO device attaches to one native table, which refuses overlapping

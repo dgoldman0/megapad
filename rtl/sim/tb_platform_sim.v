@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_platform_sim.v — Smoke test for mp64_platform_sim + mp64_top
 // ============================================================================

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS certificate and signature verification: DER, X.509, ECDSA P-256 and
 P-384, RSA of every width through the multi-precision Montgomery module, the
 trust store's path validation, and TLS CertificateVerify dispatch.

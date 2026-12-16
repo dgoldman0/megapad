@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MegaPad idle: sleep until input or a deadline
 
 Status: phases 1–6 complete. A MegaPad program can now sleep until input

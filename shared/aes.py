@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral AES block, GCM and CBC value operations.
 
 The hosted simulator needs the same byte-level AES results as MegaPad's

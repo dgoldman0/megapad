@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_opcodes.v — Comprehensive Opcode Tests for mp64_cpu
 // ============================================================================

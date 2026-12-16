@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 System Emulator
 
 A complete system-level emulator for the Megapad-64 architecture: CPU,

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded Desktop journeys over production in-process session APIs.
 
 Prepared images and journey expectations are explicit inputs. Every run owns

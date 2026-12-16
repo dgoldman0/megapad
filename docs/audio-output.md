@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # One-shot PCM audio output
 
 **Implementation status:** the emulator and hosted simulator use one shared

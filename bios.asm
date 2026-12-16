@@ -1,3 +1,5 @@
+; SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+; SPDX-License-Identifier: Apache-2.0
 ; =====================================================================
 ;  Megapad-64 BIOS  v1.0 — ANS Forth Core + Tile Engine
 ; =====================================================================

@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MP64FS Hardening Roadmap
 
 Prompted by the "No space on disk" issue: with Roboto + 35 pipeline

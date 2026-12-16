@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Independent taskbar CONTROL byte oracles and negotiated capability rules."""
 
 from dataclasses import replace

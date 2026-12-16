@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Measure the cost of crossings between Forth and hybrid machine routines.
 
 Each case runs a counted Forth loop whose body crosses into machine code once

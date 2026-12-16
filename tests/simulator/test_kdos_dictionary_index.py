@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Unchanged KDOS boot initialization of the caller-backed dictionary index."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Full-core strict-system FP qualification, including real BIOS word bodies.
 
 These are bounded architectural checks, not solver or throughput benchmarks.

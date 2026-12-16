@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Phase 2 element-7 functional instruction-cache contracts."""
 
 from __future__ import annotations

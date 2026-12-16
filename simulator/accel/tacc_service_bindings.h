@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // Python boundary of the hosted TACC service (tacc_service.h). The hosted

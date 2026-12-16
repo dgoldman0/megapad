@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted semantic state for MegaPad's executable ML-KEM device.
 
 The service models retained buffers, selector/index state, synchronous command

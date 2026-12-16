@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Safety contract for Python buffers borrowed by the native accelerator.
 
 The accelerator treats each attached object as a flat byte-addressed memory

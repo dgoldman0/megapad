@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Host-memory safety at native EXT.STRING fast-path boundaries."""
 
 from __future__ import annotations

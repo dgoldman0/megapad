@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Semantic objects and unified runtime integration
 
 This local integration checkpoint combines the flowing rich-terminal branch

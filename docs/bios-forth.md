@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # BIOS Forth Word Reference
 
 The Megapad-64 BIOS implements a **subroutine-threaded Forth** directly in

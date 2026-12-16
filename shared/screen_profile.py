@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """A host-side record of what screen changes cost, for diagnosis.
 
 ``ScreenChangeProfile`` writes two JSON-lines files into a directory. Each

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS's TLS client against this computer's OpenSSL, over the slirp network.
 
 The guest boots KDOS with its network stack on the simulator, trusts a test

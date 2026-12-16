@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Arena Allocator — Design Document
 
 **Status:** Implemented in KDOS §1.1b with Buffer integration in §2.1

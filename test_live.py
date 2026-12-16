@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Live HTTP/HTTPS diagnostic test over TAP.
 
 Boots BIOS + KDOS + networking.f + tools.f via UART, configures real TAP

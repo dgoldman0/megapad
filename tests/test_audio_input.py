@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The PCM input on both machines: its register window, sample clocks, loss,
 checked writes into guest memory, and the shapes of access the window takes."""
 import pytest

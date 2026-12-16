@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral 256-bit Field-ALU value operations.
 
 These helpers preserve MegaPad's integer results without owning ACC registers,

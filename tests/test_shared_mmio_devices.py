@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The shared mailbox and spinlock models, as both backends reach them.
 
 shared/accel/mailbox.h and shared/accel/spinlock_bank.h are written once

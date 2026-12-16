@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Extended TPU Specification
 
 **Branch:** historical origin `features/extended-tpu-impl`; current contract is

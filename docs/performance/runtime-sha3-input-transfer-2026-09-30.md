@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Checked SHA3 input transfer qualification
 
 The native permutation extraction left repeated checked byte routing as the

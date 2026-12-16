@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Host playback adapter contracts without opening a real audio device."""
 
 from audio_sinks import AudioSinkUnavailable, PygameAudioSink

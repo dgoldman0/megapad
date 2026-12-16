@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused policy and owner-ledger tests for the RETAINED-1 domain."""
 
 from __future__ import annotations

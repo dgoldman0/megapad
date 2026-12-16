@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Small, explicit semantic instruction set for hosted Forth definitions."""
 
 from __future__ import annotations

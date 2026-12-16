@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Chiplet ports of the hosted profiles.
 
 The ports themselves are the C++ model the emulator uses

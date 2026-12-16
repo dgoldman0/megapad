@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native pointer reads retain return-frontier capture and escape guards."""
 from __future__ import annotations
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Sink-local damage and acknowledgement state for final terminal rasters.
 
 The APT cadence scheduler owns logical latest-view coalescing.  This module

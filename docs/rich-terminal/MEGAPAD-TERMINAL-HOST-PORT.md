@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MegaPad terminal host-port contract
 
 Status: normative for the APT-1 CELL-1 and selected RETAINED-1 emulator and

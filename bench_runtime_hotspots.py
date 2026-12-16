@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded, sequential hotspot measurements with independently checked results.
 
 Each executor/workload pair runs in a fresh subprocess with a wall watchdog.

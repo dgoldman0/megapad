@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Atomic renderer-neutral publication of CELL and retained terminal output.
 
 The individual models build immutable candidates and retain their own staging

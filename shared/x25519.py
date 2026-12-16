@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral RFC 7748 X25519 value operation.
 
 This module owns only the pure mapping from one 32-byte scalar and one

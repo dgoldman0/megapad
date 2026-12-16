@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 # =============================================================================
 # synth_yosys_all.tcl — Deep Yosys Synthesis Test for every Megapad-64 module
 # =============================================================================

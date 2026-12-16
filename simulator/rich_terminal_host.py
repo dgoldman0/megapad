@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted semantic-batch adapter for the shared rich-terminal host port.
 
 The adapter owns the simulator effects that cannot live in shared policy:

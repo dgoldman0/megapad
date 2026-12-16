@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The full-width TACC words in the hosted simulator, against the emulator.
 
 The simulator's TACC is native code (simulator/accel/tacc_service.h), so

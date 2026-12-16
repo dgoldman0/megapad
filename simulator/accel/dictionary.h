@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // Native semantic dictionary for the hosted simulator's native backend.
 //
 // This is the authoritative host-side dictionary metadata when the native

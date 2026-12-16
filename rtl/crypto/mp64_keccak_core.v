@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_keccak_core.v -- reusable Keccak-f[1600] round service
 // ============================================================================

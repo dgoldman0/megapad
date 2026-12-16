@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Black-box strict-cycle contracts for the timed tile-memory fabric.
 
 The lower-level transport tests prove the standalone arbiter.  These tests

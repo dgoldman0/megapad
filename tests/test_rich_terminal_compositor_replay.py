@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pixel-exact replay of the compositor's CELL skip and glyph-run fast path.
 
 Each frame is composed twice: once as the viewer composes it, and once with

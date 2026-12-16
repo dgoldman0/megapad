@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Launch foreground/background tests with exclusive execution ownership.
 
 The public ``start`` command launches a small supervisor as the leader of a

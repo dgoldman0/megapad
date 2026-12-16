@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """``:NONAME`` in the hosted simulator, on both executors.
 
 Native BIOS ``:NONAME`` builds no dictionary header: it pushes ``HERE``,

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Wide characters and characters of several scalars in terminal cells.
 
 APT-1-TEXT Sections 3 to 6 put one character in one cell, or in a lead and a

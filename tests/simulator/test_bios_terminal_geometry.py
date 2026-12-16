@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused public BIOS terminal geometry coverage for hosted sessions."""
 
 from __future__ import annotations

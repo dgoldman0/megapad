@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused hosted/native AES public-state differential vectors, GCM and CBC.
 
 This module intentionally lives outside ``tests/simulator``: the lightweight

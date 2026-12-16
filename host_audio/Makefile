@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 CC ?= cc
 PW_CFLAGS ?= $(shell pkg-config --cflags libpipewire-0.3)
 PW_LIBS ?= $(shell pkg-config --libs libpipewire-0.3)

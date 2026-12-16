@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Independent DLG1, BTN1, modal-region, and TEXT field position wire oracles."""
 
 from dataclasses import replace

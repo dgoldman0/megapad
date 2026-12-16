@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_sha2_isa.v — Testbench for mp64_sha2_isa (SHA-256 compression engine)
 // ============================================================================

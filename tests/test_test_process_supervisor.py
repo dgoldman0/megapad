@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused lifecycle tests for Make's detached test-process supervisor."""
 
 from __future__ import annotations

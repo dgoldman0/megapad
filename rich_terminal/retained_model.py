@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Renderer-neutral RETAINED-1 capability policy and owner authority ledger.
 
 This first retained-domain layer turns the negotiated caller policy into

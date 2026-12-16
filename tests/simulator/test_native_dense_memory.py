@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native dense leases and execution share the ordinary guest byte image."""
 
 from __future__ import annotations

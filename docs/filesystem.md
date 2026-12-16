@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MP64FS Filesystem Specification
 
 **MP64FS** (Megapad-64 File System) is a sector-based filesystem designed

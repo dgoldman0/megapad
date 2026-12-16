@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted simulator's full cores: their rounds and the BIOS worker loop.
 
 A runtime made over a topology of two to four full cores runs them in

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Suspension acceleration retains shared bytes and exact control authority."""
 from __future__ import annotations
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Unchanged-source acceptance for the first executable KDOS prefix."""
 
 from __future__ import annotations

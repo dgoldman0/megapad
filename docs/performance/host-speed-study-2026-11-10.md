@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Host speed of the emulator and the simulator — 2026-11-10
 
 A study of the emulator's and the simulator's host speed on 2026-11-10 found

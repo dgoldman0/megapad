@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Unchanged-source acceptance for Akashic's bounded memory-span sets."""
 
 from __future__ import annotations

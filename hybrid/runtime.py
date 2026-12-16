@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Declared MP64 machine routines inside a semantic MegaForth runtime.
 
 A routine is an ordinary dictionary word whose body holds its machine code.

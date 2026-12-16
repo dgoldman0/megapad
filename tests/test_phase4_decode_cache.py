@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Phase 4 Element 4 host decode/admission-cache oracles."""
 
 from __future__ import annotations

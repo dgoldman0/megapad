@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted SCAN, against the BIOS word's contract.
 
 ``SCAN ( c-addr u char -- c-addr' u' )`` steps to the first byte of a string

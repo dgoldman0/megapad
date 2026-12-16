@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 FPGA Prototype
 
 Synthesizable RTL for the Megapad-64 system-on-chip.

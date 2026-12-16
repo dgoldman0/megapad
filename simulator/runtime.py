@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Explicit hosted MegaForth compiler and semantic dispatch loop.
 
 The first runtime slice deliberately implements a small real kernel rather

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Versioned Phase 2 instruction-cache and host-code-safety oracle.
 
 Behavior hashes exclude host timing.  Hot-cache and disabled-cache

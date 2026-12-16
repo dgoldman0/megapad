@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The user-mode network through libslirp (shared/accel/slirp_network.cpp,
 nic_backends.SlirpBackend), first frame by frame and then under KDOS's own
 network stack on the simulator, with the ports it forwards from this host's

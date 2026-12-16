@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS TLS 1.3 client handshake: ClientHello construction and its exact
 wire layout, generic ALPN offers and selection, ServerHello parsing, the key
 schedule, Finished, the client handshake state machine, and the exporter

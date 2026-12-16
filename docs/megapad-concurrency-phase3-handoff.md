@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad deterministic-concurrency handoff: Phase 3 snapshot
 
 **Snapshot date:** 2026-07-26

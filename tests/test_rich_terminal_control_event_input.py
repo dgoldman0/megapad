@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Runtime oracle for the guest module's CONTROL_EVENT parser.
 
 The complete production ``rich-terminal.f`` runs on the hosted simulator.  A

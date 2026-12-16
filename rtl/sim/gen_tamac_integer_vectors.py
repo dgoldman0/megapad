@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Generate the integer TAMAC RTL oracle vectors.
 
 The final accumulator images are produced by executing the canonical TAMAC

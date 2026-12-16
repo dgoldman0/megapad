@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Timed arbitration contract for the seven physical tile engines.
 
 Landing 1.5b exposes a narrow diagnostic seam on ``NativeSystem`` so these

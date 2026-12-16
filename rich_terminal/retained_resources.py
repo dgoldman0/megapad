@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Owner-bounded immutable RGBA resources and the one upload lifecycle.
 
 Resources deliberately live outside retained scene transactions.  The store

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Negotiated grid value roles preserve existing whole-cell input authority."""
 
 from dataclasses import replace

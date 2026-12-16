@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Counted native loops preserve ordered stacks, faults, and every tick."""
 from __future__ import annotations
 

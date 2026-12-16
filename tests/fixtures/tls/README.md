@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Native TLS certificate fixtures
 
 This deterministic P-256 chain is test data only. The root, intermediate, and

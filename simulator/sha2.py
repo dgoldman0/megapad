@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Checked hosted SHA-256/SHA-512/SHA-384 streaming BIOS service.
 
 MegaPad exposes SHA-2 through scoped EXT.CRYPTO instructions rather than an

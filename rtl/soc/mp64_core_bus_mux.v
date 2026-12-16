@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_core_bus_mux.v — Stable CPU data/I-cache ownership for one bus port
 // ============================================================================

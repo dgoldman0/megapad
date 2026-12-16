@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The host file that holds a storage device's media writes only what changed."""
 
 from __future__ import annotations

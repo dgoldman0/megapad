@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Semantic BIOS compatibility words used by KDOS application loading."""
 
 from __future__ import annotations

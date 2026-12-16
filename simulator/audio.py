@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """One-core AudioOut mapping over the shared synchronous PCM model."""
 from __future__ import annotations
 

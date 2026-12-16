@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Dictionary Acceleration Contract
 
 Status: locked and implemented in the host emulator and BIOS/KDOS sources on

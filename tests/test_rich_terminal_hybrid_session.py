@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Real retained publication and input across a declared hybrid transition.
 
 The complete guest module performs negotiation, publication and event decoding.

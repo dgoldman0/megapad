@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Crypto engines: instructions, held state and copies for each core and cluster
 
 Status: decided on 2026-11-24, with implementation still to begin. This plan

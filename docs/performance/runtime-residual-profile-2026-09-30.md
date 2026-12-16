@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Residual hosted runtime profile
 
 These bounded probes were run on the clean `e6b1145393b538770e17975d001b15b1148e2e62`

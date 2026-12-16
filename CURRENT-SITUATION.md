@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 — Current Situation
 
 > **Current state — 2026-09-26.** The dated notes below are a history, and

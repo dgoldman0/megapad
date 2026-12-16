@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """R16-R31 on a microcore: the emulator's half of the RTL comparison.
 
 ``rtl/sim/gen_micro_rex_program.py`` assembles two programs that use

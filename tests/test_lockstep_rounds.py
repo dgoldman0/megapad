@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Lock-step rounds on the scheduler thread match the generic coordinator.
 
 A round with several awake cores of a cluster-free topology runs the

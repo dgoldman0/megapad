@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Convert bios.rom (raw binary) → bios.hex ($readmemh format).
 
 Usage:  python fpga/gen_bios_hex.py [bios.rom [fpga/bios.hex]]

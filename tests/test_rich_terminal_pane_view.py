@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pane projection preserves explicit geometry, visibility, and owner scope."""
 
 from dataclasses import FrozenInstanceError, replace

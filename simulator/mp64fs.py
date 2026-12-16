@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Semantic implementation of the BIOS MP64FS mount validator.
 
 The validator intentionally mirrors the executable BIOS policy rather than

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Token streams that TOKEN-REPLAY's two implementations must take alike.
 
 Each entry is ``name: (make, expected)``.  ``make()`` returns the records and

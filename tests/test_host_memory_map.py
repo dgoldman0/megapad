@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Host-side loads and reads follow the memory map.
 
 The emulator's loaders and raw accessors reach only memory the map holds: a

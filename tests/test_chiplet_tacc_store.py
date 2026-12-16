@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """TACC.STORE into memory a chiplet lends.
 
 A store whose image lies wholly inside a chiplet port's window sends the

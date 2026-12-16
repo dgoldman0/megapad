@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral values for MegaPad's 256-coefficient NTT engine.
 
 The helpers implement the checked-in device's root selection and radix-2

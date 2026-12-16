@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted scalar floating-point service behind the BIOS FP words.
 
 docs/floating-point.md §11 names the BIOS words.  The hosted simulator

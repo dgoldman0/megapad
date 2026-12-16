@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Phase 4 Element 3 proven-private span oracles."""
 
 from __future__ import annotations

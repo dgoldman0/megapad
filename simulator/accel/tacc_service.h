@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // The hosted profile's full-width tile accumulator: core 0's private TACC

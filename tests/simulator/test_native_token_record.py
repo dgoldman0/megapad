@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The native line walker's tap against the reference recording.
 
 A token recorder is told what the interpreter did with every token of a

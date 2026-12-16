@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Contract tests for KDOS block devices, volumes, and partition discovery.
 
 The partition images in this module are built byte-for-byte in Python.  The

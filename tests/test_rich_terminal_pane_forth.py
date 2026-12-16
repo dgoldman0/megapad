@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Real target-Forth pane publication and additive discovery byte oracles."""
 
 from __future__ import annotations

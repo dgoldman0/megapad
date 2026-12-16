@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 /* Timestamp PCM at the graph callback and deliver whole blocks to a borrowed
  * Unix sequenced-packet socket. The audio thread never waits for MegaPad. */
 #include <pipewire/filter.h>

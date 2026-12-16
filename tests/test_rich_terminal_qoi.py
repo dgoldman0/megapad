@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted terminal's QOI decoder against Pillow's.
 
 The terminal decodes QOI files itself because Pillow's plugin takes seconds

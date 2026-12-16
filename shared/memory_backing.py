@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Fixed ordinary-region storage shared by execution-engine adapters.
 
 This owner knows guest geometry and buffer lifetime, not MMIO, execution or

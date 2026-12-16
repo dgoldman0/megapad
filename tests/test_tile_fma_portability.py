@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The tile FMA oracle remains fused without Python's optional math.fma."""
 
 from __future__ import annotations

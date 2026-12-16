@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Exact PERF_CTRL semantics required by checked BIOS timing scopes."""
 
 from __future__ import annotations

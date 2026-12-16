@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """PT-SERVICE-PENDING? reports exactly the work PT-SERVICE can do without input.
 
 A caller may sleep until input only when it is false.  Each case starts from

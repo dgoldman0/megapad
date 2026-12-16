@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Unified runtime local acceptance — 2026-09-30
 
 The approved local unified-runtime scope passed final selected acceptance on

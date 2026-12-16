@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Getting Started with Megapad-64
 
 Welcome to the Megapad-64 — a fantasy computer built around a 64-bit

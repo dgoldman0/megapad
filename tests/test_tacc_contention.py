@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Cross-worker TACC ownership, contention, FORCE, and reset oracle.
 
 RESOURCE-SAFETY NOTE: constructing ``MegapadSystem`` with worker counts two

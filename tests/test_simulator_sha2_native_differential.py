@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused hosted/native SHA-2 terminal-semantic differential vectors.
 
 This module intentionally lives outside ``tests/simulator`` because its

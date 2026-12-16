@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded functional-round and strict-clock wake/contention comparisons.
 
 The two models are reported separately. Only strict-clock replay reports

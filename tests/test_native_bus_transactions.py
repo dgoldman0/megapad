@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native main-bus transaction and arbitration oracles.
 
 These tests select the integrated ``mp64_soc`` contract, not every feature of

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Shared transaction, revision, and geometry authority for APT output updates.
 
 CELL-1 and RETAINED-1 deliberately share one transaction slot, transaction-ID

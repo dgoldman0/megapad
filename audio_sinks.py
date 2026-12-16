@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Optional host playback sinks for the MegaPad PCM output device."""
 
 from __future__ import annotations

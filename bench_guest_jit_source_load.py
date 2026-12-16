@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Measure deterministic guest-JIT source compilation and external-RAM code."""
 
 from __future__ import annotations

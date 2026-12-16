@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Tests for Phase 1+2 FS hardening: dynamic bitmap + better errors."""
 
 import os

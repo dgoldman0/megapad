@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Record what the interpreter does with each source file as it loads.
 
 A recorder attached to a runtime watches KDOS load files from source.  For

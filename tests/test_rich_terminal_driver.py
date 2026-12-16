@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused host/core integration tests for the opt-in terminal driver."""
 
 from __future__ import annotations

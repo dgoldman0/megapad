@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native plans for words with Python execution overlays.
 
 A word with an overlay is planned like any colon word, so when its overlay

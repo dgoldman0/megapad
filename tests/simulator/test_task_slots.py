@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS's cooperative task slots on core 0 of the hosted simulator.
 
 BACKGROUND, BACKGROUND2 and BACKGROUND3 start a word in slot 1, 2 or 3,

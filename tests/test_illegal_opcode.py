@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """FF, which the ISA reserves as permanently illegal (docs/isa-reference.md).
 
 The assembler writes it for ILLEGAL, and the CLI's disassembler reads it

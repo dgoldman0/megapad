@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Renderer-neutral physical display cadence and latest-view coalescing."""
 
 from __future__ import annotations

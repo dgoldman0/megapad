@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Receive FIELD adjustment frames through the production target-Forth module.
 
 The wire vectors are assembled independently of the retained Python codec and

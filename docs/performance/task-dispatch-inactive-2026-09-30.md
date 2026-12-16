@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Inactive shared-task dispatch check
 
 The synchronous task dispatcher retains a constant-time inactive check and

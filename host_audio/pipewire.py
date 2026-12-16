@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Receive clocked PCM from explicitly connected PipeWire graph ports.
 
 The capture client, ``mp64-pw-capture``, timestamps each block on the audio

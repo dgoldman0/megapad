@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """First unchanged Akashic source acceptance for the hosted runtime."""
 
 from __future__ import annotations

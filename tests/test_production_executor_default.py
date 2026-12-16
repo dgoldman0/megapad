@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Production defaults require native execution without changing the oracle API."""
 
 from __future__ import annotations

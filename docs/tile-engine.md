@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Tile Engine Programming Guide
 
 The Megapad-64's **tile engine** is a 64-byte SIMD accelerator built into

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_bus_arbiter_nine_port.v — Nine-port generic round-robin regression
 // ============================================================================

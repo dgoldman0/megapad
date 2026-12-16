@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS's multicore words on the emulator and on the simulator, one to four
 full cores.
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """PNE1 binary ingress through real negotiation, commit, projection and offers."""
 
 from dataclasses import replace

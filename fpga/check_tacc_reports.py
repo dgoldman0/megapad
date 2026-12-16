@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Parse and compare the three physical TACC acceptance reports.
 
 The checker deliberately consumes a small, versioned JSON report rather than

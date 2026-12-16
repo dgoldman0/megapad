@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """A button the physical view shows activates through the acknowledged
 frame, a press on a dialog's body goes nowhere while a wheel over a dialog
 that is not a notice scrolls it, and a control beneath an open modal region

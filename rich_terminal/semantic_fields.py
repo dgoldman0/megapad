@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Immutable typed values and explicit cell slots for semantic FIELD controls.
 
 FDC1 carries guest state. A TEXT field also carries the guest's edit state,

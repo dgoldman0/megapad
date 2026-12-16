@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 // =========================================================================
 //  mp64_crypto.h — C++ implementations of Megapad-64 crypto MMIO devices

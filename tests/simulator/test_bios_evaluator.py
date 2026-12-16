@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Semantic BIOS acceptance for the guest checked-evaluator surface."""
 
 from __future__ import annotations

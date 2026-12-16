@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The RETAINED-1 additions for pictures, from wire to reference renderer.
 
 APT-1-RETAINED-1 section 8.1 lets a client ask how many pixels a cell

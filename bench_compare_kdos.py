@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Compare emulator and simulator KDOS load speed in fresh processes.
 
 The coordinator deliberately does not import either backend.  Every warm-up and

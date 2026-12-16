@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """A machine that nothing refers to any longer is freed.
 
 The native extension's classes own Python references that lead back to the

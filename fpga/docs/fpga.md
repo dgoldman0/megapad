@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 FPGA Design and Status
 
 This document describes the current portable RTL, its FPGA-facing integration,

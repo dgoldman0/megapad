@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Full cores that contend for the locks the BIOS's services take.
 
 The BIOS's disk words poll lock 2 up to 1,048,576 times before they report

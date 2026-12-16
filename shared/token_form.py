@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The token form of a Forth source file: its records and its file layout.
 
 A token file is what the interpreter did with a source file, written down:

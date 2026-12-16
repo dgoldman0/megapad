@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Stable public surface for MegaPad's additive rich-terminal port."""
 
 from .cell_model import Cell, Cursor, TerminalView

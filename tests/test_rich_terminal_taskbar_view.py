@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Taskbar projection preserves authored slots and rejects forged scene graphs."""
 
 from copy import copy

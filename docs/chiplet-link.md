@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Chiplet link
 
 Status: MegaPad's side is implemented in RTL and simulated, LM1's end

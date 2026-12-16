@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // Generic hosted Forth execution. This file contains no terminal/app policy.
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>

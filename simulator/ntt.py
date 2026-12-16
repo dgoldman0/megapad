@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted semantic state for the shared 256-coefficient NTT engine.
 
 The service models terminal polynomial values, register persistence, command

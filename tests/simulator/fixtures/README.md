@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Hosted-source conformance snapshots
 
 `uint-range.f` is a byte-for-byte snapshot of

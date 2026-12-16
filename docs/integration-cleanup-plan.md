@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Integration cleanup plan
 
 Accepted 2026-09-30. Branch `integration/unified-runtime-rich-desk`, paired

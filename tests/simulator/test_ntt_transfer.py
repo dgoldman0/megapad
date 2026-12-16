@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bulk NTT transfer admits only the ordinary callback-free byte route."""
 
 from contextlib import contextmanager

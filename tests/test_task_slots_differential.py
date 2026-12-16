@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS's cooperative task slots on the emulator and on the simulator.
 
 The same KDOS programs run on both machines (docs/multicore-simulator-plan.md,

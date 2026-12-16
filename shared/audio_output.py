@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral one-shot PCM register and host-sink lifecycle.
 
 Backends supply checked guest-memory callbacks and map these relative registers

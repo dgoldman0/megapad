@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native tile-engine words against the Python dispatcher.
 
 FP16-MODE, BF16-MODE, TMODE!, TSRC0!, TSRC1!, TDST!, TADD, TSUB and TMUL run

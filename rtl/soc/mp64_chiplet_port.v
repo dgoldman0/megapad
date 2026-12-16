@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_chiplet_port.v — Chiplet port bridge (MegaPad's side of one link)
 // ============================================================================

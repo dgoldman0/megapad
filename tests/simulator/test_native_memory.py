@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Native scalar access spans pages while retaining the shared byte oracle."""
 from __future__ import annotations
 

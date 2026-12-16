@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Contiguous unchanged-source acceptance for KDOS HMAC-SHA3-256."""
 
 from __future__ import annotations

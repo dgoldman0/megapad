@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Allocation identity is independent of word lookup and executable bytes."""
 
 from __future__ import annotations

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Generate RTL oracle vectors for the scalar FPU (mp64_fpu.v).
 
 Every expected value comes from shared/scalar_fp.py, the executable

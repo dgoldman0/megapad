@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // Test faults and the request observer of MegaPad's storage controllers,

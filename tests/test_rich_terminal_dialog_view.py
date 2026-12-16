@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Dialogs, buttons, and modal regions from the scene to the reference
 renderer, its hit map, and the shared-viewer transport (RETAINED-1
 sections 9 to 9.4)."""

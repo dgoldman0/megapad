@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The token form of modules — design, 2026-11-11
 
 Status: built and tested, and in MegaPad's and Akashic's main since

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The native capture reader: sample clocks across graph interruptions,
 invalid records, a reset device, and receiving while a guest call holds
 Python's interpreter lock. A test sends the capture client's records itself,

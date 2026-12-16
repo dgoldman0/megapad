@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """An access past the devices' 4 GiB of the MMIO aperture is a bus fault.
 
 Every device answers at an MMIO offset below 2^32, the span the RTL's bus

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Viewer fonts: a primary face and fallbacks, chosen per character.
 
 APT-1-TEXT Section 6 draws a character's display scalars as one glyph

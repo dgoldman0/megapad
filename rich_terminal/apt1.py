@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Production APT-1 negotiation and incremental frame codec.
 
 The codec deliberately stops at the wire boundary.  It validates the exact

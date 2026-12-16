@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // Native line walker for the KDOS loader overlays and for TOKEN-REPLAY.
 //
 // See docs/simulator-native-evaluator.md. The walker runs the loop of the

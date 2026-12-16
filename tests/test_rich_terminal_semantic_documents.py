@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Byte, value and row oracles for DOC1 documents (SEMANTIC-CONTENT-1)."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Narrow host-backed source loader used only before KDOS is available.
 
 This adapter gives early semantic source qualification an ordinary,

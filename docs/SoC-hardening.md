@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # SoC Hardening Roadmap
 
 Status: checkpoints 0 through 4 are complete. Checked SHA3/SHAKE, raw Keccak,

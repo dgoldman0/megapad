@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Typed fields retain guest geometry and only expose their writable value area."""
 
 from dataclasses import replace

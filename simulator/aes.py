@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted AES-128/256 service, GCM and CBC, for the MegaPad MMIO byte ABI.
 
 The service mirrors the executable BIOS/native transaction protocol while

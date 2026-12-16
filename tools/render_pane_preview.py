@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Preview explicitly authored pane chrome over the recorded six-app Desk.
 
 This is a constructed publication fixture, not a capture of migrated Akashic

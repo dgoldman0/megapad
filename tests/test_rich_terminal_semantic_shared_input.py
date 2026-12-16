@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused shared-lease RPC checks for semantic control activation."""
 
 from __future__ import annotations

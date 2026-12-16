@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pygame compositor for the retained generic draw plane.
 
 The caller owns CELL rendering and paints the cursor after this compositor.

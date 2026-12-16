@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Complete module FIELD publication on Python and native simulator executors."""
 
 from __future__ import annotations

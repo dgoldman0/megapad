@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_extmem_arb.v — Client arbiter for the external-memory 64-bit port
 // ============================================================================

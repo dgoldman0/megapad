@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Managed data's conformance tests, through the real code at both ends.
 
 docs/managed-data.md section 15 lists the tests.  MegaPad's side is its

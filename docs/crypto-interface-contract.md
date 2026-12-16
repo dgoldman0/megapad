@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Crypto interface contract
 
 Status: implemented and qualified through checkpoint 4. KDOS GPT uses checked

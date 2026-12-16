@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """How the BIOS ends a line from inside a word, on core 0 and on a worker.
 
 A diagnostic that ends a line from inside a word, such as a compile-only

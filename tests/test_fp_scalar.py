@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Scalar floating-point engine (``FC``) and ``FPCSR`` on the Python emulator.
 
 docs/floating-point.md §8–§10 define the engine.  Hand values below are

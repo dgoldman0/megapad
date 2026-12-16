@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Compact cross-backend MP64 semantic boundary matrix."""
 
 from __future__ import annotations

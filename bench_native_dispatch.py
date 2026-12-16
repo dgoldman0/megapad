@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded native dispatch kernels; not physical typing evidence."""
 import argparse, hashlib, json, sys, time, statistics
 from pathlib import Path

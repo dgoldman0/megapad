@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Qualified NTT ordinary-memory transfers
 
 The hosted NTT service now transfers a complete 1,024-byte polynomial through

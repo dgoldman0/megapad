@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_cpu_smoke.v — Smoke testbench for mp64_cpu (major core)
 // ============================================================================

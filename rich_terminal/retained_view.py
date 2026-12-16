@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Renderer-facing generic draw projection of one immutable terminal composite.
 
 The retained scene model deliberately remains richer than any one renderer

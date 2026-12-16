@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused qualification for the native SHA3/SHAKE/raw-Keccak MMIO model.
 
 The extension must be rebuilt from the current sources before running this

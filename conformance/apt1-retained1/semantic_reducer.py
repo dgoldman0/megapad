@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Independent byte-to-state reducer for APT-1 RETAINED-1 vectors.
 
 The reducer consumes only checked-in complete frame bytes plus a transcript's

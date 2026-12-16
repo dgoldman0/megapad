@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted IDLE-UNTIL and IDLE-MS: sleep until input or an MS@ deadline."""
 
 from __future__ import annotations

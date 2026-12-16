@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted TOKEN-REPLAY, against the BIOS word's contract.
 
 ``TOKEN-REPLAY ( rec-addr rec-len tab-addr tab-slots -- )`` runs a recorded

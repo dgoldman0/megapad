@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused differential coverage for KDOS source-walking acceleration."""
 
 from __future__ import annotations

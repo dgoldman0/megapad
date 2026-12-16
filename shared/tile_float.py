@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Floating-point tile lane values shared by the emulator and hosted simulator.
 
 ``docs/floating-point.md`` §4–§5 define these results.  The functions take

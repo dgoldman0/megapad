@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The terminal's implementation of the shared text contract, APT-1-TEXT.
 
 Characters, widths, and bidi are checked against Unicode's own conformance

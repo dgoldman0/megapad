@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Module loading, storage units and the evaluator — 2026-11-11
 
 On 2026-11-10 and 2026-11-11 MegaPad gained what loading modules from an ext4

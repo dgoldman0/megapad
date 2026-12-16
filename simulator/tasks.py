@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS's cooperative task slots on core 0.
 
 Task 0 is the foreground. BACKGROUND, BACKGROUND2 and BACKGROUND3 start an

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS's TLS 1.3 client answers a HelloRetryRequest (RFC 8446 4.1.4).
 
 The standard ClientHello offers x25519 and secp256r1 and sends x25519's key

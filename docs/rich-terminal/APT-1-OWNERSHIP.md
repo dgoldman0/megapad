@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # APT-1 ownership and lifetime ledger
 
 Contract ID: `APT-1-CELL-1-2026-08-24`

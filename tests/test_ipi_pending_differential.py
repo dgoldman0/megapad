@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """IPI-PENDING and CHIP-WAIT see a chiplet port above ID 7 on both machines.
 
 IPI-STATUS reads the 8-bit MBOX_STATUS, which shows the senders with IDs 0

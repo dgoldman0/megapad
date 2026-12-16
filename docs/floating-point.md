@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MegaPad floating-point specification
 
 **Status:** Normative. Adopted 2026-09-29 as Phase 1 of

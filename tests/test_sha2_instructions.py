@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """SHA.DIN, SHA.DOUT and SHA.PAD as the ISA reference describes them.
 
 docs/isa-reference.md (SHA-2 Sub-Operations): SHA.DIN feeds Rs[7:0] into

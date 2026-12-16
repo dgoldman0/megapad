@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_tile_ext.v — EXT.8 VSEL, TCMP, TCVT, TDIV, and TSQRT golden vectors
 // ============================================================================

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Shared native tile candidates against the independent Python lane oracle."""
 
 from __future__ import annotations

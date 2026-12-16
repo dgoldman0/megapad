@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_tacc.v — TACC lifecycle, ownership, recovery, and cancellation contract
 // ============================================================================

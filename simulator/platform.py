@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted machine's MMIO devices, attached to one native table.
 
 Every device claims its windows on the simulator's native ``PlatformTable``

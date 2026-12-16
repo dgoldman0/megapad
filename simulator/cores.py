@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted simulator's full cores and the rounds they run in.
 
 A machine profile with more than one full core runs its cores in rounds

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Fast source/document guards for rich-terminal architecture boundaries."""
 
 from __future__ import annotations

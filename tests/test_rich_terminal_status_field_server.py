@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """STF1 ingress through negotiated production state and immutable offers."""
 
 from dataclasses import replace

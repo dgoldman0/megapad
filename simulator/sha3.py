@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Synchronous SHA-3/SHAKE/raw-Keccak service for the hosted simulator.
 
 The MMIO half mirrors the executable native byte ABI and terminal state while

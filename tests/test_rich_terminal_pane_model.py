@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pane authority, viewport, capacity and atomic scene invariants."""
 
 from dataclasses import replace

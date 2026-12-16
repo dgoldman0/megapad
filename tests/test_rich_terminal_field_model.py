@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """FIELD authority, replacement, quota and revision-bound adjustment rules."""
 
 from dataclasses import replace

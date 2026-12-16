@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 ## ============================================================================
 ## nexys_a7.xdc — Xilinx Constraints for Digilent Nexys A7-200T
 ## ============================================================================

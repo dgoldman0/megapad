@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused acceptance for the hosted BIOS MP64FS validator."""
 
 from __future__ import annotations

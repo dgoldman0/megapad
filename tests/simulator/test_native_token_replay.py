@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The native walker's record lines against the runtime's replay loop.
 
 Each case replays one token stream on two native-backend runtimes: one whose

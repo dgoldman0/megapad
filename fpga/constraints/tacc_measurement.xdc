@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 ## Common constraints for the three-build TACC physical comparison.
 ##
 ## This is deliberately not a board constraint file.  The comparison

@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Block-device, volume, and partition contract
 
 This document defines the KDOS storage-object ABI used by filesystems and by

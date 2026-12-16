@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Strict immutable FIELD transport carries canonical FDC1 through JSON."""
 
 import base64

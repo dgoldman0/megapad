@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused source-load test for the optional APT-1 guest module.
 
 The rich-terminal client is intentionally not part of KDOS.  These tests load

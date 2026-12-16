@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Byte-oracle tests for the pure RETAINED-1 envelope codec."""
 
 from __future__ import annotations

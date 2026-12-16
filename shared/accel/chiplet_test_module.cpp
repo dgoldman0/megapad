@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // The test chiplet: a small chiplet model that exercises every part of the
 // link, for the tests of MegaPad's port bridge and as a worked example of
 // chiplet_module.h.

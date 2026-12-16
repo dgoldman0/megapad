@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The mailbox's participant table, shared by the emulator and the simulator.
 
 The cases follow rtl/sim/tb_mailbox_ports.v: chiplet ports are mailbox

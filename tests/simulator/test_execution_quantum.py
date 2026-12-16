@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Generic host quanta preserve ordinary source and genuine IDL semantics."""
 
 from __future__ import annotations

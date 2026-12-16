@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // Guest memory regions shared with Python's SparseAddressSpace.
 //
 // Sparse regions keep Python's own page dictionary of fixed-size bytearrays;

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Lightweight CELL-1 happy-path tests for the headless terminal core."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Partial repaint of the shared-session viewer (docs/viewer-partial-repaint.md).
 
 A composition records, region by region and draw by draw, the pixels each

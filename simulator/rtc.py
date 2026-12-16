@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic hosted model of the admitted RTC clock subwindow.
 
 The read-only uptime and writable epoch registers are independent, latched

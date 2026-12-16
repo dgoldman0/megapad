@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Generate the full-core EXT.FP program and its expected machine state.
 
 The program runs every FC operation through the ordinary instruction path:

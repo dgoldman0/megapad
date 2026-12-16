@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Materialize and, only when explicitly requested, implement one TACC source.
 
 The default operation is deliberately lightweight: it creates an isolated,

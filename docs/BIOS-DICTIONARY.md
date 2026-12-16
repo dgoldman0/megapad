@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 BIOS v1.0 — Forth Dictionary Reference
 
 The `bios.asm` dictionary link chain contains **569** entries.  The numbered

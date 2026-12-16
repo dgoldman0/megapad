@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The test chiplet behind a port: a whole chiplet model on the link.
 
 shared/accel/chiplet_test_module.cpp implements the module interface of

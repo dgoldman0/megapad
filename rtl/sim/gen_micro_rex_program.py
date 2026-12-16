@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Generate the microcore R16-R31 programs and their expected machine state.
 
 Microcores have the full core's 32 registers, reached through the REX

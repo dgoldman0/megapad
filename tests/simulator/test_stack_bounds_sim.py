@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hardware-matching stack bounds, fault reporting, and peak tracking on the simulator.
 
 Verifies that the hosted simulator (both Python and native C++ executors)

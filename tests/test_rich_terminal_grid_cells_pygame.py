@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Typed grid styling changes paint inside existing cell and hit rectangles."""
 
 from dataclasses import replace

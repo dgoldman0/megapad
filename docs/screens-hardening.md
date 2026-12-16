@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # KDOS Screen System — Hardening Plan
 
 Status: **partially implemented** (§1–§7 have landed mechanisms; §8 input

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Profile BIOS and KDOS: ROM size, RAM usage, cycles, dictionary, HERE."""
 
 import os, sys, time

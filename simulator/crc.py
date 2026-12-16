@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted profile's CRC service.
 
 The service is native code, simulator/accel/crc_service.h: the BIOS checked

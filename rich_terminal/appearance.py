@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Host-owned appearances and bounded, antialiased channel materials.
 
 An appearance never enters the retained protocol.  The small nine-patch

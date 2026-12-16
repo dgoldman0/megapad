@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Hybrid mode
 
 Hybrid mode runs Forth semantically, as the simulator does, and runs declared

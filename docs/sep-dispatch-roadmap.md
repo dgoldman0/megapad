@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # SEP/SEX Dispatch Roadmap — Restoring 1802 Heritage to the BIOS
 
 *Hybrid SEP/SEX register-dispatch and D-accumulator data flow for

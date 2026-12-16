@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Shared production-source oracles for the two MegaPad execution backends.
 
 These tests extract contiguous prefixes from the authoritative module and

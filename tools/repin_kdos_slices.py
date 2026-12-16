@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bring the simulator tests' kdos.f pins back in step after kdos.f changes.
 
 The hosted-simulator tests pin kdos.f by position.  Each takes a slice of the

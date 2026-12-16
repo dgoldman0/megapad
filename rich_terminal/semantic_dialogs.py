@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Immutable DIALOG and BUTTON content (RETAINED-1 sections 9.3 and 9.4).
 
 A dialog carries its severity, a NOTICE flag, and its message lines in a

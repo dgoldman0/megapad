@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS words of borrowed tile work, on the emulator and the simulator.
 
 TAMAC-SCALAR runs TAMAC's broadcast form and TAMAC-SCALARS runs it over

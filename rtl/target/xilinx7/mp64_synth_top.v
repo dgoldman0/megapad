@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_synth_top.v — Synthesis Wrapper for Genesys 2 (Kintex-7 325T)
 // ============================================================================

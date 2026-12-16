@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded, epoch-qualified transport primitives for rich terminals.
 
 This module is deliberately independent of MegaPad's UART, scheduler, ANSI

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_sha3.v -- checked SHA3/SHAKE and raw Keccak MMIO front end
 // ============================================================================

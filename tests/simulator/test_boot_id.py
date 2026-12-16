@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """BOOT-ID in the hosted simulator.
 
 The BIOS hashes its own code and the first file it loads.  This runtime has

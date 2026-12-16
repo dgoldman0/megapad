@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Machine-independent constants for the MegaPad block-storage ABI, and the
 host file that holds a storage device's media."""
 

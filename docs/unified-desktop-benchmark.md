@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Bounded Desktop session benchmark
 
 `bench_unified_desktop.py` runs an explicit prepared MP64FS image through a

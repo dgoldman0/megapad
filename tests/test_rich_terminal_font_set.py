@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Viewer font sets: a fallback face per character, fitted to its cells."""
 
 from __future__ import annotations

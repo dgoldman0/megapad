@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The native backend's dictionary, behind the ``Dictionary`` interface.
 
 With the native backend, ``_megaforth_native.NativeDictionary`` owns all

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The terminal frontend and hosted owner work without emulator imports.
 
 The hosted owner does load the simulator's own extension, _megaforth_native,

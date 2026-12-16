@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Phase 0 scheduler and shared-state characterization tests.
 
 The passing tests below pin useful current behavior and provide controls for

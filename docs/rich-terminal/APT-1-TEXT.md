@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # APT-1 text rules
 
 Contract ID: `APT-1-TEXT-1-2026-09-26`

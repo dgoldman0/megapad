@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral MegaPad CRC value semantics.
 
 The architectural emulator and hosted simulator have different ownership and

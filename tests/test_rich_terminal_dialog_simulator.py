@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The complete guest module's DIALOG and BUTTON writers on Python and native
 simulator executors: canonical publication through the host codec, and the
 record-local refusals the module owns (RETAINED-1 sections 9.1, 9.3, 9.4)."""

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Contiguous unchanged-source acceptance for KDOS AES-256-GCM, and the
 hosted engine's GCM and CBC through the BIOS words."""
 

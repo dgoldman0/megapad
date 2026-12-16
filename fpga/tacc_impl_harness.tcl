@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 # Common routed-implementation harness for the three-build TACC comparison.
 #
 # This file is copied and hash-attested independently of each historical

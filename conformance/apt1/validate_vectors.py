@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Validate the normative APT-1 CELL-1 byte transcripts.
 
 The encoder and transcript descriptions here deliberately do not consume the

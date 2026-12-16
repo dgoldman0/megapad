@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Complete-module grid-role publication through both hosted executors."""
 
 from __future__ import annotations

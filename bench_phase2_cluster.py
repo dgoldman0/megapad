@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Versioned Phase 2 oracle for all-core and cluster-resource scheduling.
 
 The benchmark records two deliberately small deterministic traces:

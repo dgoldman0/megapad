@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_cpu_micro.v — Smoke tests for mp64_cpu_micro (micro-core)
 // ============================================================================

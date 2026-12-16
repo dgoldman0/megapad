@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Repainting only what a frame changes
 
 Status: built on 2026-09-29. The shared-session viewer composes and

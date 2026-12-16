@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Exact native scalar values against the independent Python IEEE oracle."""
 from __future__ import annotations
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """QOI files decoded for the hosted terminal.
 
 Pillow's QOI plugin decodes in Python, one read for every byte, which takes

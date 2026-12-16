@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The manifest format for declared hybrid machine routines.
 
 A manifest lists MP64 routine images, the cells each passes in r4-r11, the

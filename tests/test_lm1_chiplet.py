@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """LM-1's chiplet module behind a port of the emulator and of the simulator.
 
 LM-1's repository builds its C++ model as a module library that implements

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Renderer-neutral item collections for retained ITEM_VIEW controls.
 
 An item view shows items as a list, a tree, a table, sections, or cards

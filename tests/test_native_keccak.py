@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Shared native Keccak values and hosted service dispatch qualification.
 
 Both extensions must be built before this gate. MMIO ownership, framing and

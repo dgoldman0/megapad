@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted machine's hardware spinlocks.
 
 The bank is native code, the model the emulator is to share

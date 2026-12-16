@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # `rich-terminal.f` module boundary
 
 Status: normative for the optional APT-1 guest implementation.

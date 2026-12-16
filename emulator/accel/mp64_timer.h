@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 // =========================================================================
 //  mp64_timer.h — C++ Timer device for the Megapad-64 accelerator

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The BIOS's worker cores take signals, end jobs and set up their stacks.
 
 A worker takes a job only from a full core. Any other signal, here the test

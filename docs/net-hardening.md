@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # TCP Accept-Queue and Authority Hardening
 
 **Status:** Incarnation-safe TCB/TLS/socket ownership, bounded active and

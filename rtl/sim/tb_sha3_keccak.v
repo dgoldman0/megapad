@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_sha3_keccak.v -- authoritative SHA3/SHAKE/raw-Keccak RTL contract bench
 // ============================================================================

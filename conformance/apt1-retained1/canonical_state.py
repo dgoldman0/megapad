@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pure canonical projection for APT-1 RETAINED-1 conformance state.
 
 This module contains no wire layouts, message decoders, transition rules, or

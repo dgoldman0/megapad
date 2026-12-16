@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Chiplet ports on the simulator's full cores.
 
 A chiplet steps at the end of each round, before a core's read of a port

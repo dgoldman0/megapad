@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS loads modules from token files, in the hosted simulator.
 
 ``tests/token_module_cases.py`` holds the cases: what each volume holds,

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """FIELD events preserve exact authority and bounded driver retention."""
 
 from dataclasses import replace

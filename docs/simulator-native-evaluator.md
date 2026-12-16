@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Native dictionary and source evaluator
 
 Status: step 1b of the [simulator speed plan](simulator-speed-plan.md),

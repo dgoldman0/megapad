@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 Instruction Set Reference
 
 The Megapad-64 is a **64-bit, little-endian** processor with 32

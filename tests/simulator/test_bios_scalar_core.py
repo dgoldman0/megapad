@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Focused BIOS scalar semantics needed by the KDOS allocator frontier."""
 
 from __future__ import annotations

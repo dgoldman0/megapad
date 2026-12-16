@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Ordered MegaForth data and return stacks.
 
 The hosted runtime keeps return continuations, user ``>R`` values, and loop

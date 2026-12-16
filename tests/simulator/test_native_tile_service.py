@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted effects remain Python-owned around the shared native tile values."""
 
 from __future__ import annotations

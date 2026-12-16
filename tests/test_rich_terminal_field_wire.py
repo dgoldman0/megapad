@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Independent FIELD CONTROL and revision-bound ADJUST wire oracles."""
 
 from dataclasses import replace

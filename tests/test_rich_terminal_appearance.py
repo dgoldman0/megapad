@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Host material geometry, clipping and bounded allocation contracts."""
 
 from dataclasses import FrozenInstanceError

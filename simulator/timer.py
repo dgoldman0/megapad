@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic runtime-local model of the pseudo-BIOS Timer service.
 
 The hosted simulator advances this timer from admitted semantic dispatcher

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Exact IEEE 754 reference arithmetic for MegaPad floating-point formats.
 
 ``docs/floating-point.md`` is the normative definition this module

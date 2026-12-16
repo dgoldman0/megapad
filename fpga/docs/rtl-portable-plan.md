@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # RTL Portable Refactor — Plan
 
 Ground-up rebuild of the Megapad-64 RTL for technology-agnostic,

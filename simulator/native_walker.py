@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Drive a KDOS loader overlay's line loop, and ``TOKEN-REPLAY``'s record
 lines, through the native line walker.
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Each full core's own tile engine, accumulator, TACC and FPCSR.
 
 On the machine every full core has its own tile engine with its

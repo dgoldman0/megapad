@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // _mp64_slirp: the machine's user-mode network, through libslirp.
 //
 // libslirp, the user-mode network QEMU uses, turns the guest's Ethernet

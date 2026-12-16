@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Pure RETAINED-1 discovery and transaction-envelope payload codec.
 
 This module stops at the payload boundary.  It neither owns frame ordering nor

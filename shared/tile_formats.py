@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Tile element formats selected by ``TMODE.EW``.
 
 ``docs/tile-engine.md`` and ``docs/floating-point.md`` §2 define the codes.

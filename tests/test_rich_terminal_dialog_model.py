@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """DIALOG and BUTTON roots, modal regions, and TEXT field positions in the
 retained scene (RETAINED-1 sections 9 to 9.4)."""
 

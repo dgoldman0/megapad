@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Taskbar pixels and hit regions use authored cells under either appearance."""
 
 from dataclasses import replace

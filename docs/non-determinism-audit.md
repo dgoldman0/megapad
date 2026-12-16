@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # MegaPad-64: Cycle-Level Non-Determinism Audit
 
 > Comprehensive analysis of all potential sources of non-determinism at cycle-level

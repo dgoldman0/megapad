@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Storage controller and checked block-I/O contract
 
 This document freezes the observable Megapad storage contract.  It applies

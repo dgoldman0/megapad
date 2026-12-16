@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # KDOS Word Reference
 
 KDOS — the Kernel Dashboard Operating System — is a Forth-based OS that runs

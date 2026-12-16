@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted state for the public terminal-geometry BIOS vocabulary.
 
 The semantic simulator exposes terminal dimensions through the same public

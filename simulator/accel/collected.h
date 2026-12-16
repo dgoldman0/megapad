@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // Cycle collection for the extension's classes.
 //
 // Python frees a group of objects that refer to one another only when its

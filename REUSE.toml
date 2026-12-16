@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
+
+version = 1
+
+[[annotations]]
+path = [
+    ".gitignore",
+    "**/.gitignore",
+    ".gitattributes",
+    ".vscode/settings.json",
+]
+SPDX-FileCopyrightText = "2025-2026 Daniel Goldman"
+SPDX-License-Identifier = "Apache-2.0"
+
+# kdos.f and tests/simulator/fixtures/*.f are exact line- and git-blob-pinned
+# across the simulator acceptance suite; keep their exact bytes untouched.
+[[annotations]]
+path = [
+    "kdos.f",
+    "tests/simulator/fixtures/*.f",
+]
+SPDX-FileCopyrightText = "2025-2026 Daniel Goldman"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+    "conformance/**/*.hex",
+    "conformance/**/*.json",
+    "fpga/bios.hex",
+    "rom.hex",
+    "rtl/sim/*.hex",
+    "rtl/sim/*.vec",
+]
+SPDX-FileCopyrightText = "2025-2026 Daniel Goldman"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+    "rtl/target/asic/README.txt",
+]
+SPDX-FileCopyrightText = "2025-2026 Daniel Goldman"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+[[annotations]]
+path = [
+    "tests/fixtures/compositor/**",
+    "tests/fixtures/desktop-keyboard-journey.json",
+    "tests/fixtures/desktop-keyboard-python-diagnostic.json",
+    "tests/fixtures/tls/*.b64",
+    "tests/fixtures/tls/signature_vectors.json",
+]
+SPDX-FileCopyrightText = "2025-2026 Daniel Goldman"
+SPDX-License-Identifier = "Apache-2.0"
+
+# webpki_chains.json includes root certificates from Mozilla NSS certdata.txt
+# (NSS_3_134_RTM, MPL-2.0) alongside captured public TLS certificate chains.
+[[annotations]]
+path = ["tests/fixtures/tls/webpki_chains.json"]
+SPDX-FileCopyrightText = [
+    "2025-2026 Daniel Goldman",
+    "Mozilla Contributors",
+]
+SPDX-License-Identifier = "Apache-2.0 AND MPL-2.0"

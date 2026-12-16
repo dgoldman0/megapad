@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """A taken SKIP passes the whole next instruction, its prefix included.
 
 docs/isa-reference.md (SKIP Pseudo-Instruction): a modifier prefix and the

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hosted per-core Field-ALU state needed by semantic BIOS words.
 
 The service preserves ACC0-ACC3, TSRC0, TDST, prime configuration, and

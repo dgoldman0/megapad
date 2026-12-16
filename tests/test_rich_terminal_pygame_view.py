@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic off-screen pixel tests for generic draw-plane composition."""
 
 from __future__ import annotations

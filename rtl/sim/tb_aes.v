@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // AES regression retained when the former mixed crypto bench was replaced by
 // the authoritative SHA3/Keccak contract bench.
 

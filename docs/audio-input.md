@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Clocked PCM input
 
 The hosted simulator and the instruction emulator expose a PCM input controller at MMIO offset `0x0C40`. A capture source produces interleaved signed 16-bit little-endian samples on its own clock. A guest takes complete blocks into its own writable memory. The source continues while the guest runs or stalls. The device signals readiness through a status bit. Both machines run one native model of the device, `shared/accel/audio_input.h`, so every core reaches the window without a Python callback.

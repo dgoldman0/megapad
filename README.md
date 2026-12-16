@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64
 
 ### A Tile-Oriented Fantasy Computer with a Forth BIOS and Operating System
@@ -603,7 +605,17 @@ one or two clocks.
 
 ## License
 
-CC0 (for all components not superseded by existing licenses)
+Code, RTL, tests, and tooling are licensed under the
+[Apache License 2.0](LICENSES/Apache-2.0.txt) (`Apache-2.0`).
+Documentation is licensed under
+[Creative Commons Attribution 4.0 International](LICENSES/CC-BY-4.0.txt)
+(`CC-BY-4.0`). Generated Unicode tables in `rich_terminal/text_data.py` derive
+from the Unicode 15.1.0 Character Database and are also subject to the
+[Unicode License v3](LICENSES/Unicode-3.0.txt) (`Unicode-3.0`). See
+[REUSE.toml](REUSE.toml) and per-file `SPDX-License-Identifier` headers for
+exact file-level licensing.
+
+Earlier versions of Megapad-64 published under CC0 remain available under CC0.
 
 ---
 
@@ -616,7 +628,8 @@ This project draws inspiration from:
 - Classic microcomputers like the **Commodore 64**, where hardware and
   software formed a unified, exploratory environment
 - The **RCA CDP1802** for its register-designator concepts and compact
-  instruction encoding
+  instruction encoding (public reference copy of the
+  [RCA MPM-201B User Manual for the CDP1802 COSMAC Microprocessor](https://archive.org/details/rca_1802_MPM-201B_CDP1802_Users_Manual_Nov77))
 - The **RISC-V** ISA for its clean, orthogonal design principles
 
 Megapad-64 is a synthesis of these ideas, reimagined for a hypothetical

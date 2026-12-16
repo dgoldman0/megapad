@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Synchronous block-storage service for the hosted MegaPad profile.
 
 The hardware controller is byte-register driven and may expose DMA cadence,

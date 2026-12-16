@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The identity of what booted.
 
 BIOS ``BOOT-ID`` gives one cell that differs when the BIOS's code differs or

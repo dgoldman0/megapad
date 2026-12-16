@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The hosted scalar floating-point words against the executable machine.
 
 Each hosted word must leave the stack and FPCSR the Python emulator leaves

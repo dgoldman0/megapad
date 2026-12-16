@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Desktop qualification owns fixture copies and publishes honest evidence."""
 
 from __future__ import annotations

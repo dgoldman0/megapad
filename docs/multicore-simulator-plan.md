@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Multicore simulator plan
 
 Status: Accepted, 2026-11-22, with the nine decisions of section 10.

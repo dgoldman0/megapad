@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Resolve process-local runtime artifacts for parallel MegaPad checkouts.
 
 Set ``MP64_RUNTIME_NAMESPACE`` to give a checkout its own test monitor files,

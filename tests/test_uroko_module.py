@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS loads uroko.f, Uroko's declarations of the base words, on the BIOS.
 
 ``uroko.f`` declares the effects of BIOS and KDOS words in Uroko's form,

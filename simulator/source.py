@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Line-local byte cursors for the hosted Forth evaluator.
 
 This module intentionally stops below syntax trees.  It models the BIOS input

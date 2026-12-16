@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_pll_xilinx7.v — Xilinx 7-Series MMCM PLL Override
 // ============================================================================

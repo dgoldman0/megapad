@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Sparse guest memory and caller-bounded allocation for the hosted simulator.
 
 The hosted backend exposes machine-shaped guest addresses without allocating

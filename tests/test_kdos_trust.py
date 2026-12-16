@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS trust anchors and certificate path building: MPTA version 2 trust
 bundles sized from need, global and scoped anchors, distrust-after dates,
 imposed and certificate name constraints, the backtracking path search and

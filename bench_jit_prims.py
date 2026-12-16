@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Benchmark: JIT speedup on primitive-heavy Forth workloads.
 
 Compiles and runs tight Forth loops that heavily use JIT-inlined

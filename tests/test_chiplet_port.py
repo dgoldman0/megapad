@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The chiplet port bridge and its register window, with no machine around.
 
 The cases follow rtl/sim/tb_chiplet_port.v, with a chiplet driven from the

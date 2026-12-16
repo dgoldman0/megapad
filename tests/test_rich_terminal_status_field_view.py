@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Status fields preserve the guest's slots through immutable projection."""
 
 from dataclasses import FrozenInstanceError, replace

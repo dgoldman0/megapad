@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Compiled scalar FP calls preserve the hosted service and dispatch boundary."""
 
 from __future__ import annotations

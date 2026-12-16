@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic pseudo-BIOS diagnostics for the hosted profile.
 
 The source simulator has no MP64 pipeline, cache, tile datapath, or destructive

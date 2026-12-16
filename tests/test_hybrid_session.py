@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Hybrid boot declarations use the existing semantic session authority."""
 
 from __future__ import annotations

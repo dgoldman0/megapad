@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_string.v — Smoke testbench for EXT.STRING engine (prefix F9)
 // ============================================================================

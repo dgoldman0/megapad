@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """GRID_CELLS extends role values while preserving STX1 bytes and minima."""
 
 from dataclasses import replace

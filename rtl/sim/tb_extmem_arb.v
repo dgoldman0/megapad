@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_extmem_arb.v — Testbench for mp64_extmem_arb in front of mp64_extmem
 // ============================================================================

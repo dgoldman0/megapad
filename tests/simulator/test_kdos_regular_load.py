@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Moderate CLI-like acceptance for an ordinary semantic KDOS load."""
 
 from __future__ import annotations

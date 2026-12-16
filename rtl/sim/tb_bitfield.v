@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_bitfield.v — Testbench for mp64_bitfield (Bitfield ALU, 8 ops)
 // ============================================================================

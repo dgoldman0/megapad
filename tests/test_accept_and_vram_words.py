@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """ACCEPT, VRAM-BASE and VRAM-SIZE on the emulator's BIOS and in the simulator.
 
 The hosted simulator gives the three BIOS words the BIOS's results. Each

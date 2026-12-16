@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Deterministic hosted model of the MegaPad TRNG MMIO service.
 
 This service preserves the executable TRNG window and pool lifecycle, but it

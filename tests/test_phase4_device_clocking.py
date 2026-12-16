@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Phase 4 Element 5 host-only device-clocking oracles."""
 
 from __future__ import annotations

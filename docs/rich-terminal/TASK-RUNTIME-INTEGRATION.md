@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Rich Desk and committed task runtime integration
 
 The first local checkpoint merges rich-object integration `4f07f4e` with the parallel

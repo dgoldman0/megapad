@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // mp64_rst_sync_asic.v — ASIC Reset Synchronizer Stub
 // ============================================================================

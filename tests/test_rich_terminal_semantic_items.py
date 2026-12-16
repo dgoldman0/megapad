@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Byte and value oracles for ITM1 item collections (SEMANTIC-CONTENT-1)."""
 
 from __future__ import annotations

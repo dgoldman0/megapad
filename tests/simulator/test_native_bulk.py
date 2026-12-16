@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bulk native primitives preserve shared bytes and reference fault effects."""
 from __future__ import annotations
 

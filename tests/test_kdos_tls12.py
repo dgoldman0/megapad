@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """KDOS TLS 1.2 client pieces: the suites' profiles, the AEAD records, the
 ServerHello and its ALPN answer, ServerKeyExchange with x25519 or
 secp256r1, the fixed-schedule P-256 multiplication its ECDHE uses, and the

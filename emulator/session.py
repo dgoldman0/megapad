@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Architectural MP64 construction and synchronous session execution."""
 
 from __future__ import annotations

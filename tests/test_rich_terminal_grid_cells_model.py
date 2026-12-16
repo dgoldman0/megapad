@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Capability-gated typed grid roles retain the STX1 authority and bounds."""
 
 from dataclasses import FrozenInstanceError, replace

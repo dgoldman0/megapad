@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Backend-neutral Keccak-f[1600] value operations.
 
 The architectural emulator and hosted simulator expose different execution

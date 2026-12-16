@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+// SPDX-License-Identifier: Apache-2.0
 // ============================================================================
 // tb_bus_arbiter_ten_port.v — Checkpoint-3 integrated-topology regression
 // ============================================================================

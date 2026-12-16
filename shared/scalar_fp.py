@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Scalar floating-point engine (``FC``) semantics.
 
 docs/floating-point.md §8 and §9 define the engine; this module is its one

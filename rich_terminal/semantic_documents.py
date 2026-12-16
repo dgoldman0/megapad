@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Renderer-neutral documents for retained DOCUMENT controls.
 
 A document is text read from top to bottom, with its structure

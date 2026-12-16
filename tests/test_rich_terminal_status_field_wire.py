@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Independent STF1 byte oracles and strict malformed-frame rejection."""
 
 from dataclasses import replace

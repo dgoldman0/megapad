@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Handoff to Akashic: let the Desk loop sleep
 
 MegaPad can now sleep until input or a time passes. The Akashic Desk still

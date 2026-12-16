@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2025-2026 Daniel Goldman -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # The loader's cost per line — 2026-11-11
 
 Loading source cost about 15,000 instructions for every line, whether the

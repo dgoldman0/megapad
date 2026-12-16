@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Bounded Phase 0 workload baseline across MegaPad host-execution lanes.
 
 This benchmark is deliberately diagnostic rather than aspirational. It

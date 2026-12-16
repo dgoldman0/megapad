@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """The chiplet ports inside the emulator's machine.
 
 The register window answers at MMIO offset 0xE00, from guest code on native

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """Compare Python/native execution of the unchanged, bounded Akashic CELL fixture.
 
 Run from a built MegaPad checkout with --akashic-root pointing at the checkout

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2025-2026 Daniel Goldman
+# SPDX-License-Identifier: Apache-2.0
 """A fetch fault retires none of the instruction, and no trap leaves a prefix.
 
 docs/isa-reference.md (Trap Entry Sequence): a bus fault while fetching any
