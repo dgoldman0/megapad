@@ -1864,3 +1864,76 @@ def test_idle_viewer_neither_recomposes_nor_flips_an_unchanged_window(monkeypatc
     assert len(screens) >= 5
     assert len(compositions) == 1
     assert len(flips) == 1
+
+
+def test_console_appearance_reports_numeric_layout_metrics_on_claim(monkeypatch):
+    from rich_terminal.appearance import CONSOLE_LAYOUT_METRICS
+
+    pygame = pytest.importorskip("pygame")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    snapshot = TerminalSnapshot(
+        cols=4,
+        rows=2,
+        cells=tuple(
+            tuple(TerminalCell("A", (200, 200, 200), (0, 0, 0), 0) for _ in range(4))
+            for _ in range(2)
+        ),
+        cursor_col=0,
+        cursor_row=0,
+        cursor_visible=False,
+        alternate_screen=False,
+    )
+    reported = []
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def connect(self):
+            pass
+
+        def request(self, method, **params):
+            if method == "claim_display":
+                return {"status": "claimed", "claimed": True}
+            if method == "display_cell_pixels":
+                return {"status": "selected", "selected": True}
+            if method == "display_layout_metrics":
+                reported.append(params)
+                return {"status": "selected", "selected": True}
+            if method == "status":
+                return {
+                    "generation": 1,
+                    "state": "idle",
+                    "steps": 7,
+                    "revision": 0,
+                    "rich_terminal": {"display_required": False},
+                }
+            if method == "screen":
+                return {
+                    "changed": True,
+                    "generation": 1,
+                    "revision": 0,
+                    "snapshot": snapshot_to_wire(snapshot),
+                }
+            raise AssertionError(method)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(session_viewer, "SessionClient", Client)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["session_viewer.py", "--appearance", "console", "--exit-after", "0.1", "--fps", "30"],
+    )
+    assert session_viewer.main() == 0
+    assert reported == [{
+        "min_control_rows": CONSOLE_LAYOUT_METRICS.min_control_rows,
+        "list_row_height": CONSOLE_LAYOUT_METRICS.list_row_height,
+        "pane_inset_left": CONSOLE_LAYOUT_METRICS.pane_inset_left,
+        "pane_inset_top": CONSOLE_LAYOUT_METRICS.pane_inset_top,
+        "pane_inset_right": CONSOLE_LAYOUT_METRICS.pane_inset_right,
+        "pane_inset_bottom": CONSOLE_LAYOUT_METRICS.pane_inset_bottom,
+        "pane_gap_cols": CONSOLE_LAYOUT_METRICS.pane_gap_cols,
+        "pane_gap_rows": CONSOLE_LAYOUT_METRICS.pane_gap_rows,
+    }]

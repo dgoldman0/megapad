@@ -100,7 +100,12 @@ from rich_terminal.semantic_documents import (
     encode_document_content,
 )
 from rich_terminal.update_authority import TerminalUpdateError
-from rich_terminal.retained_wire import ControlEventKind
+from rich_terminal.retained_wire import (
+    ControlEventKind,
+    DEFAULT_LAYOUT_METRICS,
+    LayoutMetrics,
+    RetainedWireError,
+)
 from display import ATTR_CONTINUATION, ATTR_WIDE
 from runtime_paths import RuntimeOwnershipLock, shared_session_socket
 from shared.session import (
@@ -3760,6 +3765,7 @@ class SharedSessionOwner(ABC):
         with self.condition:
             changed = self.session.revoke_physical_display()
             self.session.select_display_cell_pixels(None)
+            self.session.select_display_layout_metrics(None)
             self.condition.notify_all()
             return changed
 
@@ -3770,6 +3776,14 @@ class SharedSessionOwner(ABC):
 
         with self.condition:
             self.session.select_display_cell_pixels(cell_pixels)
+
+    def select_display_layout_metrics(
+        self, metrics: LayoutMetrics | None
+    ) -> None:
+        """Give the terminal the display holder's numeric layout metrics."""
+
+        with self.condition:
+            self.session.select_display_layout_metrics(metrics)
 
     def text(self, trim_right: bool = True) -> dict:
         with self.lock:
@@ -4160,6 +4174,44 @@ class SessionServer:
             self.machine.select_display_cell_pixels(cell_pixels)
             return {"status": "selected", "selected": True}
 
+    def _display_layout_metrics_for_connection(
+        self,
+        params: Mapping[str, Any],
+        connection_id: int | None,
+    ) -> dict:
+        """Let the display holder supply numeric LAYOUT_METRICS values.
+
+        The terminal answers LAYOUT_QUERY from these values until the holder
+        releases the display.  No appearance name, font, or color crosses.
+        """
+        fields = (
+            "min_control_rows",
+            "list_row_height",
+            "pane_inset_left",
+            "pane_inset_top",
+            "pane_inset_right",
+            "pane_inset_bottom",
+            "pane_gap_cols",
+            "pane_gap_rows",
+        )
+        wire = _wire_object(params, "display layout metrics", fields)
+        try:
+            metrics = LayoutMetrics(
+                **{
+                    name: _wire_integer(
+                        wire[name], name.replace("_", " "), minimum=0, maximum=16
+                    )
+                    for name in fields
+                }
+            )
+        except RetainedWireError as exc:
+            raise ValueError(str(exc)) from exc
+        with self._display_lock:
+            if connection_id is None or self._display_holder != connection_id:
+                return {"status": "stale_display", "selected": False}
+            self.machine.select_display_layout_metrics(metrics)
+            return {"status": "selected", "selected": True}
+
     def _release_display_holder(self, connection_id: int) -> bool:
         """Drop one exact lease and requeue all of its physical sink state."""
 
@@ -4442,6 +4494,8 @@ class SessionServer:
             return self._claim_display(connection_id)
         if method == "display_cell_pixels":
             return self._display_cell_pixels_for_connection(params, connection_id)
+        if method == "display_layout_metrics":
+            return self._display_layout_metrics_for_connection(params, connection_id)
         if method == "present":
             return self._present_for_connection(params, connection_id)
         if method == "display_resource_chunk":

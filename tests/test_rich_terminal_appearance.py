@@ -9,7 +9,16 @@ import pytest
 
 from rich_terminal import appearance
 from rich_terminal.appearance import (
-    Appearance, FLOWING_APPEARANCE, REFERENCE_APPEARANCE, get_appearance,
+    APPEARANCE_NAMES,
+    Appearance,
+    CONSOLE_APPEARANCE,
+    CONSOLE_LAYOUT_METRICS,
+    CONSOLE_PANE_ACCENTS,
+    FLOWING_APPEARANCE,
+    PRINT_APPEARANCE,
+    PRINT_LAYOUT_METRICS,
+    REFERENCE_APPEARANCE,
+    get_appearance,
     paint_channel,
 )
 
@@ -304,3 +313,49 @@ def test_edge_text_retains_contrasting_material_without_moving_its_slots(kind):
     assert all(sum(abs(channel - foreground[index])
                    for index, channel in enumerate(tuple(underlay.get_at(point))[:3])) > 200
                for point in occupied)
+
+
+def test_console_and_print_appearances_and_layout_metrics():
+    assert APPEARANCE_NAMES == ("reference", "flowing", "console", "print")
+    assert get_appearance("console") is CONSOLE_APPEARANCE
+    assert get_appearance("print") is PRINT_APPEARANCE
+    assert CONSOLE_APPEARANCE.is_console and not CONSOLE_APPEARANCE.is_light
+    assert PRINT_APPEARANCE.is_print and PRINT_APPEARANCE.is_light
+    assert CONSOLE_APPEARANCE.layout_metrics == CONSOLE_LAYOUT_METRICS
+    assert PRINT_APPEARANCE.layout_metrics == PRINT_LAYOUT_METRICS
+    assert len(CONSOLE_PANE_ACCENTS) == 5
+    assert CONSOLE_APPEARANCE.pane_accent(0) == CONSOLE_PANE_ACCENTS[0]
+    assert CONSOLE_APPEARANCE.pane_accent(5) == CONSOLE_PANE_ACCENTS[0]
+    assert hash(CONSOLE_APPEARANCE) == hash(get_appearance("console"))
+    assert hash(PRINT_APPEARANCE) == hash(get_appearance("print"))
+
+
+@pytest.mark.parametrize("border_width", [1.0, 1.5, 2.0])
+def test_channel_custom_border_width_partial_paint_parity(border_width):
+    pygame = pytest.importorskip("pygame")
+    complete = pygame.Surface((96, 48))
+    partial = pygame.Surface((96, 48))
+    complete.fill((6, 9, 15))
+    partial.fill((6, 9, 15))
+    rect = _rect(6, 6, 80, 36)
+    kwargs = dict(
+        radius=18,
+        border=(106, 219, 234),
+        border_width=border_width,
+    )
+    paint_channel(pygame, complete, rect, (12, 18, 27), **kwargs)
+    for left, right in zip((0, 14, 35, 68, 96), (14, 35, 68, 96)):
+        partial.set_clip(pygame.Rect(left, 0, right - left, 48))
+        paint_channel(pygame, partial, rect, (12, 18, 27), **kwargs)
+    assert pygame.image.tobytes(partial, "RGBA") == pygame.image.tobytes(complete, "RGBA")
+
+
+def test_discover_look_fonts_is_safe_and_explicit():
+    from rich_terminal.font_set import discover_look_fonts
+
+    assert discover_look_fonts("reference") == {}
+    assert discover_look_fonts("flowing") == {}
+    for look in ("console", "print"):
+        found = discover_look_fonts(look)
+        assert isinstance(found, dict)
+        assert all(path.is_file() for path in found.values())

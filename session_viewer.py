@@ -17,9 +17,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from display import ATTR_CONTINUATION, VirtualTerminal, glyph_extent
-from rich_terminal.appearance import Appearance, REFERENCE_APPEARANCE, get_appearance
+from rich_terminal.appearance import (
+    APPEARANCE_NAMES,
+    Appearance,
+    REFERENCE_APPEARANCE,
+    get_appearance,
+)
 from rich_terminal.final_raster import FinalRaster
-from rich_terminal.font_set import FontSet, discover_fallback_fonts
+from rich_terminal.font_set import FontSet, discover_fallback_fonts, discover_look_fonts
 from rich_terminal.pygame_view import (
     CompositeDrawResult,
     ControlHitTarget,
@@ -48,7 +53,11 @@ from rich_terminal.pygame_view import (
 )
 from rich_terminal.retained_model import ResourceFormat
 from rich_terminal.retained_scene import ControlKind
-from rich_terminal.retained_wire import ControlEventKind
+from rich_terminal.retained_wire import (
+    ControlEventKind,
+    DEFAULT_LAYOUT_METRICS,
+    LayoutMetrics,
+)
 from rich_terminal.retained_view import (
     DisplayScope,
     DocumentDraw,
@@ -2040,6 +2049,27 @@ def _report_display_cell_pixels(client, cell_width: int, cell_height: int) -> No
         raise RuntimeError("display_cell_pixels returned an inconsistent status")
 
 
+def _report_display_layout_metrics(client, metrics: LayoutMetrics) -> None:
+    """Tell the terminal the numeric layout metrics for the selected look."""
+    if not isinstance(metrics, LayoutMetrics):
+        raise TypeError("metrics must be LayoutMetrics")
+    response = client.request(
+        "display_layout_metrics",
+        min_control_rows=metrics.min_control_rows,
+        list_row_height=metrics.list_row_height,
+        pane_inset_left=metrics.pane_inset_left,
+        pane_inset_top=metrics.pane_inset_top,
+        pane_inset_right=metrics.pane_inset_right,
+        pane_inset_bottom=metrics.pane_inset_bottom,
+        pane_gap_cols=metrics.pane_gap_cols,
+        pane_gap_rows=metrics.pane_gap_rows,
+    )
+    if not isinstance(response, Mapping) or set(response) != {"status", "selected"}:
+        raise RuntimeError("display_layout_metrics returned an invalid response shape")
+    if response["selected"] is not (response["status"] == "selected"):
+        raise RuntimeError("display_layout_metrics returned an inconsistent status")
+
+
 def _retry_display_claim(
     client,
     *,
@@ -2048,6 +2078,7 @@ def _retry_display_claim(
     revision: int,
     resource_cache: _DisplayResourceCache | None = None,
     cell_pixels: tuple[int, int] | None = None,
+    layout_metrics: LayoutMetrics | None = None,
 ) -> tuple[bool, int, bool]:
     """Retry one observer lease claim and invalidate state on exact takeover."""
 
@@ -2057,6 +2088,8 @@ def _retry_display_claim(
         return False, revision, False
     if cell_pixels is not None:
         _report_display_cell_pixels(client, *cell_pixels)
+    if layout_metrics is not None and layout_metrics != DEFAULT_LAYOUT_METRICS:
+        _report_display_layout_metrics(client, layout_metrics)
     display_state.reset()
     if resource_cache is not None:
         resource_cache.clear()
@@ -3011,9 +3044,9 @@ def main() -> int:
     parser.add_argument("--font-size", type=int, default=18)
     parser.add_argument(
         "--appearance",
-        choices=("reference", "flowing"),
+        choices=APPEARANCE_NAMES,
         default="reference",
-        help="host rendering of semantic controls (default: reference)",
+        help="host rendering look for semantic controls (default: reference)",
     )
     parser.add_argument(
         "--fallback-font",
@@ -3092,14 +3125,23 @@ def main() -> int:
             if args.fallback_font
             else discover_fallback_fonts()
         )
-        font = FontSet(pygame, args.font, args.font_size, fallbacks)
+        look_fonts = discover_look_fonts(appearance.look)
+        cell_font_path = args.font or look_fonts.get("mono")
+        control_font_path = look_fonts.get("control")
+        font = FontSet(pygame, cell_font_path, args.font_size, fallbacks)
         status_font = FontSet(
-            pygame, None, max(12, args.font_size - 4), fallbacks, cells=False
+            pygame,
+            control_font_path,
+            max(12, args.font_size - 4),
+            fallbacks,
+            cells=False,
         )
         cell_w = max(1, font.size("M")[0])
         cell_h = font.get_linesize()
         if display_holder:
             _report_display_cell_pixels(client, cell_w, cell_h)
+            if appearance.layout_metrics != DEFAULT_LAYOUT_METRICS:
+                _report_display_layout_metrics(client, appearance.layout_metrics)
         status_h = max(24, status_font.get_linesize() + 8)
         screen = pygame.display.set_mode(
             (terminal.cols * cell_w, terminal.rows * cell_h + status_h)
@@ -3388,6 +3430,7 @@ def main() -> int:
                         revision=revision,
                         resource_cache=resource_cache,
                         cell_pixels=(cell_w, cell_h),
+                        layout_metrics=appearance.layout_metrics,
                     )
                 )
                 last_claim_attempt = now

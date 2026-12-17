@@ -54,23 +54,86 @@ def discover_fallback_fonts(families=DEFAULT_FALLBACK_FAMILIES) -> tuple[Path, .
 
     found: list[Path] = []
     for family in families:
-        try:
-            result = subprocess.run(
-                ["fc-match", "-f", "%{file}\n%{family[0]}", family],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return tuple(found)
-        path_text, _, resolved = result.stdout.partition("\n")
-        if result.returncode != 0 or resolved.strip() != family or not path_text:
-            continue
-        path = Path(path_text)
-        if path.is_file() and path not in found:
+        path = _match_font_family(family)
+        if path is not None and path not in found:
             found.append(path)
     return tuple(found)
+
+
+def _match_font_family(family: str) -> Path | None:
+    """Resolve one exact fontconfig family to its file path, or None."""
+    try:
+        result = subprocess.run(
+            ["fc-match", "-f", "%{file}\n%{family[0]}", family],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path_text, _, resolved = result.stdout.partition("\n")
+    if result.returncode != 0 or resolved.strip() != family or not path_text:
+        return None
+    path = Path(path_text)
+    return path if path.is_file() else None
+
+
+_LOOK_FONT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
+    "console": {
+        "control": (
+            "Exo 2",
+            "Inter Display",
+            "Inter",
+            "Clear Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ),
+        "mono": (
+            "IBM Plex Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+        ),
+    },
+    "print": {
+        "control": (
+            "IBM Plex Sans",
+            "Inter",
+            "Clear Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ),
+        "serif": (
+            "Literata",
+            "DejaVu Serif",
+            "Liberation Serif",
+        ),
+        "mono": (
+            "IBM Plex Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+        ),
+    },
+}
+
+
+def discover_look_fonts(look: str) -> dict[str, Path]:
+    """Discover the best installed font faces for a terminal look.
+
+    Never fails offline or when optional design fonts are absent; returns only
+    roles that matched an installed face via fontconfig.
+    """
+    candidates = _LOOK_FONT_CANDIDATES.get(look)
+    if not candidates:
+        return {}
+    resolved: dict[str, Path] = {}
+    for role, families in candidates.items():
+        for family in families:
+            path = _match_font_family(family)
+            if path is not None:
+                resolved[role] = path
+                break
+    return resolved
 
 
 # fontconfig patterns for the styled faces of one family.

@@ -36,7 +36,12 @@ from rich_terminal.retained_view import (
 )
 from rich_terminal.update_authority import TerminalUpdateError
 from rich_terminal.retained_model import RetainedPolicy
-from rich_terminal.retained_wire import ControlEventKind, PresentBegin
+from rich_terminal.retained_wire import (
+    ControlEventKind,
+    DEFAULT_LAYOUT_METRICS,
+    LayoutMetrics,
+    PresentBegin,
+)
 
 
 @dataclass(frozen=True)
@@ -632,6 +637,7 @@ class TerminalSession(ABC):
         self._next_display_offer_id = 1
         # The display holder's pixel size of one cell, for PIXELS answers.
         self._display_cell_pixels: tuple[int, int] | None = None
+        self._display_layout_metrics: LayoutMetrics = DEFAULT_LAYOUT_METRICS
         self._display_cadence = (
             None
             if rich_terminal is None or rich_terminal.retained_policy is None
@@ -869,6 +875,9 @@ class TerminalSession(ABC):
         )
         self._rich_terminal_driver.core.select_sink_cell_pixels(
             self._display_cell_pixels
+        )
+        self._rich_terminal_driver.core.set_layout_metrics(
+            self._display_layout_metrics
         )
         self._rich_terminal_driver.core.observe_presents(self._present_observer)
         self._rich_terminal_failure_reason = None
@@ -1234,6 +1243,22 @@ class TerminalSession(ABC):
         driver = self._rich_terminal_driver
         if driver is not None:
             driver.core.select_sink_cell_pixels(cell_pixels)
+
+    def select_display_layout_metrics(
+        self, metrics: LayoutMetrics | None
+    ) -> None:
+        """Tell the terminal the display holder's numeric layout metrics.
+
+        None resets to DEFAULT_LAYOUT_METRICS.  The value outlives a rich
+        terminal reattachment and is given to each new core.
+        """
+        resolved = DEFAULT_LAYOUT_METRICS if metrics is None else metrics
+        if not isinstance(resolved, LayoutMetrics):
+            raise TypeError("metrics must be LayoutMetrics or None")
+        self._display_layout_metrics = resolved
+        driver = self._rich_terminal_driver
+        if driver is not None:
+            driver.core.set_layout_metrics(resolved)
 
     def revoke_physical_display(self) -> bool:
         """Revoke all sink state while preserving the CELL observer baseline."""

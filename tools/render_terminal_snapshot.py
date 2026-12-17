@@ -32,7 +32,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="display-offer JSON or JSON.gz")
     parser.add_argument("output", type=Path, help="output PNG path")
-    parser.add_argument("--appearance", choices=("reference", "flowing"), default="flowing")
+    from rich_terminal.appearance import APPEARANCE_NAMES
+    parser.add_argument(
+        "--appearance", choices=APPEARANCE_NAMES, default="flowing"
+    )
     parser.add_argument(
         "--frame", type=int, default=-1,
         help="zero-based frame in a sequence; negative indexes count from the end (default: -1)",
@@ -98,7 +101,12 @@ def render(args) -> dict:
 
     from display import VirtualTerminal
     from rich_terminal.appearance import get_appearance
-    from rich_terminal.font_set import FontSet, discover_fallback_fonts, font_sha256
+    from rich_terminal.font_set import (
+        FontSet,
+        discover_fallback_fonts,
+        discover_look_fonts,
+        font_sha256,
+    )
     from session_viewer import apply_terminal_snapshot, compose_terminal_frame_result
 
     if args.output.suffix.lower() != ".png":
@@ -119,11 +127,15 @@ def render(args) -> dict:
     if not fallbacks and not args.no_font_discovery:
         fallbacks = discover_fallback_fonts()
     styles = {} if args.no_font_discovery else None
+    appearance = get_appearance(args.appearance)
+    look_fonts = {} if args.no_font_discovery else discover_look_fonts(appearance.look)
+    cell_font_path = args.font or look_fonts.get("mono")
+    control_font_path = args.control_font or args.font or look_fonts.get("control")
     pygame.font.init()
     try:
-        font = FontSet(pygame, args.font, args.font_size, fallbacks, styles=styles)
+        font = FontSet(pygame, cell_font_path, args.font_size, fallbacks, styles=styles)
         control_font = FontSet(
-            pygame, args.control_font or args.font, args.control_font_size,
+            pygame, control_font_path, args.control_font_size,
             fallbacks, cells=False, styles=styles,
         )
         terminal = VirtualTerminal(cols=offer.cell.cols, rows=offer.cell.rows)
@@ -132,7 +144,7 @@ def render(args) -> dict:
             pygame, terminal, font, font.cell_width, font.cell_height,
             retained_plane=offer.retained, show_cursor=not args.hide_cursor,
             glyph_cache={}, control_font=control_font,
-            appearance=get_appearance(args.appearance),
+            appearance=appearance,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         pygame.image.save(frame.surface, str(args.output))

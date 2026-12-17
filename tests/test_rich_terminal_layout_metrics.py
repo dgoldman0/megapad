@@ -293,3 +293,67 @@ class TestLayoutMetricsForth(_KDOSTestBase):
         # min_ctrl(2), list_row(2), inset_l(3), inset_b(1), gap_c(3), gap_r(2)
         assert values == [0, 0, 4, -1, 3, 0, 1, 1, 0, 2, 32, 2, 2, 3, 1, 3, 2], tail
         assert raw[start:end] == expected_query
+
+
+def test_shared_session_display_layout_metrics_rpc_and_reset():
+    from rich_terminal.appearance import CONSOLE_LAYOUT_METRICS
+    from shared_session import SessionServer
+
+    recorded = []
+
+    class FakeMachine:
+        def select_display_layout_metrics(self, metrics):
+            recorded.append(metrics)
+
+        def revoke_physical_display(self):
+            recorded.append("revoked")
+            return True
+
+    server = SessionServer.__new__(SessionServer)
+    import threading
+    server._display_lock = threading.RLock()
+    server._stopping = threading.Event()
+    server._display_holder = None
+    server._display_delivered = None
+    server._display_ack = None
+    server.machine = FakeMachine()
+
+    params = {
+        "min_control_rows": CONSOLE_LAYOUT_METRICS.min_control_rows,
+        "list_row_height": CONSOLE_LAYOUT_METRICS.list_row_height,
+        "pane_inset_left": CONSOLE_LAYOUT_METRICS.pane_inset_left,
+        "pane_inset_top": CONSOLE_LAYOUT_METRICS.pane_inset_top,
+        "pane_inset_right": CONSOLE_LAYOUT_METRICS.pane_inset_right,
+        "pane_inset_bottom": CONSOLE_LAYOUT_METRICS.pane_inset_bottom,
+        "pane_gap_cols": CONSOLE_LAYOUT_METRICS.pane_gap_cols,
+        "pane_gap_rows": CONSOLE_LAYOUT_METRICS.pane_gap_rows,
+    }
+    # Without holding the display, selection is rejected.
+    assert server._display_layout_metrics_for_connection(params, 1) == {
+        "status": "stale_display",
+        "selected": False,
+    }
+    assert recorded == []
+
+    # Claim display as connection 1, then report metrics.
+    assert server._claim_display(1) == {"status": "claimed", "claimed": True}
+    assert server._display_layout_metrics_for_connection(params, 1) == {
+        "status": "selected",
+        "selected": True,
+    }
+    assert recorded == [CONSOLE_LAYOUT_METRICS]
+
+    # Connection 2 cannot overwrite the holder's metrics.
+    assert server._display_layout_metrics_for_connection(params, 2) == {
+        "status": "stale_display",
+        "selected": False,
+    }
+    assert recorded == [CONSOLE_LAYOUT_METRICS]
+
+    # Invalid wire values fail validation before touching state.
+    with pytest.raises(ValueError):
+        server._display_layout_metrics_for_connection({**params, "min_control_rows": 0}, 1)
+
+    # Releasing the display revokes and resets via machine.
+    assert server._release_display_holder(1) is True
+    assert recorded == [CONSOLE_LAYOUT_METRICS, "revoked"]
