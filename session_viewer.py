@@ -25,6 +25,7 @@ from rich_terminal.appearance import (
 )
 from rich_terminal.final_raster import FinalRaster
 from rich_terminal.font_set import FontSet, discover_fallback_fonts, discover_look_fonts
+from rich_terminal.look_console import build_pane_accents
 from rich_terminal.pygame_view import (
     CompositeDrawResult,
     ControlHitTarget,
@@ -2584,6 +2585,11 @@ def _frame_damage(
     whole: list[tuple[int, int, int, int]] = []
     if plane is not None:
         old_plane = previous.plane
+        if previous.appearance.is_console and (
+            build_pane_accents(old_plane, previous.appearance)
+            != build_pane_accents(plane, previous.appearance)
+        ):
+            return None
         old_regions = {
             record.key: (region, record)
             for region, record in zip(old_plane.regions, previous.regions)

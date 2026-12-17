@@ -359,3 +359,108 @@ def test_discover_look_fonts_is_safe_and_explicit():
         found = discover_look_fonts(look)
         assert isinstance(found, dict)
         assert all(path.is_file() for path in found.values())
+
+
+def test_console_pane_accents_depend_only_on_order_never_titles():
+    from rich_terminal.look_console import build_pane_accents
+    from rich_terminal.retained_scene import ObjectBounds
+    from rich_terminal.retained_view import PaneDraw, RetainedDrawPlane, RetainedRegionDraw
+
+    p1 = PaneDraw(10, 0, ObjectBounds(0, 0, 40, 20), 101, ObjectBounds(3, 1, 37, 18), "Daybook", True)
+    p2 = PaneDraw(11, 0, ObjectBounds(43, 0, 40, 20), 102, ObjectBounds(3, 1, 37, 18), "Pad", False)
+    p3 = PaneDraw(12, 0, ObjectBounds(0, 22, 40, 20), 103, ObjectBounds(3, 1, 37, 18), "Files", False)
+    chrome = RetainedRegionDraw(1, 1, 1, 0, 0, 100, 44, 0, 0, 0, 0, 0, False, (p1, p2, p3), ground=True)
+    r1 = RetainedRegionDraw(1, 1, 101, 3, 1, 37, 18, 3, 1, 37, 18, 1, True, ())
+    r2 = RetainedRegionDraw(1, 1, 102, 46, 1, 37, 18, 46, 1, 37, 18, 1, True, ())
+    r3 = RetainedRegionDraw(1, 1, 103, 3, 23, 37, 18, 3, 23, 37, 18, 1, True, ())
+    plane = RetainedDrawPlane(True, True, (chrome, r1, r2, r3))
+    accents = build_pane_accents(plane, CONSOLE_APPEARANCE)
+    assert accents.for_pane(chrome, p1, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[0]
+    assert accents.for_pane(chrome, p2, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[1]
+    assert accents.for_pane(chrome, p3, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[2]
+    assert accents.for_region(r1, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[0]
+    assert accents.for_region(r2, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[1]
+    assert accents.for_region(r3, CONSOLE_APPEARANCE) == CONSOLE_PANE_ACCENTS[2]
+
+
+def test_console_pane_curved_frame_partial_paint_equals_full_paint_and_spares_content():
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import (
+        PixelRect,
+        composite_draw_plane_result,
+        repaint_draw_plane_area,
+        retained_plane_layout,
+    )
+    from rich_terminal.retained_scene import ObjectBounds
+    from rich_terminal.retained_view import PaneDraw, RetainedDrawPlane, RetainedRegionDraw
+
+    pygame.font.init()
+    font = pygame.font.Font(None, 18)
+    cell_w, cell_h = 10, 20
+    pane = PaneDraw(
+        1, 0, ObjectBounds(0, 0, 44, 24), 2, ObjectBounds(3, 1, 41, 22), "Pad", True
+    )
+    chrome = RetainedRegionDraw(1, 1, 1, 0, 0, 44, 24, 0, 0, 0, 0, 0, False, (pane,))
+    plane = RetainedDrawPlane(True, True, (chrome,))
+
+    sentinel = (7, 13, 19)
+    full = pygame.Surface((440, 480))
+    partial = pygame.Surface((440, 480))
+    full.fill(sentinel)
+    partial.fill(sentinel)
+
+    composite_draw_plane_result(
+        pygame, full, plane, font, cell_w, cell_h, control_font=font, appearance=CONSOLE_APPEARANCE
+    )
+    layout = retained_plane_layout(
+        pygame, plane, 440, 480, cell_w, cell_h, control_font=font, appearance=CONSOLE_APPEARANCE
+    )
+    for x0, x1 in zip((0, 17, 63, 210, 385, 440), (17, 63, 210, 385, 440)):
+        for y0, y1 in zip((0, 29, 140, 415, 480), (29, 140, 415, 480)):
+            repaint_draw_plane_area(
+                pygame, partial, plane, font, cell_w, cell_h,
+                PixelRect(x0, y0, x1, y1), layout=layout, control_font=font,
+                appearance=CONSOLE_APPEARANCE,
+            )
+    assert pygame.image.tobytes(partial, "RGBA") == pygame.image.tobytes(full, "RGBA")
+    # Content hole (cols 3..44, rows 1..23 -> x 30..440, y 20..460) stays untouched.
+    assert tuple(full.get_at((30, 20)))[:3] == sentinel
+    assert tuple(full.get_at((220, 240)))[:3] == sentinel
+    # Left rail and top cap carry the first Console pane accent (Cyan).
+    assert tuple(full.get_at((3, 80)))[:3] == CONSOLE_PANE_ACCENTS[0].accent
+    assert tuple(full.get_at((420, 4)))[:3] == CONSOLE_PANE_ACCENTS[0].accent
+
+
+def test_console_item_view_uses_two_row_height_when_negotiated_and_fits():
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import composite_draw_plane_result
+    from rich_terminal.retained_scene import ControlState, ObjectBounds
+    from rich_terminal.retained_view import ItemViewDraw, RetainedDrawPlane, RetainedRegionDraw
+    from rich_terminal.semantic_items import (
+        ItemColumn, ItemColumnKind, ItemField, ItemRole, ItemState,
+        ItemViewContent, ItemViewRole, ViewItem,
+    )
+
+    pygame.font.init()
+    font = pygame.font.Font(None, 16)
+    items = (
+        ViewItem(1, 0, 0, 0, ItemState.SELECTED, ItemRole.ITEM, (ItemField("notes.md"), ItemField("Markdown"))),
+        ViewItem(2, 0, 1, 0, ItemState(0), ItemRole.ITEM, (ItemField("example.f"), ItemField("Forth"))),
+    )
+    content = ItemViewContent(
+        1, ItemViewRole.LIST, 0,
+        (ItemColumn(ItemColumnKind.TEXT), ItemColumn(ItemColumnKind.TEXT)),
+        2, 0, 2, items,
+    )
+    draw = ItemViewDraw(1, ControlState.VISIBLE | ControlState.ENABLED, 0, 0, ObjectBounds(0, 0, 24, 6), content)
+    region = RetainedRegionDraw(1, 1, 1, 0, 0, 24, 6, 0, 0, 0, 0, 0, False, (draw,))
+    surface = pygame.Surface((240, 120))
+    result = composite_draw_plane_result(
+        pygame, surface, RetainedDrawPlane(True, True, (region,)), font, 10, 20,
+        control_font=font, appearance=CONSOLE_APPEARANCE,
+    )
+    target = result.hit_entries[-1]
+    # Each item gets 2 cell rows = 40 px!
+    assert target.items[0].area.height == 40
+    assert target.items[1].area.top == 40
+    assert target.items[1].area.height == 40

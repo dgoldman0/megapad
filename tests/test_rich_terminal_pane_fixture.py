@@ -92,7 +92,7 @@ def test_partial_glyph_overlap_is_refused_without_changing_guest_text():
     assert modified.retained.regions[0].draws[0].text == "AB"
 
 
-@pytest.mark.parametrize("appearance_name", ("reference", "flowing"))
+@pytest.mark.parametrize("appearance_name", ("reference", "flowing", "console"))
 def test_real_compositor_preserves_content_pixels_and_pointer_targets(appearance_name):
     pygame = pytest.importorskip("pygame")
     from display import VirtualTerminal

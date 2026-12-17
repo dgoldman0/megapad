@@ -13,7 +13,23 @@ from dataclasses import dataclass, replace
 from itertools import repeat
 
 from . import text_rules
-from .appearance import Appearance, REFERENCE_APPEARANCE, paint_channel
+from .appearance import Appearance, PaneAccent, REFERENCE_APPEARANCE, paint_channel
+from .look_console import (
+    PaneAccentMap,
+    blend_rgb,
+    build_pane_accents,
+    console_grid_role_color,
+    console_item_row_height,
+    console_severity_color,
+    console_task_is_launcher,
+    console_text_theme,
+    is_calendar_grid,
+    paint_apps_icon,
+    paint_console_pane,
+    paint_dot,
+    paint_tracked_text,
+    tracked_text_width,
+)
 from .apt1 import UINT32_MAX, UINT64_MAX
 from .retained_model import ResourceFormat
 from .retained_scene import (
@@ -1654,7 +1670,13 @@ def _draw_checkmark(
     )
 
 
-def _popup_dimensions(font, menu: MenuDraw, metrics: _MenuMetrics) -> tuple[int, int]:
+def _popup_dimensions(
+    font,
+    menu: MenuDraw,
+    metrics: _MenuMetrics,
+    *,
+    appearance: Appearance = REFERENCE_APPEARANCE,
+) -> tuple[int, int]:
     label_width = _text_width(font, menu.label)
     shortcut_width = 0
     height = 2 * metrics.popup_padding
@@ -1665,8 +1687,10 @@ def _popup_dimensions(font, menu: MenuDraw, metrics: _MenuMetrics) -> tuple[int,
         label_width = max(label_width, _text_width(font, entry.label))
         shortcut_width = max(shortcut_width, _text_width(font, entry.shortcut))
         height += metrics.row_height
+    extra = 2 * metrics.popup_padding if (appearance.is_console or appearance.is_print) else 0
     width = (
         2 * metrics.popup_padding
+        + extra
         + metrics.check_column
         + metrics.gap
         + label_width
@@ -1708,8 +1732,9 @@ def _paint_popup(
     hovered: ControlIdentity | None,
     pressed: ControlIdentity | None,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
-    width, height = _popup_dimensions(font, menu, metrics)
+    width, height = _popup_dimensions(font, menu, metrics, appearance=appearance)
     popup = _popup_rect(
         pygame_module,
         anchor,
@@ -1723,7 +1748,20 @@ def _paint_popup(
     if visible_popup.width <= 0 or visible_popup.height <= 0:
         return []
 
-    if appearance.flowing:
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    if console:
+        popup_radius = min(18, max(8, metrics.row_height // 2))
+        paint_channel(
+            pygame_module,
+            surface,
+            popup,
+            appearance.popup_surface,
+            radius=popup_radius,
+            border=accent_triad.accent,
+            border_width=1.5,
+        )
+    elif appearance.flowing:
         _flow_root(pygame_module, surface, popup, appearance,
                    radius=_flow_text_radius(metrics.popup_padding))
     else:
@@ -1778,7 +1816,7 @@ def _paint_popup(
                 _alpha_line(
                     pygame_module,
                     surface,
-                    _SEPARATOR,
+                    appearance.border if console else _SEPARATOR,
                     (separator.left, separator.centery),
                     (separator.right - 1, separator.centery),
                 )
@@ -1809,7 +1847,21 @@ def _paint_popup(
         )
         if fill is None and effectively_enabled:
             fill = _ROW_IDLE
-        if appearance.flowing:
+        console_active = console and effectively_enabled and (
+            bool(entry.state & ControlState.SELECTED)
+            or _matches(identity, hovered)
+            or _matches(identity, pressed)
+        )
+        if console:
+            if console_active:
+                paint_channel(
+                    pygame_module,
+                    surface,
+                    row,
+                    accent_triad.accent,
+                    radius=min(row.height // 2, 16),
+                )
+        elif appearance.flowing:
             if effectively_enabled and (entry.state & ControlState.SELECTED
                     or _matches(identity, hovered) or _matches(identity, pressed)):
                 _flow_pill(pygame_module, surface, row, appearance, selected=True,
@@ -1823,7 +1875,29 @@ def _paint_popup(
                     fill,
                     radius=max(2, metrics.corner_radius - 1),
                 )
-        text_color = _TEXT if effectively_enabled else _DISABLED_TEXT
+        if console:
+            text_color = (
+                appearance.surface if console_active
+                else appearance.text if effectively_enabled
+                else appearance.disabled_text
+            )
+            shortcut_color = (
+                appearance.surface if console_active
+                else appearance.muted_text if effectively_enabled
+                else appearance.disabled_text
+            )
+            check_color = (
+                appearance.surface if console_active
+                else accent_triad.accent if effectively_enabled
+                else appearance.disabled_text
+            )
+        else:
+            text_color = _TEXT if effectively_enabled else _DISABLED_TEXT
+            shortcut_color = _MUTED_TEXT if effectively_enabled else _DISABLED_TEXT
+            check_color = (
+                (appearance.accent if appearance.flowing else _ACCENT)
+                if effectively_enabled else _DISABLED_TEXT
+            )
         prior_clip = surface.get_clip()
         try:
             surface.set_clip(visible_row)
@@ -1833,8 +1907,7 @@ def _paint_popup(
                     surface,
                     row,
                     metrics,
-                    (appearance.accent if appearance.flowing else _ACCENT)
-                    if effectively_enabled else _DISABLED_TEXT,
+                    check_color,
                 )
             _paint_text(
                 pygame_module,
@@ -1855,7 +1928,7 @@ def _paint_popup(
                 surface,
                 font,
                 entry.shortcut,
-                _MUTED_TEXT if effectively_enabled else _DISABLED_TEXT,
+                shortcut_color,
                 right=row.right - metrics.popup_padding,
                 center_y=row.centery,
             )
@@ -1886,6 +1959,7 @@ def _paint_menu_bar(
     hovered: ControlIdentity | None,
     pressed: ControlIdentity | None,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> tuple[list[HitMapEntry], list[_MenuPopup]]:
     anchor = _bounds_rect(
         pygame_module,
@@ -1905,6 +1979,9 @@ def _paint_menu_bar(
         return [], []
 
     metrics = _menu_metrics(font, cell_width, cell_height)
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    console_tracking = max(1, metrics.font_height // 10) if console else 0
     root_enabled = bool(draw.state & ControlState.ENABLED)
     targets: list[HitMapEntry] = [
         ControlSurface(
@@ -1918,7 +1995,9 @@ def _paint_menu_bar(
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(viewport)
-        if appearance.flowing:
+        if console:
+            surface.fill(appearance.surface, visible_anchor)
+        elif appearance.flowing:
             _flow_root(pygame_module, surface, anchor, appearance,
                        radius=_flow_text_radius(metrics.horizontal_padding))
         else:
@@ -1946,12 +2025,18 @@ def _paint_menu_bar(
                 width=1,
             )
 
-        title_height = min(anchor.height, metrics.title_height)
+        title_height = anchor.height if console else min(anchor.height, metrics.title_height)
         title_top = anchor.top + (anchor.height - title_height) // 2
-        title_left = anchor.left + metrics.gap
+        title_left = anchor.left + (0 if console else metrics.gap)
         surface.set_clip(visible_anchor)
         for menu in draw.menus:
-            title_width = _text_width(font, menu.label) + 2 * metrics.horizontal_padding
+            if console:
+                pad_x = max(metrics.horizontal_padding, 10)
+                label_w = tracked_text_width(font, menu.label, console_tracking)
+                title_width = label_w + 2 * pad_x
+            else:
+                pad_x = metrics.horizontal_padding
+                title_width = _text_width(font, menu.label) + 2 * pad_x
             title = _WideRect(
                 title_left,
                 title_top,
@@ -1967,6 +2052,12 @@ def _paint_menu_bar(
             effectively_enabled = root_enabled and bool(
                 menu.state & ControlState.ENABLED
             )
+            is_open = bool(menu.state & ControlState.OPEN)
+            is_hot = effectively_enabled and (
+                bool(menu.state & (ControlState.OPEN | ControlState.SELECTED))
+                or _matches(identity, hovered)
+                or _matches(identity, pressed)
+            )
             fill = _control_surface(
                 identity,
                 menu.state,
@@ -1976,10 +2067,25 @@ def _paint_menu_bar(
             )
             if fill is None and effectively_enabled:
                 fill = _TITLE_IDLE
-            if appearance.flowing:
+            if console:
+                if is_hot and visible_title.width > 0 and visible_title.height > 0:
+                    pill_h = max(1, min(title.height - 4, metrics.font_height + 10))
+                    pill = _WideRect(
+                        title.left + 2,
+                        title.top + (title.height - pill_h) // 2,
+                        max(1, title.width - 4),
+                        pill_h,
+                    )
+                    paint_channel(
+                        pygame_module,
+                        surface,
+                        pill,
+                        blend_rgb(accent_triad.accent, appearance.surface, 0.14),
+                        radius=min(pill.height // 2, 14),
+                    )
+            elif appearance.flowing:
                 material, radius = _flow_button_material(title, metrics)
-                if effectively_enabled and (menu.state & (ControlState.OPEN | ControlState.SELECTED)
-                        or _matches(identity, hovered) or _matches(identity, pressed)):
+                if is_hot:
                     _flow_pill(pygame_module, surface, material, appearance, selected=True,
                                radius=radius)
             else:
@@ -1992,36 +2098,70 @@ def _paint_menu_bar(
                         radius=max(2, metrics.corner_radius - 1),
                     )
             if (
-                menu.state & ControlState.OPEN
+                is_open
                 and visible_title.width > 0
                 and visible_title.height > 0
             ):
-                accent_y = (material.bottom if appearance.flowing else title.bottom) - 1
-                _alpha_line(
-                    pygame_module,
-                    surface,
-                    appearance.accent if appearance.flowing else _ACCENT,
-                    (title.left + metrics.horizontal_padding, accent_y),
-                    (title.right - metrics.horizontal_padding - 1, accent_y),
-                    width=max(1, metrics.font_height // 10),
-                )
+                if console:
+                    bar_rect = _clipped_python_rect(
+                        pygame_module,
+                        title.left + pad_x,
+                        title.bottom - 2,
+                        title.right - pad_x,
+                        title.bottom,
+                        visible_title,
+                    )
+                    if bar_rect is not None:
+                        surface.fill(accent_triad.accent, bar_rect)
+                else:
+                    accent_y = (material.bottom if appearance.flowing else title.bottom) - 1
+                    _alpha_line(
+                        pygame_module,
+                        surface,
+                        appearance.accent if appearance.flowing else _ACCENT,
+                        (title.left + metrics.horizontal_padding, accent_y),
+                        (title.right - metrics.horizontal_padding - 1, accent_y),
+                        width=max(1, metrics.font_height // 10),
+                    )
                 popups.append(
                     _MenuPopup(anchor, viewport, menu, title, metrics, root_enabled)
                 )
-            text_color = _TEXT if effectively_enabled else _DISABLED_TEXT
+            if console:
+                text_color = (
+                    accent_triad.bright if is_hot
+                    else appearance.secondary_text if effectively_enabled
+                    else appearance.disabled_text
+                )
+            else:
+                text_color = _TEXT if effectively_enabled else _DISABLED_TEXT
             if visible_title.width > 0 and visible_title.height > 0:
                 text_clip = surface.get_clip()
                 try:
                     surface.set_clip(visible_title)
-                    _paint_text(
-                        pygame_module,
-                        surface,
-                        font,
-                        menu.label,
-                        text_color,
-                        left=title.left + metrics.horizontal_padding,
-                        center_y=title.centery,
-                    )
+                    if console:
+                        paint_tracked_text(
+                            pygame_module,
+                            surface,
+                            font,
+                            menu.label,
+                            text_color,
+                            left=title.left + pad_x,
+                            right=title.right - pad_x,
+                            center_y=title.centery,
+                            clip=visible_title,
+                            tracking=console_tracking,
+                            uppercase=True,
+                        )
+                    else:
+                        _paint_text(
+                            pygame_module,
+                            surface,
+                            font,
+                            menu.label,
+                            text_color,
+                            left=title.left + metrics.horizontal_padding,
+                            center_y=title.centery,
+                        )
                 finally:
                     surface.set_clip(text_clip)
                 if effectively_enabled:
@@ -2032,7 +2172,7 @@ def _paint_menu_bar(
                             _pixel_rect(visible_title),
                         )
                     )
-            title_left = title.right + metrics.gap
+            title_left = title.right + (2 if console else metrics.gap)
 
     finally:
         surface.set_clip(prior_clip)
@@ -2189,6 +2329,7 @@ def _paint_text_area(
     draw: TextAreaDraw,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint one exact logical text viewport with persistent selection state.
 
@@ -2260,11 +2401,24 @@ def _paint_text_area(
         return _partition_edge(text_left, text_width, slot, columns)
 
     enabled = bool(draw.state & ControlState.ENABLED)
-    text_color = _TEXT if enabled else _DISABLED_TEXT
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    text_theme = (
+        console_text_theme(appearance, accent_triad, TextLook)
+        if console
+        else REFERENCE_TEXT_THEME
+    )
+    text_color = (
+        (appearance.text if enabled else appearance.disabled_text)
+        if console
+        else (_TEXT if enabled else _DISABLED_TEXT)
+    )
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible_anchor)
-        if appearance.flowing:
+        if console:
+            surface.fill(appearance.surface, visible_anchor)
+        elif appearance.flowing:
             _flow_root(pygame_module, surface, anchor, appearance, radius=0,
                        selected=bool(draw.state & ControlState.SELECTED))
         else:
@@ -2281,7 +2435,8 @@ def _paint_text_area(
             )
             if gutter_rect is not None:
                 surface.fill(
-                    appearance.channel if appearance.flowing else _GRID_UNAVAILABLE,
+                    appearance.surface if console
+                    else (appearance.channel if appearance.flowing else _GRID_UNAVAILABLE),
                     gutter_rect,
                 )
             rule_rect = _clipped_python_rect(
@@ -2294,7 +2449,8 @@ def _paint_text_area(
             )
             if rule_rect is not None:
                 surface.fill(
-                    appearance.border if appearance.flowing else _COLLECTION_BORDER,
+                    appearance.rule if console
+                    else (appearance.border if appearance.flowing else _COLLECTION_BORDER),
                     rule_rect,
                 )
         for item in visible_items:
@@ -2318,12 +2474,15 @@ def _paint_text_area(
                     line_label = str(item.row + 1)
                     is_primary_row = primary_item is not None and primary_item.row == item.row
                     gutter_color = (
-                        _DISABLED_TEXT
+                        (appearance.disabled_text if console else _DISABLED_TEXT)
                         if not enabled
                         else (
-                            (appearance.accent if appearance.flowing else _ACCENT[:3])
+                            (
+                                accent_triad.accent if console
+                                else (appearance.accent if appearance.flowing else _ACCENT[:3])
+                            )
                             if is_primary_row
-                            else _MUTED_TEXT
+                            else (appearance.muted_text if console else _MUTED_TEXT)
                         )
                     )
                     label_width = _bounded_text_width(
@@ -2369,7 +2528,12 @@ def _paint_text_area(
                         pygame_module, left, row_top, right, row_bottom, visible_anchor
                     )
                     if selected_rect is not None:
-                        surface.fill(appearance.selection if appearance.flowing else _TEXT_SELECTION, selected_rect)
+                        sel_fill = (
+                            blend_rgb(accent_triad.accent, appearance.surface, 0.24)
+                            if console
+                            else (appearance.selection if appearance.flowing else _TEXT_SELECTION)
+                        )
+                        surface.fill(sel_fill, selected_rect)
                 # A character the viewport edge cuts is not drawn, and a tab
                 # is a renderer-owned blank (APT-1-TEXT Section 6).
                 if first < 0 or last > columns or placed.text == "\t":
@@ -2382,7 +2546,7 @@ def _paint_text_area(
                     if item.runs:
                         meaning = item.meaning_at(placed.start)
                         if meaning is not None:
-                            look = REFERENCE_TEXT_THEME.get(meaning)
+                            look = text_theme.get(meaning)
                     color = text_color
                     if look is not None and look.color is not None and enabled:
                         color = look.color
@@ -2410,12 +2574,12 @@ def _paint_text_area(
                         )
                         if underline is not None:
                             surface.fill(
-                                look.underline if enabled else _DISABLED_TEXT,
+                                look.underline if enabled else (appearance.disabled_text if console else _DISABLED_TEXT),
                                 underline,
                             )
 
         surface.set_clip(visible_anchor)
-        if not appearance.flowing:
+        if not appearance.flowing and not console:
             _paint_clipped_border(
                 pygame_module,
                 surface,
@@ -2444,18 +2608,25 @@ def _paint_text_area(
                 edge = placed.column + shift
             if 0 <= edge <= columns:
                 row_top, row_bottom = row_edges(primary_item.row)
-                caret_x = min(slot_edge(edge), anchor.right - 1)
+                caret_w = 2 if console else 1
+                caret_x = min(slot_edge(edge), anchor.right - caret_w)
                 caret = _clipped_python_rect(
                     pygame_module,
                     caret_x,
                     row_top + (1 if row_bottom - row_top > 2 else 0),
-                    caret_x + 1,
+                    caret_x + caret_w,
                     row_bottom - (1 if row_bottom - row_top > 2 else 0),
                     visible_anchor,
                 )
                 if caret is not None:
-                    surface.fill((appearance.accent if appearance.flowing else _ACCENT[:3])
-                                 if enabled else _DISABLED_TEXT, caret)
+                    caret_color = (
+                        accent_triad.accent if console
+                        else (appearance.accent if appearance.flowing else _ACCENT[:3])
+                    )
+                    surface.fill(
+                        caret_color if enabled else (appearance.disabled_text if console else _DISABLED_TEXT),
+                        caret,
+                    )
         focused = bool(draw.state & ControlState.SELECTED)
         cell_w = max(1, region_rect.width // region.logical_cols)
         cell_h = max(1, region_rect.height // region.logical_rows)
@@ -2468,6 +2639,7 @@ def _paint_text_area(
                 total=content.rows, offset=content.viewport_row,
                 visible=content.viewport_rows, focused=focused,
                 cell_w=cell_w, cell_h=cell_h, appearance=appearance,
+                pane_accent=pane_accent,
             )
         if content.columns > content.viewport_columns and not _has_adjacent_scrollbar(
             region, draw.bounds, ChromeOrientation.HORIZONTAL
@@ -2478,6 +2650,7 @@ def _paint_text_area(
                 total=content.columns, offset=content.viewport_column,
                 visible=content.viewport_columns, focused=focused,
                 cell_w=cell_w, cell_h=cell_h, appearance=appearance,
+                pane_accent=pane_accent,
             )
     finally:
         surface.set_clip(prior_clip)
@@ -2501,6 +2674,7 @@ def _paint_text_grid(
     cell_width: int,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint logical grid spans directly, without materializing a cell matrix."""
 
@@ -2519,12 +2693,17 @@ def _paint_text_grid(
     column_start = content.viewport_column
     column_end = column_start + content.viewport_columns
     enabled = bool(draw.state & ControlState.ENABLED)
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    calendar = console and is_calendar_grid(draw)
     padding = max(2, cell_width // 4)
     tab_advance = max(1, cell_width * 4)
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible_anchor)
-        if appearance.flowing:
+        if console:
+            surface.fill(appearance.surface, visible_anchor)
+        elif appearance.flowing:
             _flow_root(pygame_module, surface, anchor, appearance, radius=0,
                        selected=bool(draw.state & ControlState.SELECTED))
         else:
@@ -2574,22 +2753,83 @@ def _paint_text_grid(
             if visible_item is None:
                 continue
 
-            if item.state & SemanticTextState.UNAVAILABLE:
-                fill = _GRID_UNAVAILABLE
-            elif item.item_key == content.primary_key:
-                fill = _GRID_PRIMARY
-            elif item.role in (
+            primary = item.item_key == content.primary_key
+            unavailable = bool(item.state & SemanticTextState.UNAVAILABLE)
+            is_current = bool(item.state & SemanticTextState.CURRENT)
+            is_header = item.role in (
                 SemanticTextRole.ROW_HEADER,
                 SemanticTextRole.COLUMN_HEADER,
-            ):
-                fill = _GRID_HEADER
-            else:
-                fill = _GRID_CELL
-            if appearance.flowing:
-                item_rect = _WideRect(logical_left, logical_top,
-                                      logical_right - logical_left, logical_bottom - logical_top)
-                primary = item.item_key == content.primary_key
-                unavailable = bool(item.state & SemanticTextState.UNAVAILABLE)
+            )
+            item_w = logical_right - logical_left
+            item_h = logical_bottom - logical_top
+
+            if console:
+                if calendar:
+                    if primary and not unavailable:
+                        pill_h = max(1, min(item_h - 2, max(16, item_h - 4)))
+                        pill_w = max(pill_h, min(item_w - 2, pill_h + 6))
+                        pill = _WideRect(
+                            logical_left + (item_w - pill_w) // 2,
+                            logical_top + (item_h - pill_h) // 2,
+                            pill_w,
+                            pill_h,
+                        )
+                        paint_channel(
+                            pygame_module, surface, pill, accent_triad.accent,
+                            radius=pill.height // 2,
+                        )
+                    elif is_current and not unavailable:
+                        pill_h = max(1, min(item_h - 2, max(16, item_h - 4)))
+                        pill_w = max(pill_h, min(item_w - 2, pill_h + 6))
+                        pill = _WideRect(
+                            logical_left + (item_w - pill_w) // 2,
+                            logical_top + (item_h - pill_h) // 2,
+                            pill_w,
+                            pill_h,
+                        )
+                        paint_channel(
+                            pygame_module, surface, pill, (0, 0, 0, 0),
+                            radius=pill.height // 2,
+                            border=appearance.warning,
+                            border_width=1.5,
+                        )
+                else:
+                    if unavailable:
+                        surface.fill(appearance.surface, visible_item)
+                    elif primary:
+                        surface.fill(
+                            blend_rgb(accent_triad.accent, appearance.surface, 0.16),
+                            visible_item,
+                        )
+                    elif is_header:
+                        surface.fill(appearance.channel, visible_item)
+                    else:
+                        surface.fill(appearance.surface, visible_item)
+                    _paint_clipped_border(
+                        pygame_module,
+                        surface,
+                        accent_triad.accent if (primary and not unavailable) else appearance.rule,
+                        left=logical_left,
+                        top=logical_top,
+                        right=logical_right,
+                        bottom=logical_bottom,
+                        width=2 if (primary and not unavailable) else 1,
+                        clip=visible_anchor,
+                    )
+                    if is_current:
+                        _paint_clipped_border(
+                            pygame_module,
+                            surface,
+                            appearance.warning,
+                            left=logical_left,
+                            top=logical_top,
+                            right=logical_right,
+                            bottom=logical_bottom,
+                            width=2,
+                            clip=visible_anchor,
+                        )
+            elif appearance.flowing:
+                item_rect = _WideRect(logical_left, logical_top, item_w, item_h)
                 if primary and not unavailable:
                     _flow_pill(pygame_module, surface, item_rect, appearance,
                                selected=True, bright=True, radius=_flow_text_radius(padding))
@@ -2597,14 +2837,22 @@ def _paint_text_grid(
                     paint_channel(
                         pygame_module, surface, item_rect,
                         _GRID_UNAVAILABLE if unavailable else appearance.channel
-                        if item.role in (SemanticTextRole.ROW_HEADER, SemanticTextRole.COLUMN_HEADER)
+                        if is_header
                         else appearance.surface,
                         radius=min(3, _flow_text_radius(padding)), border=(*appearance.border, 72),
                     )
-                if item.state & SemanticTextState.CURRENT:
+                if is_current:
                     paint_channel(pygame_module, surface, item_rect, (0, 0, 0, 0),
                                   radius=_flow_text_radius(padding), border=appearance.accent)
             else:
+                if unavailable:
+                    fill = _GRID_UNAVAILABLE
+                elif primary:
+                    fill = _GRID_PRIMARY
+                elif is_header:
+                    fill = _GRID_HEADER
+                else:
+                    fill = _GRID_CELL
                 surface.fill(fill, visible_item)
                 _paint_clipped_border(
                     pygame_module,
@@ -2617,10 +2865,7 @@ def _paint_text_grid(
                     width=1,
                     clip=visible_anchor,
                 )
-                if (
-                    item.item_key == content.primary_key
-                    and item.state & SemanticTextState.UNAVAILABLE
-                ):
+                if primary and unavailable:
                     _paint_clipped_border(
                         pygame_module,
                         surface,
@@ -2632,7 +2877,7 @@ def _paint_text_grid(
                         width=2,
                         clip=visible_anchor,
                     )
-                if item.state & SemanticTextState.CURRENT:
+                if is_current:
                     _paint_clipped_border(
                         pygame_module,
                         surface,
@@ -2645,69 +2890,126 @@ def _paint_text_grid(
                         clip=visible_anchor,
                     )
 
-            text_color = (
-                _DISABLED_TEXT
-                if not enabled or item.state & SemanticTextState.UNAVAILABLE
-                else _GRID_ROLE_TEXT.get(item.role, _TEXT)
-            )
-            if appearance.flowing and enabled and item.item_key == content.primary_key and not unavailable:
-                text_color = appearance.surface
+            if console:
+                if not enabled or unavailable:
+                    text_color = appearance.muted_text if calendar else appearance.disabled_text
+                elif calendar and primary:
+                    text_color = appearance.surface
+                elif calendar and is_current:
+                    text_color = appearance.warning
+                elif calendar and item.role is SemanticTextRole.ROW_HEADER:
+                    text_color = accent_triad.bright
+                elif calendar and item.role is SemanticTextRole.COLUMN_HEADER:
+                    text_color = appearance.muted_text
+                else:
+                    text_color = console_grid_role_color(item.role, appearance, accent_triad)
+            else:
+                text_color = (
+                    _DISABLED_TEXT
+                    if not enabled or unavailable
+                    else _GRID_ROLE_TEXT.get(item.role, _TEXT)
+                )
+                if appearance.flowing and enabled and primary and not unavailable:
+                    text_color = appearance.surface
             text_left = logical_left + padding
             text_right = logical_right - padding
             # Numeric and computed displays use their published role, never
             # parsed text. Other existing cells retain paragraph alignment;
             # an ERROR is explicitly left-aligned in its unchanged slot.
-            right_aligned = item.role in (
-                SemanticTextRole.NUMBER, SemanticTextRole.FORMULA,
-            )
-            if item.role is not SemanticTextRole.ERROR and not right_aligned:
-                right_aligned = (
-                    not item.text.isascii()
-                    or content.direction == text_rules.DIRECTION_RTL
-                ) and text_rules.cached_row(item.text, content.direction, True).rtl
-            if right_aligned:
-                text_left = max(
-                    text_left,
-                    text_right
-                    - _bounded_text_width(
-                        font,
-                        item.text,
-                        text_right - text_left,
-                        tab_advance,
-                        content.direction,
-                    ),
+            if calendar and item.role is not SemanticTextRole.ROW_HEADER:
+                display_text = (
+                    item.text.strip().upper()
+                    if item.role is SemanticTextRole.COLUMN_HEADER and item.text.isascii()
+                    else item.text.strip()
                 )
-            _paint_bounded_text(
-                pygame_module,
-                surface,
-                font,
-                item.text,
-                text_color,
-                visible_item,
-                left=text_left,
-                right=text_right,
-                top=logical_top,
-                bottom=logical_bottom,
-                tab_advance=tab_advance,
-                direction=content.direction,
-            )
-            if item.state & SemanticTextState.MARKED:
-                is_primary_active = (
-                    item.item_key == content.primary_key
-                    and not (item.state & SemanticTextState.UNAVAILABLE)
+                width = _bounded_text_width(
+                    font, display_text, max(0, text_right - text_left), tab_advance, content.direction
                 )
-                mark_color = (
-                    _DISABLED_TEXT
-                    if not enabled or (item.state & SemanticTextState.UNAVAILABLE)
-                    else (
-                        appearance.surface
-                        if appearance.flowing and is_primary_active
-                        else (appearance.accent if appearance.flowing else _ACCENT[:3])
+                centered_left = logical_left + max(0, (item_w - width) // 2)
+                _paint_bounded_text(
+                    pygame_module,
+                    surface,
+                    font,
+                    display_text,
+                    text_color,
+                    visible_item,
+                    left=centered_left,
+                    right=min(logical_right, centered_left + width + 2),
+                    top=logical_top,
+                    bottom=logical_bottom,
+                    tab_advance=tab_advance,
+                    direction=content.direction,
+                )
+            elif calendar and item.role is SemanticTextRole.ROW_HEADER:
+                paint_tracked_text(
+                    pygame_module,
+                    surface,
+                    font,
+                    item.text.strip(),
+                    text_color,
+                    left=text_left,
+                    right=text_right,
+                    center_y=(logical_top + logical_bottom) // 2,
+                    clip=visible_item,
+                    tracking=max(1, cell_width // 5),
+                    uppercase=True,
+                )
+            else:
+                right_aligned = item.role in (
+                    SemanticTextRole.NUMBER, SemanticTextRole.FORMULA,
+                )
+                if item.role is not SemanticTextRole.ERROR and not right_aligned:
+                    right_aligned = (
+                        not item.text.isascii()
+                        or content.direction == text_rules.DIRECTION_RTL
+                    ) and text_rules.cached_row(item.text, content.direction, True).rtl
+                if right_aligned:
+                    text_left = max(
+                        text_left,
+                        text_right
+                        - _bounded_text_width(
+                            font,
+                            item.text,
+                            text_right - text_left,
+                            tab_advance,
+                            content.direction,
+                        ),
                     )
+                _paint_bounded_text(
+                    pygame_module,
+                    surface,
+                    font,
+                    item.text,
+                    text_color,
+                    visible_item,
+                    left=text_left,
+                    right=text_right,
+                    top=logical_top,
+                    bottom=logical_bottom,
+                    tab_advance=tab_advance,
+                    direction=content.direction,
                 )
-                mark_w = max(2, min(6, (logical_right - logical_left) // 3))
+            if item.state & SemanticTextState.MARKED:
+                is_primary_active = primary and not unavailable
+                if console:
+                    mark_color = (
+                        appearance.disabled_text
+                        if not enabled or unavailable
+                        else (appearance.surface if (calendar and is_primary_active) else accent_triad.accent)
+                    )
+                else:
+                    mark_color = (
+                        _DISABLED_TEXT
+                        if not enabled or unavailable
+                        else (
+                            appearance.surface
+                            if appearance.flowing and is_primary_active
+                            else (appearance.accent if appearance.flowing else _ACCENT[:3])
+                        )
+                    )
+                mark_w = max(8 if calendar else 2, min(14 if calendar else 6, item_w // 3))
                 mark_left = (logical_left + logical_right - mark_w) // 2
-                mark_bottom = max(logical_top + 2, logical_bottom - 2)
+                mark_bottom = max(logical_top + 2, logical_bottom - (4 if calendar else 2))
                 mark_rect = _clipped_python_rect(
                     pygame_module,
                     mark_left,
@@ -2720,7 +3022,7 @@ def _paint_text_grid(
                     surface.fill(mark_color, mark_rect)
 
         surface.set_clip(visible_anchor)
-        if not appearance.flowing:
+        if not appearance.flowing and not console:
             _paint_clipped_border(
                 pygame_module,
                 surface,
@@ -2745,6 +3047,7 @@ def _paint_text_grid(
                 total=content.rows, offset=content.viewport_row,
                 visible=content.viewport_rows, focused=focused,
                 cell_w=max(1, cell_width), cell_h=cell_h, appearance=appearance,
+                pane_accent=pane_accent,
             )
         if content.columns > content.viewport_columns and not _has_adjacent_scrollbar(
             region, draw.bounds, ChromeOrientation.HORIZONTAL
@@ -2755,6 +3058,7 @@ def _paint_text_grid(
                 total=content.columns, offset=content.viewport_column,
                 visible=content.viewport_columns, focused=focused,
                 cell_w=max(1, cell_width), cell_h=cell_h, appearance=appearance,
+                pane_accent=pane_accent,
             )
     finally:
         surface.set_clip(prior_clip)
@@ -2782,6 +3086,7 @@ def _paint_item_view(
     draw: ItemViewDraw,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint one item view's viewport, one item per row (a card per item),
     in the monospace font on the root's cell slots (SEMANTIC-CONTENT-1).
@@ -2805,12 +3110,30 @@ def _paint_item_view(
     rows = draw.bounds.cell_rows
     direction = content.direction
     enabled = bool(draw.state & ControlState.ENABLED)
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    text_theme = (
+        console_text_theme(appearance, accent_triad, TextLook)
+        if console
+        else REFERENCE_TEXT_THEME
+    )
     role = content.role
     shown = content.shown_items()
     header = role is not ItemViewRole.CARDS and any(
         column.label for column in content.columns
     )
     cards = role is ItemViewRole.CARDS
+    unit_rows = (
+        1
+        if cards
+        else console_item_row_height(content, rows, header, appearance)
+    )
+    console_dot_rows = (
+        console
+        and not cards
+        and role in (ItemViewRole.LIST, ItemViewRole.TABLE)
+        and slots >= 12
+    )
 
     def slot_edge(slot: int) -> int:
         return _partition_edge(anchor.left, anchor.width, min(max(slot, 0), slots), slots)
@@ -2871,7 +3194,7 @@ def _paint_item_view(
             if item_field is not None and item_field.runs:
                 meaning = item_field.meaning_at(placed.start)
                 if meaning is not None:
-                    char_look = REFERENCE_TEXT_THEME.get(meaning)
+                    char_look = text_theme.get(meaning)
             char_color = color
             if char_look is not None and char_look.color is not None and enabled:
                 char_color = char_look.color
@@ -2886,13 +3209,18 @@ def _paint_item_view(
                     pygame_module, left, bottom - 2, right, bottom - 1, clip
                 )
                 if underline is not None:
-                    surface.fill(char_look.underline if enabled else _DISABLED_TEXT, underline)
+                    surface.fill(
+                        char_look.underline if enabled else (appearance.disabled_text if console else _DISABLED_TEXT),
+                        underline,
+                    )
 
     parts: list[ItemPart] = []
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible_anchor)
-        if appearance.flowing:
+        if console:
+            surface.fill(appearance.surface, visible_anchor)
+        elif appearance.flowing:
             _flow_root(pygame_module, surface, anchor, appearance, radius=0,
                        selected=bool(draw.state & ControlState.SELECTED))
         else:
@@ -2903,9 +3231,17 @@ def _paint_item_view(
             if role is ItemViewRole.TABLE:
                 for index, column in enumerate(content.columns):
                     first = column_starts[index]
+                    if console and console_dot_rows and index == 0 and column_widths[0] > 3:
+                        first += 2
+                    hdr_label = (
+                        column.label.upper()
+                        if console and column.label.isascii()
+                        else column.label
+                    )
                     paint_text(
-                        None, column.label, first, first + column_widths[index], top, bottom,
-                        color=_MUTED_TEXT, end=column.kind is ItemColumnKind.NUMBER,
+                        None, hdr_label, first, column_starts[index] + column_widths[index], top, bottom,
+                        color=appearance.muted_text if console else _MUTED_TEXT,
+                        end=column.kind is ItemColumnKind.NUMBER,
                     )
             else:
                 right = slots
@@ -2913,25 +3249,39 @@ def _paint_item_view(
                     label = content.columns[index].label
                     if not label:
                         continue
-                    width = width_of(label)
+                    hdr_label = label.upper() if console and label.isascii() else label
+                    width = width_of(hdr_label)
                     paint_text(
-                        None, label, max(0, right - width), right, top, bottom,
-                        color=_MUTED_TEXT if enabled else _DISABLED_TEXT, end=True,
+                        None, hdr_label, max(0, right - width), right, top, bottom,
+                        color=(
+                            (appearance.muted_text if enabled else appearance.disabled_text)
+                            if console
+                            else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+                        ),
+                        end=True,
                     )
                     right = max(0, right - width - _ITEM_GAP)
                 if content.columns[0].label:
-                    paint_text(
-                        None, content.columns[0].label, 0, right, top, bottom,
-                        color=_TEXT if enabled else _DISABLED_TEXT,
-                        look=REFERENCE_TEXT_THEME[TextStyle.HEADING],
-                    )
+                    primary_hdr = content.columns[0].label
+                    if console:
+                        paint_text(
+                            None, primary_hdr, 0, right, top, bottom,
+                            color=accent_triad.bright if enabled else appearance.disabled_text,
+                            look=TextLook(accent_triad.bright, bold=True),
+                        )
+                    else:
+                        paint_text(
+                            None, primary_hdr, 0, right, top, bottom,
+                            color=_TEXT if enabled else _DISABLED_TEXT,
+                            look=REFERENCE_TEXT_THEME[TextStyle.HEADING],
+                        )
             line = _clipped_python_rect(
                 pygame_module, anchor.left, bottom - 1, anchor.right, bottom, visible_anchor
             )
             if line is not None:
-                surface.fill(_COLLECTION_BORDER, line)
+                surface.fill(appearance.rule if console else _COLLECTION_BORDER, line)
             row = 1
-        heading = REFERENCE_TEXT_THEME[TextStyle.HEADING]
+        heading = text_theme[TextStyle.HEADING]
         if cards:
             row = -content.viewport_row
         if not shown and content.empty_text:
@@ -2939,7 +3289,11 @@ def _paint_item_view(
             empty_left = 1 if slots > 2 else 0
             empty_right = slots - 1 if slots > 2 else slots
             empty_width = max(1, empty_right - empty_left)
-            empty_color = _MUTED_TEXT if enabled else _DISABLED_TEXT
+            empty_color = (
+                (appearance.muted_text if enabled else appearance.disabled_text)
+                if console
+                else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+            )
             for empty_line in text_rules.cached_lines(
                 content.empty_text, direction, empty_width
             ):
@@ -2956,7 +3310,7 @@ def _paint_item_view(
                 )
                 empty_row += 1
         for item in shown:
-            item_rows = card_row_count(content, item, slots) if cards else 1
+            item_rows = card_row_count(content, item, slots) if cards else unit_rows
             item_row = row
             top, bottom = row_edge(row), row_edge(row + item_rows)
             row += item_rows
@@ -2967,13 +3321,37 @@ def _paint_item_view(
                 continue
             state = item.state
             unavailable = bool(state & ItemState.UNAVAILABLE)
-            color = _DISABLED_TEXT if (not enabled or unavailable) else _TEXT
+            is_selected = bool(state & ItemState.SELECTED)
+            if console:
+                color = (
+                    appearance.disabled_text if (not enabled or unavailable)
+                    else appearance.text
+                )
+            else:
+                color = _DISABLED_TEXT if (not enabled or unavailable) else _TEXT
             # Cards reserve a cell at either edge. Ordinary rows may use every
             # slot, so their selection material must reach the square corners.
             radius = _flow_text_radius(min(slot_edge(1) - anchor.left,
                                           anchor.right - slot_edge(slots - 1))) if cards else 0
-            if state & ItemState.SELECTED:
-                if appearance.flowing:
+            if is_selected:
+                if console:
+                    pad_y = 2 if (bottom - top) >= 24 else (1 if (bottom - top) >= 14 else 0)
+                    pill = _WideRect(
+                        anchor.left + 1,
+                        top + pad_y,
+                        max(1, anchor.width - 2),
+                        max(1, (bottom - top) - 2 * pad_y),
+                    )
+                    paint_channel(
+                        pygame_module,
+                        surface,
+                        pill,
+                        blend_rgb(accent_triad.accent, appearance.surface, 0.14),
+                        radius=min(pill.height // 2, 20),
+                        border=accent_triad.accent,
+                        border_width=1.5,
+                    )
+                elif appearance.flowing:
                     _flow_pill(pygame_module, surface,
                                _WideRect(anchor.left, top, anchor.width, bottom - top),
                                appearance, selected=True, radius=radius)
@@ -2981,11 +3359,27 @@ def _paint_item_view(
                     surface.fill(_TEXT_SELECTION, area)
             if state & ItemState.CURRENT:
                 bar = _clipped_python_rect(
-                    pygame_module, anchor.left, top, anchor.left + 2, bottom, visible_anchor
+                    pygame_module, anchor.left, top + (2 if console else 0),
+                    anchor.left + (3 if console else 2), bottom - (2 if console else 0),
+                    visible_anchor,
                 )
                 if bar is not None:
-                    surface.fill(appearance.accent if appearance.flowing else _ACCENT[:3], bar)
-            if cards and appearance.flowing:
+                    surface.fill(
+                        accent_triad.accent if console
+                        else (appearance.accent if appearance.flowing else _ACCENT[:3]),
+                        bar,
+                    )
+            if cards and console:
+                paint_channel(
+                    pygame_module,
+                    surface,
+                    _WideRect(anchor.left + 1, top + 1, max(1, anchor.width - 2), max(1, bottom - top - 2)),
+                    appearance.channel if not is_selected else blend_rgb(accent_triad.accent, appearance.surface, 0.14),
+                    radius=12,
+                    border=accent_triad.accent if is_selected else appearance.border,
+                    border_width=1.5 if is_selected else 1.0,
+                )
+            elif cards and appearance.flowing:
                 _flow_outline(pygame_module, surface,
                               _WideRect(anchor.left, top, anchor.width, bottom - top), appearance,
                               radius=radius)
@@ -2999,13 +3393,19 @@ def _paint_item_view(
             slot = 1 if cards else 0
             if role in (ItemViewRole.TREE, ItemViewRole.SECTIONS):
                 slot = _ITEM_INDENT * item.depth
-            line_top, line_bottom = top, row_edge(item_row + 1)
+            line_top = top
+            line_bottom = row_edge(item_row + 1) if cards else bottom
             disclosure = None
             if role is ItemViewRole.TREE:
                 if state & ItemState.EXPANDABLE:
                     mark = "\u25be" if state & ItemState.EXPANDED else "\u25b8"
-                    paint_text(None, mark, slot, slot + _ITEM_MARK, line_top, line_bottom,
-                               color=_MUTED_TEXT)
+                    paint_text(
+                        None, mark, slot, slot + _ITEM_MARK, line_top, line_bottom,
+                        color=(
+                            (accent_triad.accent if is_selected else appearance.muted_text)
+                            if console else _MUTED_TEXT
+                        ),
+                    )
                     disclosure = _clipped_python_rect(
                         pygame_module, slot_edge(slot), line_top,
                         slot_edge(slot + _ITEM_MARK), line_bottom, visible_anchor,
@@ -3017,7 +3417,14 @@ def _paint_item_view(
                 size = max(3, min(box_right - box_left, line_bottom - line_top) - 4)
                 box_top = line_top + (line_bottom - line_top - size) // 2
                 box_left += (box_right - box_left - size) // 2
-                if appearance.flowing:
+                if console:
+                    paint_channel(
+                        pygame_module, surface,
+                        _WideRect(box_left, box_top, size, size), appearance.surface,
+                        radius=min(4, size // 3),
+                        border=accent_triad.accent if (state & ItemState.CHECKED) else appearance.border,
+                    )
+                elif appearance.flowing:
                     paint_channel(pygame_module, surface,
                                   _WideRect(box_left, box_top, size, size), appearance.surface,
                                   radius=4, border=color)
@@ -3033,32 +3440,61 @@ def _paint_item_view(
                         box_left + size - 2, box_top + size - 2, visible_anchor,
                     )
                     if inner is not None:
-                        surface.fill((appearance.accent if appearance.flowing else _ACCENT[:3])
-                                     if enabled else _DISABLED_TEXT, inner)
+                        surface.fill(
+                            (accent_triad.accent if console else (appearance.accent if appearance.flowing else _ACCENT[:3]))
+                            if enabled else (appearance.disabled_text if console else _DISABLED_TEXT),
+                            inner,
+                        )
                 if not unavailable:
                     check_box = _clipped_python_rect(
                         pygame_module, slot_edge(slot), line_top,
                         slot_edge(slot + 2), line_bottom, visible_anchor,
                     )
                 slot += _ITEM_CHECK
+            elif console_dot_rows and item.role is ItemRole.ITEM:
+                dot_cx = (slot_edge(slot) + slot_edge(slot + 2)) // 2
+                dot_cy = (line_top + line_bottom) // 2
+                dot_d = 8 if (line_bottom - line_top) >= 24 else 6
+                dot_color = (
+                    appearance.disabled_text if (not enabled or unavailable)
+                    else accent_triad.accent if (is_selected or (state & ItemState.CURRENT))
+                    else accent_triad.mid if (state & ItemState.EXPANDABLE)
+                    else appearance.text
+                )
+                paint_dot(
+                    pygame_module, surface, dot_cx, dot_cy, dot_d, dot_color, area,
+                    glow=is_selected and enabled and not unavailable,
+                )
+                slot += 2
             fields = item.fields
+            row_primary_look = TextLook(bold=True) if (console and is_selected and enabled) else None
             if item.role is ItemRole.SECTION:
-                if appearance.flowing:
+                if console or appearance.flowing:
                     rail_left = slot_edge(min(slots, width_of(fields[0].text) + 2))
                     if rail_left < anchor.right:
-                        _alpha_line(pygame_module, surface, (*appearance.accent, 160),
-                                    (rail_left, (line_top + line_bottom) // 2),
-                                    (anchor.right - 1, (line_top + line_bottom) // 2))
+                        _alpha_line(
+                            pygame_module, surface,
+                            appearance.rule if console else (*appearance.accent, 160),
+                            (rail_left, (line_top + line_bottom) // 2),
+                            (anchor.right - 1, (line_top + line_bottom) // 2),
+                        )
                 paint_text(fields[0], fields[0].text, 0, slots, line_top, line_bottom,
                            color=color, look=heading)
             elif role is ItemViewRole.TABLE:
                 for index, item_field in enumerate(fields):
                     first = max(column_starts[index], slot if index == 0 else 0)
+                    last = column_starts[index] + column_widths[index]
+                    if console and console_dot_rows and index == len(fields) - 1 and last >= slots and last - first > 2:
+                        last = slots - 1
+                    col_color = color
+                    if console and index > 0 and enabled and not unavailable:
+                        col_color = accent_triad.bright if is_selected else appearance.muted_text
                     paint_text(
                         item_field, item_field.text, first,
-                        column_starts[index] + column_widths[index], line_top, line_bottom,
-                        color=color,
+                        last, line_top, line_bottom,
+                        color=col_color,
                         end=content.columns[index].kind is ItemColumnKind.NUMBER,
+                        look=row_primary_look if index == 0 else None,
                     )
             elif cards:
                 checkable = bool(state & ItemState.CHECKABLE)
@@ -3080,21 +3516,32 @@ def _paint_item_view(
                         lines = (text_rules.cached_row(item_field.text, direction, True),)
                     for line in lines:
                         if 0 <= line_row < rows:
-                            paint_layout(item_field, line, first, last, row_edge(line_row),
-                                         row_edge(line_row + 1), color=color)
+                            paint_layout(
+                                item_field, line, first, last, row_edge(line_row),
+                                row_edge(line_row + 1),
+                                color=(
+                                    appearance.muted_text if (console and index > 0 and enabled and not unavailable)
+                                    else color
+                                ),
+                            )
                         line_row += 1
             else:
                 # Later fields sit at the row's end, the last one last.
-                right = slots
+                right = (slots - 1) if (console and console_dot_rows and slots >= 12) else slots
+                sec_color = (
+                    (accent_triad.bright if is_selected else appearance.muted_text)
+                    if console and enabled and not unavailable
+                    else (_MUTED_TEXT if not unavailable else color)
+                )
                 for index in range(len(fields) - 1, 0, -1):
                     item_field = fields[index]
                     width = width_of(item_field.text)
                     paint_text(item_field, item_field.text, max(slot, right - width), right,
-                               line_top, line_bottom, color=_MUTED_TEXT if not unavailable else color,
+                               line_top, line_bottom, color=sec_color,
                                end=True)
                     right = max(slot, right - width - _ITEM_GAP)
                 paint_text(fields[0], fields[0].text, slot, right, line_top, line_bottom,
-                           color=color)
+                           color=color, look=row_primary_look)
             parts.append(
                 ItemPart(
                     item.item_key,
@@ -3106,7 +3553,7 @@ def _paint_item_view(
                 )
             )
         surface.set_clip(visible_anchor)
-        if not appearance.flowing:
+        if not appearance.flowing and not console:
             _paint_clipped_border(
                 pygame_module, surface,
                 _ACCENT[:3] if draw.state & ControlState.SELECTED else _COLLECTION_BORDER,
@@ -3134,6 +3581,7 @@ def _paint_item_view(
                     cell_w=max(1, region_rect.width // region.logical_cols),
                     cell_h=max(1, region_rect.height // region.logical_rows),
                     appearance=appearance,
+                    pane_accent=pane_accent,
                 )
     finally:
         surface.set_clip(prior_clip)
@@ -3162,6 +3610,7 @@ def _paint_document(
     draw: DocumentDraw,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint one document's blocks on the exact rows SEMANTIC-CONTENT-1
     gives, in the monospace font on the root's cell slots.
@@ -3186,8 +3635,24 @@ def _paint_document(
     slots = draw.bounds.cell_cols
     rows = draw.bounds.cell_rows
     enabled = bool(draw.state & ControlState.ENABLED)
-    text_color = _TEXT if enabled else _DISABLED_TEXT
-    heading = REFERENCE_TEXT_THEME[TextStyle.HEADING]
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    text_theme = (
+        console_text_theme(appearance, accent_triad, TextLook)
+        if console
+        else REFERENCE_TEXT_THEME
+    )
+    text_color = (
+        (appearance.text if enabled else appearance.disabled_text)
+        if console
+        else (_TEXT if enabled else _DISABLED_TEXT)
+    )
+    muted_color = appearance.muted_text if console else _MUTED_TEXT
+    disabled_color = appearance.disabled_text if console else _DISABLED_TEXT
+    rule_color = appearance.rule if console else _DOCUMENT_RULE
+    code_fill = appearance.channel if console else _DOCUMENT_CODE
+    surface_fill = appearance.surface if console else _COLLECTION_SURFACE
+    heading = text_theme[TextStyle.HEADING]
     placed = placed_blocks(content, slots)
 
     def slot_edge(slot: int) -> int:
@@ -3233,7 +3698,7 @@ def _paint_document(
             look = base_look
             meaning = block.meaning_at(character.start)
             if meaning is not None:
-                look = REFERENCE_TEXT_THEME.get(meaning, look)
+                look = text_theme.get(meaning, look)
             color = text_color
             if look is not None and look.color is not None and enabled:
                 color = look.color
@@ -3248,7 +3713,7 @@ def _paint_document(
                     pygame_module, left, bottom - 2, right, bottom - 1, clip
                 )
                 if underline is not None:
-                    surface.fill(look.underline if enabled else _DISABLED_TEXT, underline)
+                    surface.fill(look.underline if enabled else disabled_color, underline)
             if meaning is TextStyle.LINK and character.text.strip():
                 links.append(DocumentLink(_pixel_rect(clip), block.block_key, character.start))
 
@@ -3270,7 +3735,7 @@ def _paint_document(
             pygame_module, slot_edge(begin), middle, slot_edge(end), middle + 1, visible_anchor
         )
         if rect is not None:
-            surface.fill(_DOCUMENT_RULE, rect)
+            surface.fill(rule_color, rect)
 
     def paint_mark(text: str, first: int, last: int, row: int, *, end: bool) -> None:
         """Paint a container's mark in its cells, at their end when END."""
@@ -3287,7 +3752,7 @@ def _paint_document(
             left, right = slot_edge(left_slot), slot_edge(left_slot + character.width)
             clip = _clipped_python_rect(pygame_module, left, top, right, bottom, visible_anchor)
             if clip is not None:
-                _paint_cluster(pygame_module, surface, font, character.text, _MUTED_TEXT,
+                _paint_cluster(pygame_module, surface, font, character.text, muted_color,
                                clip, left=left, top=top, bottom=bottom)
 
     prior_clip = surface.get_clip()
@@ -3300,7 +3765,7 @@ def _paint_document(
                 if last > first:
                     rect = area(first, last, row)
                     if rect is not None:
-                        surface.fill(_COLLECTION_SURFACE, rect)
+                        surface.fill(surface_fill, rect)
         for item in placed:
             block = item.block
             if item.top >= rows:
@@ -3341,7 +3806,7 @@ def _paint_document(
                         middle + 1, visible_anchor,
                     )
                     if line is not None:
-                        surface.fill(_DOCUMENT_RULE, line)
+                        surface.fill(rule_color, line)
                 continue
             base_look = None
             if block.kind is BlockKind.HEADING:
@@ -3349,20 +3814,20 @@ def _paint_document(
                 if block.level <= 2:
                     base_look = TextLook(heading.color, bold=True, underline=heading.color)
             elif block.kind is BlockKind.FIGURE:
-                base_look = TextLook(_MUTED_TEXT, italic=True)
+                base_look = TextLook(muted_color, italic=True)
             elif block.kind is BlockKind.PAGE:
-                base_look = TextLook(_MUTED_TEXT)
+                base_look = TextLook(muted_color)
             if block.kind is BlockKind.CODE:
                 for row in range(max(item.content_top, 0),
                                  min(item.content_top + len(item.lines), rows)):
                     rect = area(indent, text_last, row)
                     if rect is not None:
-                        surface.fill(_DOCUMENT_CODE, rect)
+                        surface.fill(code_fill, rect)
             for index, line in enumerate(item.lines):
                 paint_line(block, line, item.text_top + index, indent, text_last, base_look)
                 if block.kind is BlockKind.PAGE:
                     paint_break(line, item.text_top + index, indent, text_last)
-        if not appearance.flowing:
+        if not appearance.flowing and not console:
             _paint_clipped_border(
                 pygame_module, surface,
                 _ACCENT[:3] if draw.state & ControlState.SELECTED else _COLLECTION_BORDER,
@@ -3380,6 +3845,7 @@ def _paint_document(
                     cell_w=max(1, region_rect.width // region.logical_cols),
                     cell_h=max(1, region_rect.height // region.logical_rows),
                     appearance=appearance,
+                    pane_accent=pane_accent,
                 )
     finally:
         surface.set_clip(prior_clip)
@@ -3397,6 +3863,7 @@ def _paint_field_text(
     pygame_module, surface, font, identity, slot, slot_clip, content, *,
     enabled: bool, editing: bool, cell_width: int,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> TextHitTarget | None:
     """Paint a TEXT field's value in SLOT as one TEXT_AREA row at its
     scroll, with its selection and caret while EDITING; an empty value
@@ -3409,14 +3876,19 @@ def _paint_field_text(
     layout = text_rules.cached_row(shown, text_rules.DIRECTION_AUTO, True)
     shift = _text_area_shift(layout, 0 if placeholder else content.scroll, columns)
     low, high = sorted((content.anchor, content.caret))
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
 
     def slot_edge(index: int) -> int:
         return _partition_edge(slot.left, slot.width, index, columns)
 
     if placeholder:
-        color = _DISABLED_TEXT
+        color = appearance.muted_text if console else _DISABLED_TEXT
     else:
-        color = _TEXT if enabled else _DISABLED_TEXT
+        color = (
+            (appearance.text if enabled else appearance.disabled_text)
+            if console else (_TEXT if enabled else _DISABLED_TEXT)
+        )
     for placed in layout.characters:
         first = placed.column + shift
         last = first + placed.width
@@ -3428,8 +3900,11 @@ def _paint_field_text(
             selected = _clipped_python_rect(
                 pygame_module, left, slot.top, right, slot.bottom, slot_clip)
             if selected is not None:
-                surface.fill(appearance.selection if appearance.flowing else _TEXT_SELECTION,
-                             selected)
+                sel_fill = (
+                    blend_rgb(accent_triad.accent, appearance.channel, 0.28)
+                    if console else (appearance.selection if appearance.flowing else _TEXT_SELECTION)
+                )
+                surface.fill(sel_fill, selected)
         # A character the slot's edge cuts is not drawn (APT-1-TEXT Section 6).
         if first < 0 or last > columns or placed.text == "\t":
             continue
@@ -3451,13 +3926,17 @@ def _paint_field_text(
         else:
             edge = placed.column + caret_shift
         if 0 <= edge <= columns:
-            caret_x = min(slot_edge(edge), slot.right - 1)
-            inset = 1 if slot.height > 2 else 0
+            caret_w = 2 if console else 1
+            caret_x = min(slot_edge(edge), slot.right - caret_w)
+            inset = 2 if (console and slot.height > 6) else (1 if slot.height > 2 else 0)
             caret = _clipped_python_rect(
-                pygame_module, caret_x, slot.top + inset, caret_x + 1,
+                pygame_module, caret_x, slot.top + inset, caret_x + caret_w,
                 slot.bottom - inset, slot_clip)
             if caret is not None:
-                surface.fill(appearance.accent if appearance.flowing else _ACCENT[:3], caret)
+                surface.fill(
+                    accent_triad.accent if console else (appearance.accent if appearance.flowing else _ACCENT[:3]),
+                    caret,
+                )
     if not content.is_placeable or not enabled:
         return None
     return TextHitTarget(
@@ -3472,6 +3951,7 @@ def _paint_field(
     pygame_module, surface, font, region, region_rect, draw: FieldDraw,
     cell_width: int, cell_height: int, *, hovered, pressed,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Render committed field values in explicit, independently clipped slots."""
     anchor, visible = _semantic_root_rects(
@@ -3487,10 +3967,15 @@ def _paint_field(
     enabled = bool(draw.state & ControlState.ENABLED)
     writable = enabled and not content.read_only
     selected = bool(draw.state & ControlState.SELECTED)
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible)
-        surface.fill(appearance.surface if appearance.flowing else _COLLECTION_SURFACE, visible)
+        surface.fill(
+            appearance.surface if (console or appearance.flowing) else _COLLECTION_SURFACE,
+            visible,
+        )
         for bounds, text, is_value in (
             (content.label_bounds, draw.label, False),
             (content.value_bounds, content.display_text, True),
@@ -3504,23 +3989,38 @@ def _paint_field(
             if slot_clip.width <= 0 or slot_clip.height <= 0:
                 continue
             surface.set_clip(slot_clip)
-            color = _TEXT if enabled else _DISABLED_TEXT
+            color = (
+                (appearance.text if enabled else appearance.disabled_text)
+                if console else (_TEXT if enabled else _DISABLED_TEXT)
+            )
             if is_value:
                 hot = writable and (selected or identity in (hovered, pressed))
-                background = ((appearance.selection if hot else appearance.channel)
-                              if appearance.flowing else (_TEXT_SELECTION if hot else _GRID_CELL))
-                surface.fill(background, slot_clip)
-                if hot:
-                    _alpha_line(pygame_module, surface,
-                                appearance.accent if appearance.flowing else _ACCENT,
-                                (slot.left, slot.bottom - 1), (slot.right - 1, slot.bottom - 1))
+                if console:
+                    paint_channel(
+                        pygame_module,
+                        surface,
+                        slot,
+                        appearance.channel,
+                        radius=min(slot.height // 2, 12),
+                        border=accent_triad.accent if hot else appearance.border,
+                        border_width=1.5 if hot else 1.0,
+                    )
+                else:
+                    background = ((appearance.selection if hot else appearance.channel)
+                                  if appearance.flowing else (_TEXT_SELECTION if hot else _GRID_CELL))
+                    surface.fill(background, slot_clip)
+                    if hot:
+                        _alpha_line(pygame_module, surface,
+                                    appearance.accent if appearance.flowing else _ACCENT,
+                                    (slot.left, slot.bottom - 1), (slot.right - 1, slot.bottom - 1))
                 if content.read_only and enabled:
-                    color = _MUTED_TEXT
+                    color = appearance.muted_text if console else _MUTED_TEXT
                 if content.kind is FieldKind.TEXT:
                     target = _paint_field_text(
                         pygame_module, surface, font, identity, slot, slot_clip, content,
                         enabled=enabled, editing=selected and writable,
                         cell_width=cell_width, appearance=appearance,
+                        pane_accent=pane_accent,
                     )
                     if target is not None:
                         entries.append(target)
@@ -3531,18 +4031,29 @@ def _paint_field(
                         content.content_revision, content.is_adjustable,
                     ))
             else:
-                color = _MUTED_TEXT if enabled else _DISABLED_TEXT
-            left = slot.left
+                color = (
+                    (appearance.muted_text if enabled else appearance.disabled_text)
+                    if console else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+                )
+            left = slot.left + (4 if console and is_value and slot.width > 12 else 0)
+            right = slot.right - (4 if console and is_value and slot.width > 12 else 0)
             tab_advance = max(1, cell_width * 4)
             if is_value and content.kind is FieldKind.INTEGER:
-                width = _bounded_text_width(font, text, slot.width, tab_advance)
-                if width <= slot.width:
-                    left = slot.right - width
-            _paint_bounded_text(
-                pygame_module, surface, font, text, color, slot_clip,
-                left=left, right=slot.right, top=slot.top, bottom=slot.bottom,
-                tab_advance=tab_advance,
-            )
+                width = _bounded_text_width(font, text, max(0, right - left), tab_advance)
+                if width <= max(0, right - left):
+                    left = right - width
+            if console and not is_value:
+                paint_tracked_text(
+                    pygame_module, surface, font, text, color,
+                    left=left, right=right, center_y=slot.centery,
+                    clip=slot_clip, tracking=1, uppercase=True,
+                )
+            else:
+                _paint_bounded_text(
+                    pygame_module, surface, font, text, color, slot_clip,
+                    left=left, right=right, top=slot.top, bottom=slot.bottom,
+                    tab_advance=tab_advance,
+                )
     finally:
         surface.set_clip(prior_clip)
     return entries
@@ -3563,6 +4074,7 @@ def _paint_dialog(
     pygame_module, surface, font, region, region_rect, draw: DialogDraw,
     cell_width: int, cell_height: int, *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint a dialog's frame and background over its root, its title, and
     its message lines in their slots, one line a row and never rewrapped
@@ -3577,52 +4089,87 @@ def _paint_dialog(
         return []
     content = draw.content
     severity = StatusSeverity(content.severity)
-    accent = _SEVERITY_COLORS[severity]
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    accent = (
+        console_severity_color(severity, appearance, accent_triad)
+        if console else _SEVERITY_COLORS[severity]
+    )
     neutral = severity is StatusSeverity.NEUTRAL
     tab_advance = max(1, cell_width * 4)
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible)
-        if appearance.flowing:
-            surface.fill(appearance.channel if content.notice else appearance.surface, visible)
+        if console:
+            border = accent_triad.accent if neutral else accent
+            paint_channel(
+                pygame_module,
+                surface,
+                anchor,
+                appearance.popup_surface,
+                radius=min(18, max(8, cell_height // 2)),
+                border=border,
+                border_width=1.5,
+            )
         else:
-            surface.fill(_GRID_CELL if content.notice else _COLLECTION_SURFACE, visible)
-        border = ((appearance.border if appearance.flowing else _COLLECTION_BORDER)
-                  if neutral else accent)
-        _paint_clipped_border(
-            pygame_module, surface, border, left=anchor.left, top=anchor.top,
-            right=anchor.right, bottom=anchor.bottom, width=1, clip=visible,
-        )
-        if content.notice and not neutral:
+            if appearance.flowing:
+                surface.fill(appearance.channel if content.notice else appearance.surface, visible)
+            else:
+                surface.fill(_GRID_CELL if content.notice else _COLLECTION_SURFACE, visible)
+            border = ((appearance.border if appearance.flowing else _COLLECTION_BORDER)
+                      if neutral else accent)
+            _paint_clipped_border(
+                pygame_module, surface, border, left=anchor.left, top=anchor.top,
+                right=anchor.right, bottom=anchor.bottom, width=1, clip=visible,
+            )
+        if content.notice and not neutral and not console:
             # A notice marks its meaning on its leading edge as well.
             stripe = _clipped_python_rect(
                 pygame_module, anchor.left, anchor.top, anchor.left + 2, anchor.bottom, visible)
             if stripe is not None:
                 surface.fill(accent, stripe)
         slots = []
+        title_color = (
+            (accent_triad.bright if neutral else accent) if console else _TEXT
+        )
+        body_color = (
+            (appearance.text if neutral or content.notice else accent)
+            if console else (_TEXT if neutral or content.notice else accent)
+        )
         if not content.title_bounds.empty:
-            slots.append((content.title_bounds, (draw.title,), None, _TEXT))
+            slots.append((content.title_bounds, (draw.title,), None, title_color, True))
         if not content.message_bounds.empty:
             slots.append((
                 content.message_bounds,
                 content.lines,
                 content.line_looks if content.has_line_looks else None,
-                _TEXT if neutral or content.notice else accent,
+                body_color,
+                False,
             ))
         has_scrollbar = (
             content.has_scroll
             and content.scroll_total > content.scroll_view
             and not content.message_bounds.empty
         )
-        look_colors = {
-            DialogLineLook.TEXT: _TEXT if neutral or content.notice else accent,
-            DialogLineLook.LABEL: (235, 206, 130),
-            DialogLineLook.VALUE: (148, 224, 240),
-            DialogLineLook.FAULT: _SEVERITY_COLORS[StatusSeverity.ERROR],
-            DialogLineLook.HEADING: _TEXT,
-            DialogLineLook.HINT: _MUTED_TEXT,
-        }
-        for bounds, lines, looks, default_color in slots:
+        if console:
+            look_colors = {
+                DialogLineLook.TEXT: body_color,
+                DialogLineLook.LABEL: appearance.warning,
+                DialogLineLook.VALUE: accent_triad.bright,
+                DialogLineLook.FAULT: appearance.error,
+                DialogLineLook.HEADING: accent_triad.bright,
+                DialogLineLook.HINT: appearance.muted_text,
+            }
+        else:
+            look_colors = {
+                DialogLineLook.TEXT: _TEXT if neutral or content.notice else accent,
+                DialogLineLook.LABEL: (235, 206, 130),
+                DialogLineLook.VALUE: (148, 224, 240),
+                DialogLineLook.FAULT: _SEVERITY_COLORS[StatusSeverity.ERROR],
+                DialogLineLook.HEADING: _TEXT,
+                DialogLineLook.HINT: _MUTED_TEXT,
+            }
+        for bounds, lines, looks, default_color, is_title in slots:
             slot = _WideRect(anchor.left + bounds.x * cell_width,
                              anchor.top + bounds.y * cell_height,
                              bounds.cols * cell_width, bounds.rows * cell_height)
@@ -3633,6 +4180,13 @@ def _paint_dialog(
                 line_rect = _WideRect(slot.left, top, max(0, text_right - slot.left), cell_height)
                 line_clip = _bounded_pygame_rect(pygame_module, line_rect, visible)
                 if line_clip.width <= 0 or line_clip.height <= 0 or not line:
+                    continue
+                if console and is_title:
+                    paint_tracked_text(
+                        pygame_module, surface, font, line, default_color,
+                        left=slot.left, right=text_right, center_y=top + cell_height // 2,
+                        clip=line_clip, tracking=max(1, cell_width // 5), uppercase=True,
+                    )
                     continue
                 look = looks[index] if looks is not None and index < len(looks) else None
                 color = look_colors.get(look, default_color) if look is not None else default_color
@@ -3662,6 +4216,7 @@ def _paint_dialog(
                     cell_w=cell_width,
                     cell_h=cell_height,
                     appearance=appearance,
+                    pane_accent=pane_accent,
                 )
     finally:
         surface.set_clip(prior_clip)
@@ -3675,6 +4230,7 @@ def _paint_button(
     pygame_module, surface, font, region, region_rect, draw: ButtonDraw,
     cell_width: int, cell_height: int, *, hovered, pressed,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Paint a button in its root: a default button filled with the accent,
     a destructive one marked in red, the one with the keyboard ringed, a
@@ -3691,35 +4247,74 @@ def _paint_button(
     enabled = bool(draw.state & ControlState.ENABLED)
     focused = bool(draw.state & ControlState.SELECTED)
     hot = enabled and identity in (hovered, pressed)
-    accent = appearance.accent if appearance.flowing else _ACCENT[:3]
-    if not enabled:
-        fill, text, edge = _GRID_CELL, _DISABLED_TEXT, _COLLECTION_BORDER
-    elif content.default:
-        fill, text, edge = accent, (12, 16, 22), accent
-    elif content.destructive:
-        fill, text, edge = (_TEXT_SELECTION if hot else _BUTTON_SURFACE), _DESTRUCTIVE, _DESTRUCTIVE
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    accent = accent_triad.accent if console else (appearance.accent if appearance.flowing else _ACCENT[:3])
+    if console:
+        if not enabled:
+            fill, text, edge = appearance.surface, appearance.disabled_text, appearance.border
+        elif content.default:
+            fill, text, edge = accent, appearance.surface, accent
+        elif content.destructive:
+            fill = blend_rgb(appearance.error, appearance.surface, 0.18) if hot else appearance.surface
+            text, edge = appearance.error, appearance.error
+        else:
+            fill = blend_rgb(accent, appearance.surface, 0.16) if (hot or focused) else appearance.surface
+            text = appearance.text
+            edge = accent if (hot or focused) else appearance.border
     else:
-        fill = _TEXT_SELECTION if hot else _BUTTON_SURFACE
-        text, edge = _TEXT, (appearance.border if appearance.flowing else _COLLECTION_BORDER)
+        if not enabled:
+            fill, text, edge = _GRID_CELL, _DISABLED_TEXT, _COLLECTION_BORDER
+        elif content.default:
+            fill, text, edge = accent, (12, 16, 22), accent
+        elif content.destructive:
+            fill, text, edge = (_TEXT_SELECTION if hot else _BUTTON_SURFACE), _DESTRUCTIVE, _DESTRUCTIVE
+        else:
+            fill = _TEXT_SELECTION if hot else _BUTTON_SURFACE
+            text, edge = _TEXT, (appearance.border if appearance.flowing else _COLLECTION_BORDER)
     tab_advance = max(1, cell_width * 4)
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible)
-        surface.fill(fill, visible)
-        _paint_clipped_border(
-            pygame_module, surface, accent if focused and enabled else edge,
-            left=anchor.left, top=anchor.top, right=anchor.right, bottom=anchor.bottom,
-            width=2 if focused and enabled else 1, clip=visible,
-        )
+        if console:
+            surface.fill(appearance.surface, visible)
+            pad_y = 2 if anchor.height >= 24 else (1 if anchor.height >= 12 else 0)
+            pill = _WideRect(
+                anchor.left + 1,
+                anchor.top + pad_y,
+                max(1, anchor.width - 2),
+                max(1, anchor.height - 2 * pad_y),
+            )
+            paint_channel(
+                pygame_module,
+                surface,
+                pill,
+                fill,
+                radius=min(pill.height // 2, 22),
+                border=accent if (focused and enabled) else edge,
+                border_width=1.5,
+            )
+        else:
+            surface.fill(fill, visible)
+            _paint_clipped_border(
+                pygame_module, surface, accent if focused and enabled else edge,
+                left=anchor.left, top=anchor.top, right=anchor.right, bottom=anchor.bottom,
+                width=2 if focused and enabled else 1, clip=visible,
+            )
         shortcut_width = 0
         if draw.shortcut:
             shortcut_width = min(anchor.width // 2, _bounded_text_width(
                 font, draw.shortcut, anchor.width, tab_advance))
             shortcut_right = anchor.right - cell_width // 2
             shortcut_left = shortcut_right - shortcut_width
+            sc_color = (
+                (appearance.surface if (content.default and enabled)
+                 else appearance.muted_text if enabled else appearance.disabled_text)
+                if console else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+            )
             _paint_bounded_text(
                 pygame_module, surface, font, draw.shortcut,
-                _MUTED_TEXT if enabled else _DISABLED_TEXT,
+                sc_color,
                 _bounded_pygame_rect(pygame_module, _WideRect(
                     shortcut_left, anchor.top, shortcut_width, anchor.height), visible),
                 left=_label_left(font, draw.shortcut, shortcut_left, shortcut_right,
@@ -3728,13 +4323,25 @@ def _paint_button(
                 tab_advance=tab_advance,
             )
         room = anchor.width - shortcut_width - (cell_width if shortcut_width else 0)
-        _paint_bounded_text(
-            pygame_module, surface, font, draw.label, text, visible,
-            left=_label_left(font, draw.label, anchor.left, anchor.left + room, tab_advance,
-                             center=True),
-            right=anchor.left + room, top=anchor.top, bottom=anchor.bottom,
-            tab_advance=tab_advance,
-        )
+        if console:
+            tracking = max(1, cell_width // 6)
+            lbl_w = tracked_text_width(font, draw.label, tracking)
+            lbl_left = anchor.left + max(4, (room - lbl_w) // 2)
+            paint_tracked_text(
+                pygame_module, surface, font, draw.label, text,
+                left=lbl_left, right=anchor.left + room - 2,
+                center_y=anchor.centery, clip=visible,
+                tracking=tracking, uppercase=True,
+                bold=bool(content.default and enabled),
+            )
+        else:
+            _paint_bounded_text(
+                pygame_module, surface, font, draw.label, text, visible,
+                left=_label_left(font, draw.label, anchor.left, anchor.left + room, tab_advance,
+                                 center=True),
+                right=anchor.left + room, top=anchor.top, bottom=anchor.bottom,
+                tab_advance=tab_advance,
+            )
     finally:
         surface.set_clip(prior_clip)
     rect = _pixel_rect(visible)
@@ -3747,6 +4354,7 @@ def _paint_taskbar(
     pygame_module, surface, font, region, region_rect, draw: TaskBarDraw,
     cell_width: int, cell_height: int, *, hovered, pressed,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accents: PaneAccentMap | None = None,
 ) -> list[HitMapEntry]:
     """Paint task entries in their authored slots; gaps never become targets."""
     anchor, visible_anchor = _semantic_root_rects(
@@ -3759,13 +4367,31 @@ def _paint_taskbar(
         _pixel_rect(visible_anchor),
     )]
     root_enabled = bool(draw.state & ControlState.ENABLED)
+    console = appearance.is_console
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible_anchor)
-        surface.fill(appearance.surface if appearance.flowing else _COLLECTION_SURFACE,
-                     visible_anchor)
+        surface.fill(
+            appearance.surface if (console or appearance.flowing) else _COLLECTION_SURFACE,
+            visible_anchor,
+        )
+        task_ordinal = 0
+        launcher_ordinal = 0
+        rightmost_task_edge = anchor.left
         for task in draw.tasks:
             rect = _bounds_rect(pygame_module, anchor, task.bounds, cell_width, cell_height)
+            rightmost_task_edge = max(rightmost_task_edge, rect.right)
+            is_launcher = console_task_is_launcher(task.kind)
+            if not is_launcher:
+                t_accent = (
+                    pane_accents.for_task(task_ordinal, appearance)
+                    if pane_accents is not None else appearance.pane_accent(task_ordinal)
+                )
+                task_ordinal += 1
+            else:
+                t_accent = appearance.pane_accent(0)
+                is_first_launcher = launcher_ordinal == 0
+                launcher_ordinal += 1
             visible = _bounded_pygame_rect(pygame_module, rect, visible_anchor)
             if visible.width <= 0 or visible.height <= 0:
                 continue
@@ -3774,6 +4400,7 @@ def _paint_taskbar(
             enabled = root_enabled and bool(task.state & ControlState.ENABLED)
             selected = enabled and bool(task.state & ControlState.SELECTED)
             minimized = bool(task.state & ControlState.MINIMIZED)
+            hot = enabled and identity in (hovered, pressed)
             text = task.label + ("  " + task.shortcut if task.shortcut else "")
             advance = max(1, cell_width * 4)
             width = _bounded_text_width(font, text, rect.width, advance)
@@ -3785,7 +4412,72 @@ def _paint_taskbar(
             inset_y = min(2, max(0, (rect.height - _font_height(font, cell_height)) // 2))
             material = _WideRect(rect.left + inset_x, rect.top + inset_y,
                                  rect.width - 2 * inset_x, rect.height - 2 * inset_y)
-            if appearance.flowing:
+            if console:
+                pad_y = 3 if rect.height >= 28 else (1 if rect.height >= 14 else 0)
+                pill = _WideRect(
+                    rect.left + 1,
+                    rect.top + pad_y,
+                    max(1, rect.width - 2),
+                    max(1, rect.height - 2 * pad_y),
+                )
+                pill_r = min(pill.height // 2, 22)
+                if selected:
+                    paint_channel(
+                        pygame_module, surface, pill, t_accent.accent, radius=pill_r,
+                    )
+                    foreground = appearance.surface
+                elif minimized:
+                    if hot:
+                        paint_channel(
+                            pygame_module, surface, pill,
+                            blend_rgb(t_accent.accent, appearance.surface, 0.14),
+                            radius=pill_r, border=appearance.border, border_width=1.5,
+                        )
+                    foreground = appearance.muted_text if enabled else appearance.disabled_text
+                else:
+                    pill_fill = (
+                        blend_rgb(t_accent.accent, appearance.surface, 0.14) if hot
+                        else (0, 0, 0, 0)
+                    )
+                    pill_border = t_accent.accent if hot else appearance.border
+                    paint_channel(
+                        pygame_module, surface, pill, pill_fill,
+                        radius=pill_r, border=pill_border, border_width=1.5,
+                    )
+                    foreground = (
+                        appearance.disabled_text if not enabled
+                        else (appearance.secondary_text if is_launcher else appearance.text)
+                    )
+                mark_space = 0
+                if pill.width >= 36:
+                    dot_x = pill.left + max(10, pill.height // 3)
+                    if is_launcher and is_first_launcher and pill.width >= 48:
+                        icon_sz = max(8, min(14, pill.height - 10))
+                        paint_apps_icon(
+                            pygame_module, surface, pill.left + 8, pill.centery,
+                            icon_sz, foreground, visible,
+                        )
+                        mark_space = icon_sz + 14
+                    elif not is_launcher:
+                        dot_color = (
+                            appearance.disabled_text if not enabled
+                            else (appearance.surface if selected else t_accent.accent)
+                        )
+                        paint_dot(
+                            pygame_module, surface, dot_x, pill.centery,
+                            7 if pill.height >= 24 else 5, dot_color, visible,
+                            hollow=minimized and not selected,
+                        )
+                        mark_space = max(16, dot_x - pill.left + 8)
+                text_left = pill.left + (mark_space if mark_space else max(4, padding))
+                text_right = pill.right - max(4, min(10, pill.width // 10))
+                if text_right > text_left:
+                    _paint_bounded_text(
+                        pygame_module, surface, font, text, foreground, visible,
+                        left=text_left, right=text_right,
+                        top=pill.top, bottom=pill.bottom, tab_advance=advance,
+                    )
+            elif appearance.flowing:
                 bright = selected
                 fill = (appearance.accent if bright else appearance.selection
                         if enabled and identity in (hovered, pressed) else appearance.channel)
@@ -3793,23 +4485,45 @@ def _paint_taskbar(
                               radius=_flow_text_radius(padding - inset_x),
                               border=appearance.accent if selected else appearance.border)
                 foreground = appearance.surface if bright else _TEXT
+                if not enabled:
+                    foreground = _DISABLED_TEXT
+                elif minimized:
+                    foreground = _MUTED_TEXT
+                _paint_bounded_text(
+                    pygame_module, surface, font, text, foreground, visible,
+                    left=rect.left + padding, right=rect.right - padding,
+                    top=rect.top, bottom=rect.bottom, tab_advance=advance,
+                )
             else:
                 fill = _control_surface(identity, task.state, effectively_enabled=enabled,
                                         hovered=hovered, pressed=pressed)
                 _rounded_rect(pygame_module, surface, material,
                               fill or _TITLE_IDLE, radius=0)
                 foreground = _TEXT
-            if not enabled:
-                foreground = _DISABLED_TEXT
-            elif minimized:
-                foreground = _MUTED_TEXT
-            _paint_bounded_text(
-                pygame_module, surface, font, text, foreground, visible,
-                left=rect.left + padding, right=rect.right - padding,
-                top=rect.top, bottom=rect.bottom, tab_advance=advance,
-            )
+                if not enabled:
+                    foreground = _DISABLED_TEXT
+                elif minimized:
+                    foreground = _MUTED_TEXT
+                _paint_bounded_text(
+                    pygame_module, surface, font, text, foreground, visible,
+                    left=rect.left + padding, right=rect.right - padding,
+                    top=rect.top, bottom=rect.bottom, tab_advance=advance,
+                )
             if enabled:
                 entries.append(ControlHitTarget(identity, task.kind, _pixel_rect(visible)))
+        if console and rightmost_task_edge + 12 < anchor.right:
+            surface.set_clip(visible_anchor)
+            rule_y = anchor.centery
+            tail = _clipped_python_rect(
+                pygame_module,
+                rightmost_task_edge + 8,
+                rule_y - 1,
+                anchor.right - 4,
+                rule_y + 1,
+                visible_anchor,
+            )
+            if tail is not None:
+                surface.fill(appearance.rule, tail)
     finally:
         surface.set_clip(prior_clip)
     return entries
@@ -3848,6 +4562,7 @@ def _paint_tabset(
     hovered: ControlIdentity | None,
     pressed: ControlIdentity | None,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> list[HitMapEntry]:
     """Lay out generic tabs: the root surface, then enabled TAB targets."""
 
@@ -3861,14 +4576,17 @@ def _paint_tabset(
     if visible_anchor.width <= 0 or visible_anchor.height <= 0:
         return []
     metrics = _menu_metrics(font, cell_width, cell_height)
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
     tab_advance = max(1, _text_width(font, " ") * 4)
     widths = [
         _tab_width(font, tab, metrics, anchor.width, tab_advance)
         for tab in draw.tabs
     ]
+    tab_gap = max(8, metrics.gap) if console else metrics.gap
     total_width = sum(widths)
     if widths:
-        total_width += metrics.gap * (len(widths) - 1)
+        total_width += tab_gap * (len(widths) - 1)
     natural_layout = total_width <= anchor.width
     root_enabled = bool(draw.state & ControlState.ENABLED)
     targets: list[HitMapEntry] = [
@@ -3882,7 +4600,9 @@ def _paint_tabset(
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(visible_anchor)
-        if appearance.flowing:
+        if console:
+            surface.fill(appearance.surface, visible_anchor)
+        elif appearance.flowing:
             _flow_root(pygame_module, surface, anchor, appearance,
                        radius=_flow_text_radius(metrics.horizontal_padding))
         else:
@@ -3907,7 +4627,7 @@ def _paint_tabset(
                     widths[index],
                     anchor.height,
                 )
-                natural_left = tab_rect.right + metrics.gap
+                natural_left = tab_rect.right + tab_gap
             else:
                 tab_left = _partition_edge(
                     anchor.left,
@@ -3939,6 +4659,10 @@ def _paint_tabset(
             effectively_enabled = root_enabled and bool(
                 tab.state & ControlState.ENABLED
             )
+            is_selected = effectively_enabled and bool(tab.state & ControlState.SELECTED)
+            is_hot = effectively_enabled and (
+                _matches(identity, hovered) or _matches(identity, pressed)
+            )
             fill = _control_surface(
                 identity,
                 tab.state,
@@ -3948,14 +4672,38 @@ def _paint_tabset(
             )
             if fill is None:
                 fill = _TITLE_IDLE if effectively_enabled else _GRID_UNAVAILABLE
-            flowing_selected = (appearance.flowing and effectively_enabled
-                                and bool(tab.state & ControlState.SELECTED))
-            if appearance.flowing:
+            flowing_selected = appearance.flowing and is_selected
+            if console:
+                pill_h = (
+                    min(tab_rect.height - 4, max(metrics.font_height + 10, int(tab_rect.height * 0.78)))
+                    if tab_rect.height >= 20
+                    else max(1, tab_rect.height - 2)
+                )
+                pill_top = tab_rect.top + (tab_rect.height - pill_h) // 2
+                pill = _WideRect(
+                    tab_rect.left + 1, pill_top, max(1, tab_rect.width - 2), pill_h
+                )
+                pill_r = min(pill.height // 2, 18)
+                if is_selected:
+                    paint_channel(
+                        pygame_module, surface, pill, accent_triad.accent, radius=pill_r,
+                    )
+                elif is_hot:
+                    paint_channel(
+                        pygame_module, surface, pill,
+                        blend_rgb(accent_triad.accent, appearance.surface, 0.16),
+                        radius=pill_r, border=accent_triad.accent, border_width=1.5,
+                    )
+                else:
+                    paint_channel(
+                        pygame_module, surface, pill, (0, 0, 0, 0),
+                        radius=pill_r, border=appearance.border, border_width=1.5,
+                    )
+            elif appearance.flowing:
                 material, radius = _flow_button_material(tab_rect, metrics)
                 _flow_pill(
                     pygame_module, surface, material, appearance,
-                    selected=flowing_selected or (effectively_enabled and
-                             (_matches(identity, hovered) or _matches(identity, pressed))),
+                    selected=flowing_selected or is_hot,
                     bright=flowing_selected,
                     radius=radius,
                 )
@@ -3992,8 +4740,25 @@ def _paint_tabset(
                 if tab.shortcut
                 else inner_right
             )
-            text_color = (appearance.surface if flowing_selected
-                          else _TEXT if effectively_enabled else _DISABLED_TEXT)
+            if console:
+                text_color = (
+                    appearance.surface if is_selected
+                    else appearance.text if is_hot
+                    else appearance.secondary_text if effectively_enabled
+                    else appearance.disabled_text
+                )
+                sc_color = (
+                    appearance.surface if is_selected
+                    else appearance.muted_text if effectively_enabled
+                    else appearance.disabled_text
+                )
+            else:
+                text_color = (appearance.surface if flowing_selected
+                              else _TEXT if effectively_enabled else _DISABLED_TEXT)
+                sc_color = (
+                    appearance.surface if flowing_selected
+                    else _MUTED_TEXT if effectively_enabled else _DISABLED_TEXT
+                )
             _paint_bounded_text(
                 pygame_module,
                 surface,
@@ -4013,8 +4778,7 @@ def _paint_tabset(
                     surface,
                     font,
                     tab.shortcut,
-                    appearance.surface if flowing_selected else
-                    _MUTED_TEXT if effectively_enabled else _DISABLED_TEXT,
+                    sc_color,
                     visible_tab,
                     left=shortcut_left,
                     right=inner_right,
@@ -4164,7 +4928,8 @@ def _pane_chrome_rects(outer, content):
 
 
 def _paint_pane(pygame_module, surface, font, region, region_rect, draw, *,
-                appearance: Appearance = REFERENCE_APPEARANCE) -> None:
+                appearance: Appearance = REFERENCE_APPEARANCE,
+                pane_accent: PaneAccent | None = None) -> None:
     """Paint explicit chrome only; CELL and retained content keep their pixels.
 
     Pane focus is committed guest state. This painter creates no input target,
@@ -4177,11 +4942,31 @@ def _paint_pane(pygame_module, surface, font, region, region_rect, draw, *,
     cell_w = region_rect.width // region.logical_cols
     cell_h = region_rect.height // region.logical_rows
     content = _bounds_rect(pygame_module, outer, draw.content_bounds, cell_w, cell_h)
+    bands = _pane_chrome_rects(outer, content)
     prior_clip = surface.get_clip()
     border = (appearance.accent if draw.focused else appearance.border) if appearance.flowing else (
         _ACCENT[:3] if draw.focused else _COLLECTION_BORDER)
     try:
-        for band in _pane_chrome_rects(outer, content):
+        if appearance.is_console:
+            paint_console_pane(
+                pygame_module,
+                surface,
+                font,
+                outer,
+                content,
+                bands,
+                clip,
+                draw,
+                cell_w,
+                cell_h,
+                appearance,
+                pane_accent or appearance.pane_accent(0),
+                wide_rect_cls=_WideRect,
+                bounded_rect_fn=_bounded_pygame_rect,
+                clipped_rect_fn=_clipped_python_rect,
+            )
+            return
+        for band in bands:
             visible = _bounded_pygame_rect(pygame_module, band, clip)
             if visible.width <= 0 or visible.height <= 0:
                 continue
@@ -4216,25 +5001,34 @@ def _paint_pane(pygame_module, surface, font, region, region_rect, draw, *,
 
 
 def _paint_status_field(pygame_module, surface, font, region, region_rect, draw, *,
-                        appearance: Appearance = REFERENCE_APPEARANCE) -> None:
+                        appearance: Appearance = REFERENCE_APPEARANCE,
+                        pane_accent: PaneAccent | None = None) -> None:
     """Paint two explicit text slots without adding padding or input targets."""
     rect, clip = _object_clip(pygame_module, surface, region, region_rect, draw)
     if clip.width <= 0 or clip.height <= 0:
         return
     cell_w = region_rect.width // region.logical_cols
     split = rect.left + draw.label_cols * cell_w
-    colors = {
-        StatusSeverity.NEUTRAL: _TEXT,
-        StatusSeverity.INFO: (143, 199, 245),
-        StatusSeverity.SUCCESS: (132, 246, 218),
-        StatusSeverity.WARNING: (248, 202, 126),
-        StatusSeverity.ERROR: (250, 145, 146),
-    }
-    color = colors[draw.severity]
-    if appearance.flowing:
-        background = appearance.selection if draw.emphasized else appearance.channel
+    console = appearance.is_console
+    accent_triad = pane_accent or appearance.pane_accent(0)
+    if console:
+        color = console_severity_color(draw.severity, appearance, accent_triad)
+        background = appearance.surface
+        label_color = appearance.muted_text
     else:
-        background = _TEXT_SELECTION if draw.emphasized else _COLLECTION_SURFACE
+        colors = {
+            StatusSeverity.NEUTRAL: _TEXT,
+            StatusSeverity.INFO: (143, 199, 245),
+            StatusSeverity.SUCCESS: (132, 246, 218),
+            StatusSeverity.WARNING: (248, 202, 126),
+            StatusSeverity.ERROR: (250, 145, 146),
+        }
+        color = colors[draw.severity]
+        if appearance.flowing:
+            background = appearance.selection if draw.emphasized else appearance.channel
+        else:
+            background = _TEXT_SELECTION if draw.emphasized else _COLLECTION_SURFACE
+        label_color = _MUTED_TEXT
     prior_clip = surface.get_clip()
     try:
         surface.set_clip(clip)
@@ -4242,11 +5036,16 @@ def _paint_status_field(pygame_module, surface, font, region, region_rect, draw,
         # leaves the original geometry intact even when there is no padding.
         surface.fill(background, clip)
         if draw.emphasized:
-            _alpha_line(pygame_module, surface, color,
-                        (rect.left, rect.bottom - 1), (rect.right - 1, rect.bottom - 1))
-        for text, left, right, foreground in (
-            (draw.label, rect.left, split, _MUTED_TEXT),
-            (draw.value, split, rect.right, color),
+            line_h = 2 if console else 1
+            em_rect = _clipped_python_rect(
+                pygame_module, rect.left, rect.bottom - line_h, rect.right, rect.bottom, clip
+            )
+            if em_rect is not None:
+                surface.fill(color if not console else accent_triad.accent, em_rect)
+        text_end = rect.left
+        for is_label, text, left, right, foreground in (
+            (True, draw.label, rect.left, split, label_color),
+            (False, draw.value, split, rect.right, color),
         ):
             inset = max(2, cell_w // 2) if (right - left) > cell_w else 0
             text_right = right - inset
@@ -4257,6 +5056,16 @@ def _paint_status_field(pygame_module, surface, font, region, region_rect, draw,
                 left=left, right=text_right, top=rect.top, bottom=rect.bottom,
                 tab_advance=max(1, cell_w * 4),
             )
+            if text:
+                w = _bounded_text_width(font, text, max(0, text_right - left), max(1, cell_w * 4))
+                text_end = max(text_end, min(text_right, left + w))
+        if console and text_end + 14 < rect.right:
+            rule_y = rect.centery
+            tail = _clipped_python_rect(
+                pygame_module, text_end + 10, rule_y - 1, rect.right - 2, rule_y + 1, clip
+            )
+            if tail is not None:
+                surface.fill(appearance.rule, tail)
     finally:
         surface.set_clip(prior_clip)
 
@@ -4328,6 +5137,7 @@ def _paint_inline_scrollbar(
     cell_w: int,
     cell_h: int,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> None:
     """Paint a slim unobtrusive overlay scrollbar along the inner edge of ANCHOR."""
     if total <= visible or visible <= 0 or anchor.width < 8 or anchor.height < 8:
@@ -4358,10 +5168,15 @@ def _paint_inline_scrollbar(
         thumb = _WideRect(track.left + pos, track.top, length, track.height)
     if track.width <= 0 or track.height <= 0 or thumb.width <= 0 or thumb.height <= 0:
         return
-    track_color = (*appearance.channel, 160) if appearance.flowing else (26, 33, 44, 170)
-    if appearance.flowing:
+    if appearance.is_console:
+        accent_triad = pane_accent or appearance.pane_accent(0)
+        track_color = (*appearance.rule, 200)
+        thumb_color = accent_triad.accent if focused else appearance.border
+    elif appearance.flowing:
+        track_color = (*appearance.channel, 160)
         thumb_color = appearance.accent if focused else appearance.highlight
     else:
+        track_color = (26, 33, 44, 170)
         thumb_color = _ACCENT[:3] if focused else (112, 126, 148)
     radius = min(2, bar // 2)
     prior_clip = surface.get_clip()
@@ -4381,6 +5196,7 @@ def _paint_scrollbar(
     draw: ScrollbarDraw,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> None:
     """Paint one dedicated SCROLLBAR chrome object with opaque backing."""
     rect, clip = _object_clip(pygame_module, surface, region, region_rect, draw)
@@ -4388,11 +5204,18 @@ def _paint_scrollbar(
         return
     cell_w = max(1, region_rect.width // region.logical_cols)
     cell_h = max(1, region_rect.height // region.logical_rows)
-    backing = appearance.surface if appearance.flowing else _COLLECTION_SURFACE
-    track_color = appearance.channel if appearance.flowing else (26, 33, 44)
-    if appearance.flowing:
+    if appearance.is_console:
+        accent_triad = pane_accent or appearance.pane_accent(0)
+        backing = appearance.surface
+        track_color = appearance.rule
+        thumb_color = accent_triad.accent if draw.focused else appearance.border
+    elif appearance.flowing:
+        backing = appearance.surface
+        track_color = appearance.channel
         thumb_color = appearance.accent if draw.focused else appearance.highlight
     else:
+        backing = _COLLECTION_SURFACE
+        track_color = (26, 33, 44)
         thumb_color = _ACCENT[:3] if draw.focused else (112, 126, 148)
     prior_clip = surface.get_clip()
     try:
@@ -4444,16 +5267,22 @@ def _paint_divider(
     draw: DividerDraw,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accent: PaneAccent | None = None,
 ) -> None:
     """Paint one dedicated DIVIDER hairline with opaque surface backing."""
     rect, clip = _object_clip(pygame_module, surface, region, region_rect, draw)
     if clip.width <= 0 or clip.height <= 0:
         return
     cell_h = max(1, region_rect.height // region.logical_rows)
-    backing = appearance.surface if appearance.flowing else _COLLECTION_SURFACE
-    if appearance.flowing:
+    if appearance.is_console:
+        accent_triad = pane_accent or appearance.pane_accent(0)
+        backing = appearance.surface
+        line_color = accent_triad.mid if draw.emphasized else appearance.rule
+    elif appearance.flowing:
+        backing = appearance.surface
         line_color = appearance.accent if draw.emphasized else appearance.border
     else:
+        backing = _COLLECTION_SURFACE
         line_color = _ACCENT[:3] if draw.emphasized else _COLLECTION_BORDER
     prior_clip = surface.get_clip()
     try:
@@ -5470,8 +6299,13 @@ def _paint_draw(
     region_popups: list,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accents: PaneAccentMap | None = None,
 ) -> None:
     """Paint one draw, adding its hit entries and the popups it opens."""
+    region_accent = (
+        pane_accents.for_region(region, appearance)
+        if pane_accents is not None else appearance.pane_accent(0)
+    )
 
     if isinstance(draw, GlyphRunDraw):
         _paint_glyph_run(
@@ -5508,9 +6342,13 @@ def _paint_draw(
             appearance=appearance,
         )
     elif isinstance(draw, PaneDraw):
+        pane_accent = (
+            pane_accents.for_pane(region, draw, appearance)
+            if pane_accents is not None else appearance.pane_accent(0)
+        )
         _paint_pane(
             pygame_module, surface, control_font, region, region_rect, draw,
-            appearance=appearance,
+            appearance=appearance, pane_accent=pane_accent,
         )
     elif isinstance(draw, ReadoutDraw):
         _paint_readout(
@@ -5525,17 +6363,17 @@ def _paint_draw(
     elif isinstance(draw, StatusFieldDraw):
         _paint_status_field(
             pygame_module, surface, font, region, region_rect, draw,
-            appearance=appearance,
+            appearance=appearance, pane_accent=region_accent,
         )
     elif isinstance(draw, ScrollbarDraw):
         _paint_scrollbar(
             pygame_module, surface, region, region_rect, draw,
-            appearance=appearance,
+            appearance=appearance, pane_accent=region_accent,
         )
     elif isinstance(draw, DividerDraw):
         _paint_divider(
             pygame_module, surface, region, region_rect, draw,
-            appearance=appearance,
+            appearance=appearance, pane_accent=region_accent,
         )
     elif isinstance(draw, MeterDraw):
         _paint_meter(
@@ -5591,6 +6429,7 @@ def _paint_draw(
             hovered=hovered,
             pressed=pressed,
             appearance=appearance,
+            pane_accent=region_accent,
         )
         hit_entries.extend(targets)
         region_popups.extend(popups)
@@ -5604,6 +6443,7 @@ def _paint_draw(
                 region_rect,
                 draw,
                 appearance=appearance,
+                pane_accent=region_accent,
             )
         )
     elif isinstance(draw, TextGridDraw):
@@ -5617,6 +6457,7 @@ def _paint_draw(
                 draw,
                 cell_w,
                 appearance=appearance,
+                pane_accent=region_accent,
             )
         )
     elif isinstance(draw, ItemViewDraw):
@@ -5629,6 +6470,7 @@ def _paint_draw(
                 region_rect,
                 draw,
                 appearance=appearance,
+                pane_accent=region_accent,
             )
         )
     elif isinstance(draw, DocumentDraw):
@@ -5641,27 +6483,31 @@ def _paint_draw(
                 region_rect,
                 draw,
                 appearance=appearance,
+                pane_accent=region_accent,
             )
         )
     elif isinstance(draw, FieldDraw):
         hit_entries.extend(_paint_field(
             pygame_module, surface, font, region, region_rect, draw,
             cell_w, cell_h, hovered=hovered, pressed=pressed, appearance=appearance,
+            pane_accent=region_accent,
         ))
     elif isinstance(draw, DialogDraw):
         hit_entries.extend(_paint_dialog(
             pygame_module, surface, control_font, region, region_rect, draw,
-            cell_w, cell_h, appearance=appearance,
+            cell_w, cell_h, appearance=appearance, pane_accent=region_accent,
         ))
     elif isinstance(draw, ButtonDraw):
         hit_entries.extend(_paint_button(
             pygame_module, surface, control_font, region, region_rect, draw,
             cell_w, cell_h, hovered=hovered, pressed=pressed, appearance=appearance,
+            pane_accent=region_accent,
         ))
     elif isinstance(draw, TaskBarDraw):
         hit_entries.extend(_paint_taskbar(
             pygame_module, surface, control_font, region, region_rect, draw,
             cell_w, cell_h, hovered=hovered, pressed=pressed, appearance=appearance,
+            pane_accents=pane_accents,
         ))
     elif isinstance(draw, TabSetDraw):
         hit_entries.extend(
@@ -5677,6 +6523,7 @@ def _paint_draw(
                 hovered=hovered,
                 pressed=pressed,
                 appearance=appearance,
+                pane_accent=region_accent,
             )
         )
     else:  # Legitimate newer kinds remain fail-closed until implemented.
@@ -5825,6 +6672,7 @@ def _paint_region(
     area: PixelRect | None = None,
     *,
     appearance: Appearance = REFERENCE_APPEARANCE,
+    pane_accents: PaneAccentMap | None = None,
 ) -> list[list]:
     """Paint REGION's draws in order, then the popups they opened.
 
@@ -5842,7 +6690,9 @@ def _paint_region(
         if left < right and top < bottom:
             ground_rect = pygame_module.Rect(left, top, right - left, bottom - top)
             surface.fill(
-                appearance.surface if appearance.flowing else _COLLECTION_SURFACE,
+                appearance.surface
+                if (appearance.flowing or appearance.is_console or appearance.is_print)
+                else _COLLECTION_SURFACE,
                 ground_rect,
             )
     popups: list[_MenuPopup] = []
@@ -5871,6 +6721,7 @@ def _paint_region(
             entries,
             popups,
             appearance=appearance,
+            pane_accents=pane_accents,
         )
         owners.extend([len(painted)] * (len(popups) - popups_start))
         if region.inactive_controls and getattr(draw, "control_id", None) in (
@@ -5882,6 +6733,10 @@ def _paint_region(
     # ordinary controls and objects.  Keep both its pixels and item targets
     # here so a later collection cannot cover the popup while its old hits
     # remain active.  Higher regions still paint and occlude afterward.
+    region_accent = (
+        pane_accents.for_region(region, appearance)
+        if pane_accents is not None else appearance.pane_accent(0)
+    )
     for popup, owner in zip(popups, owners):
         prior_clip = surface.get_clip()
         try:
@@ -5902,6 +6757,7 @@ def _paint_region(
                     hovered=hovered,
                     pressed=pressed,
                     appearance=appearance,
+                    pane_accent=region_accent,
                 )
             )
         finally:
@@ -5949,6 +6805,7 @@ def composite_draw_plane_result(
         resource_surfaces,
     )
     series_by_key = {history.key: history.samples for history in plane.series}
+    pane_accents = build_pane_accents(plane, appearance)
     layout = retained_plane_layout(
         pygame_module,
         plane,
@@ -5984,6 +6841,7 @@ def composite_draw_plane_result(
             hovered,
             pressed,
             appearance=appearance,
+            pane_accents=pane_accents,
         )
         record = PaintedRegion(
             planned.key,
@@ -6039,6 +6897,7 @@ def repaint_draw_plane_area(
     pressed = _optional_identity("pressed", pressed)
     image_surfaces = _preflight_image_surfaces(pygame_module, plane, resource_surfaces)
     series_by_key = {history.key: history.samples for history in plane.series}
+    pane_accents = build_pane_accents(plane, appearance)
     glyphs = {}
     painted_draws = {}
     prior_clip = surface.get_clip()
@@ -6065,6 +6924,7 @@ def repaint_draw_plane_area(
                 pressed,
                 area,
                 appearance=appearance,
+                pane_accents=pane_accents,
             ):
                 painted_draws[(planned.key, planned.draws[index].key)] = (
                     entries,
