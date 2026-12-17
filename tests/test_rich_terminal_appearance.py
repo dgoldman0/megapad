@@ -514,3 +514,25 @@ def test_print_pane_ink_header_and_dividers_partial_paint_parity_and_spares_cont
     assert tuple(full.get_at((350, 19)))[:3] == PRINT_APPEARANCE.border
     # Right divider band carries crisp ink line.
     assert tuple(full.get_at((434, 120)))[:3] == PRINT_APPEARANCE.border
+
+
+def test_console_item_row_height_matches_list_stride() -> None:
+    """console_item_row_height matches Akashic list.f _LST-SHOWN-AT on odd viewports."""
+    from types import SimpleNamespace
+    from rich_terminal.look_console import console_item_row_height
+
+    # Odd body (18 total rows with header -> 17 body rows): list.f sends 9 rows at stride 2.
+    adapted = SimpleNamespace(viewport_count=9, shown_items=lambda: [None] * 9)
+    assert console_item_row_height(adapted, 18, True, CONSOLE_APPEARANCE) == 2
+    assert console_item_row_height(adapted, 18, True, PRINT_APPEARANCE) == 2
+    assert console_item_row_height(adapted, 18, True, REFERENCE_APPEARANCE) == 1
+
+    # Non-adapted guest packing 17 rows into 17 body rows stays stride 1.
+    dense = SimpleNamespace(viewport_count=17, shown_items=lambda: [None] * 17)
+    assert console_item_row_height(dense, 18, True, CONSOLE_APPEARANCE) == 1
+
+    # 1-row utility list clamps to stride 1 even when list_row_height=2.
+    tiny = SimpleNamespace(viewport_count=1, shown_items=lambda: [None])
+    assert console_item_row_height(tiny, 1, False, CONSOLE_APPEARANCE) == 1
+    assert console_item_row_height(tiny, 2, True, CONSOLE_APPEARANCE) == 1
+

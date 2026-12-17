@@ -5070,7 +5070,7 @@ def _paint_tabset(
             is_pressed = effectively_enabled and _matches(identity, pressed)
             if console:
                 pill_h = (
-                    min(tab_rect.height - 4, max(metrics.font_height + 10, int(tab_rect.height * 0.78)))
+                    min(tab_rect.height - 4, max(metrics.font_height + 8, 22))
                     if tab_rect.height >= 20
                     else max(1, tab_rect.height - 2)
                 )
@@ -5078,7 +5078,7 @@ def _paint_tabset(
                 pill = _WideRect(
                     tab_rect.left + 1, pill_top, max(1, tab_rect.width - 2), pill_h
                 )
-                pill_r = min(pill.height // 2, 18)
+                pill_r = min(pill.height // 2, 14)
                 if is_selected:
                     paint_channel(
                         pygame_module, surface, pill, accent_triad.accent, radius=pill_r,
@@ -5526,7 +5526,7 @@ def _paint_status_field(pygame_module, surface, font, region, region_rect, draw,
         if console and text_end + 14 < rect.right:
             rule_y = rect.centery
             tail = _clipped_python_rect(
-                pygame_module, text_end + 10, rule_y - 1, rect.right - 2, rule_y + 1, clip
+                pygame_module, text_end + 10, rule_y, rect.right - 2, rule_y + 1, clip
             )
             if tail is not None:
                 surface.fill(appearance.rule, tail)

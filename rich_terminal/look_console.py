@@ -358,9 +358,9 @@ def paint_console_pane(
     has_console_rail = left_w >= 8 and top_h >= 6
     rail_w = max(5, min(8, left_w // 3))
     bar_h = 2
-    cap_h = min(8, max(5, top_h // 2))
+    cap_h = min(6, max(4, top_h // 3))
     cap_w = min(64, max(24, outer.width // 8))
-    bar_y = outer.top + max(2, (cap_h - bar_h) // 2)
+    bar_y = outer.top + max(1, (cap_h - bar_h) // 2)
 
     # Choose the elbow radius so the inner curve stays completely clear of content.
     max_r = min(44, max(12, min(outer.width // 3, outer.height // 3)))
@@ -607,16 +607,19 @@ def console_task_is_launcher(kind: ControlKind) -> bool:
 
 
 def console_item_row_height(content, total_rows: int, has_header: bool, appearance: Appearance) -> int:
-    """Return 2 when the guest negotiated list_row_height=2 and all rows fit, else 1."""
+    """Return negotiated list_row_height when rows fit its stride (matching list.f), else 1."""
     desired = appearance.layout_metrics.list_row_height
     if desired <= 1:
         return 1
     body_rows = max(1, total_rows - (1 if has_header else 0))
+    stride = min(desired, body_rows)
+    if stride <= 1:
+        return 1
     count = content.viewport_count if content.viewport_count > 0 else len(content.shown_items())
     if count <= 0:
-        return min(desired, body_rows)
-    if count * desired <= body_rows:
-        return desired
+        return stride
+    if (count - 1) * stride < body_rows:
+        return stride
     return 1
 
 
