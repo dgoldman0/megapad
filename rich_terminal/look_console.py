@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from .appearance import Appearance, PaneAccent, paint_channel
 from .retained_scene import ControlKind, StatusSeverity
-from .retained_view import PaneDraw, RetainedDrawPlane, TextGridDraw
+from .retained_view import PaneDraw, RetainedDrawPlane, TaskBarDraw, TextGridDraw
 from .semantic_content import SemanticTextRole, SemanticTextState, TextStyle
 
 _ATLAS_SCALE = 4
@@ -28,12 +28,28 @@ _DOT_CACHE: OrderedDict[tuple, object] = OrderedDict()
 
 
 @dataclass(frozen=True, slots=True)
+class PaneHeaderInfo:
+    """Host-derived pane chrome context for one pane content region."""
+
+    title: str
+    focused: bool
+    has_top_inset: bool
+    has_left_rail: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PaneAccentMap:
-    """Deterministic per-pane and per-region accents for one retained plane."""
+    """Deterministic per-pane and per-region accents and headers for one plane."""
 
     by_pane: dict[tuple[int, int, int, int], PaneAccent]
     by_region: dict[tuple[int, int, int], PaneAccent]
     pane_order: tuple[PaneAccent, ...]
+    headers_by_region: dict[tuple[int, int, int], PaneHeaderInfo] = None  # type: ignore[assignment]
+    taskbar_band: tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if self.headers_by_region is None:
+            object.__setattr__(self, "headers_by_region", {})
 
     def for_pane(self, region, draw: PaneDraw, appearance: Appearance) -> PaneAccent:
         key = (region.owner_id, region.owner_generation, region.region_id, draw.object_id)
@@ -45,37 +61,54 @@ class PaneAccentMap:
         found = self.by_region.get(key)
         return found if found is not None else appearance.pane_accent(0)
 
+    def header_for_region(self, region) -> PaneHeaderInfo | None:
+        key = (region.owner_id, region.owner_generation, region.region_id)
+        return self.headers_by_region.get(key)
+
     def for_task(self, task_index: int, appearance: Appearance) -> PaneAccent:
         if 0 <= task_index < len(self.pane_order):
             return self.pane_order[task_index]
         return appearance.pane_accent(task_index)
 
 
-_EMPTY_ACCENTS = PaneAccentMap({}, {}, ())
+_EMPTY_ACCENTS = PaneAccentMap({}, {}, (), {}, None)
 
 
 def build_pane_accents(
     plane: RetainedDrawPlane | None,
     appearance: Appearance,
 ) -> PaneAccentMap:
-    """Assign console hues strictly by pane order, never inspecting titles."""
-    if plane is None or not appearance.is_console:
+    """Assign console hues strictly by pane order and capture pane headers/taskbar band."""
+    if plane is None or not (appearance.is_console or appearance.is_print):
         return _EMPTY_ACCENTS
     by_pane: dict[tuple[int, int, int, int], PaneAccent] = {}
     by_region: dict[tuple[int, int, int], PaneAccent] = {}
+    headers: dict[tuple[int, int, int], PaneHeaderInfo] = {}
     order: list[PaneAccent] = []
+    taskbar_band: tuple[int, int] | None = None
     pane_index = 0
     for region in plane.regions:
         for draw in region.draws:
-            if not isinstance(draw, PaneDraw):
-                continue
-            accent = appearance.pane_accent(pane_index)
-            pane_index += 1
-            order.append(accent)
-            by_pane[(region.owner_id, region.owner_generation, region.region_id, draw.object_id)] = accent
-            if draw.content_region_id > 0:
-                by_region[(region.owner_id, region.owner_generation, draw.content_region_id)] = accent
-    return PaneAccentMap(by_pane, by_region, tuple(order))
+            if isinstance(draw, TaskBarDraw) and taskbar_band is None:
+                taskbar_band = (
+                    region.logical_y + draw.bounds.cell_y,
+                    draw.bounds.cell_rows,
+                )
+            elif isinstance(draw, PaneDraw):
+                accent = appearance.pane_accent(pane_index)
+                pane_index += 1
+                order.append(accent)
+                by_pane[(region.owner_id, region.owner_generation, region.region_id, draw.object_id)] = accent
+                if draw.content_region_id > 0:
+                    rkey = (region.owner_id, region.owner_generation, draw.content_region_id)
+                    by_region[rkey] = accent
+                    headers[rkey] = PaneHeaderInfo(
+                        title=draw.title,
+                        focused=bool(draw.focused),
+                        has_top_inset=draw.content_bounds.cell_y > 0,
+                        has_left_rail=draw.content_bounds.cell_x >= 2,
+                    )
+    return PaneAccentMap(by_pane, by_region, tuple(order), headers, taskbar_band)
 
 
 def blend_rgb(
@@ -268,14 +301,22 @@ def tracked_ascii_text(text: str) -> bool:
     return bool(text) and text.isascii()
 
 
-def tracked_text_width(font, text: str, tracking: int) -> int:
+def tracked_text_width(font, text: str, tracking: int, *, bold: bool = False) -> int:
     if not text:
         return 0
-    if not tracked_ascii_text(text) or tracking <= 0:
-        return font.size(text)[0]
-    upper = text.upper()
-    total = sum(font.size(ch)[0] for ch in upper)
-    return total + tracking * max(0, len(upper) - 1)
+    styled = bold and callable(getattr(font, "set_bold", None))
+    prior_bold = font.get_bold() if styled else False
+    if styled:
+        font.set_bold(True)
+    try:
+        if not tracked_ascii_text(text) or tracking <= 0:
+            return font.size(text)[0]
+        upper = text.upper()
+        total = sum(font.size(ch)[0] for ch in upper)
+        return total + tracking * max(0, len(upper) - 1)
+    finally:
+        if styled:
+            font.set_bold(prior_bold)
 
 
 def paint_tracked_text(
@@ -355,18 +396,23 @@ def paint_console_pane(
     mid = pane_accent.mid
     focused = bool(draw.focused)
 
-    has_console_rail = left_w >= 8 and top_h >= 6
+    has_console_rail = left_w >= 8
     rail_w = max(5, min(8, left_w // 3))
     bar_h = 2
-    cap_h = min(6, max(4, top_h // 3))
+    cap_h = 6 if top_h == 0 else min(6, max(4, top_h // 3))
     cap_w = min(64, max(24, outer.width // 8))
-    bar_y = outer.top + max(1, (cap_h - bar_h) // 2)
+    bar_y = outer.top + (2 if top_h == 0 else max(1, (cap_h - bar_h) // 2))
 
     # Choose the elbow radius so the inner curve stays completely clear of content.
+    # When top_h == 0 (integrated header in row 0), radius == left_w seats the
+    # quarter-arc cleanly inside the left rail band so its top meets MenuBarDraw
+    # seamlessly at (content.left, bar_y).
     max_r = min(44, max(12, min(outer.width // 3, outer.height // 3)))
     if has_console_rail:
-        radius = min(max_r, left_w + top_h - max(rail_w, bar_h) - 2)
-        radius = max(12, radius)
+        if top_h == 0:
+            radius = max(12, min(max_r, left_w))
+        else:
+            radius = max(12, min(max_r, left_w + top_h - max(rail_w, bar_h) - 2))
     else:
         radius = 0
 
@@ -623,8 +669,36 @@ def console_item_row_height(content, total_rows: int, has_header: bool, appearan
     return 1
 
 
+def paint_chevron(
+    pygame_module,
+    surface,
+    cx: int,
+    cy: int,
+    size: int,
+    expanded: bool,
+    color: tuple[int, int, int],
+    clip,
+) -> None:
+    """Paint a crisp vector disclosure chevron (> or v) inside CLIP."""
+    if clip.width <= 0 or clip.height <= 0 or size < 4:
+        return
+    half = max(2, size // 2)
+    quarter = max(1, half // 2)
+    if expanded:
+        pts = [(cx - half, cy - quarter), (cx, cy + quarter + 1), (cx + half, cy - quarter)]
+    else:
+        pts = [(cx - quarter, cy - half), (cx + quarter + 1, cy), (cx - quarter, cy + half)]
+    prior = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        pygame_module.draw.lines(surface, color, False, pts, max(1, min(2, size // 5)))
+    finally:
+        surface.set_clip(prior)
+
+
 __all__ = [
     "PaneAccentMap",
+    "PaneHeaderInfo",
     "blend_rgb",
     "blit_clipped_tile",
     "build_pane_accents",
@@ -635,6 +709,7 @@ __all__ = [
     "console_text_theme",
     "is_calendar_grid",
     "paint_apps_icon",
+    "paint_chevron",
     "paint_console_pane",
     "paint_dot",
     "paint_tracked_text",

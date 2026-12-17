@@ -2585,7 +2585,7 @@ def _frame_damage(
     whole: list[tuple[int, int, int, int]] = []
     if plane is not None:
         old_plane = previous.plane
-        if previous.appearance.is_console and (
+        if (previous.appearance.is_console or previous.appearance.is_print) and (
             build_pane_accents(old_plane, previous.appearance)
             != build_pane_accents(plane, previous.appearance)
         ):

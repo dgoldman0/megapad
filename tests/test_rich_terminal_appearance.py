@@ -512,8 +512,9 @@ def test_print_pane_ink_header_and_dividers_partial_paint_parity_and_spares_cont
     # Top band carries paper ground to the right of the ink title block, and ink bottom rule.
     assert tuple(full.get_at((350, 8)))[:3] == PRINT_APPEARANCE.surface
     assert tuple(full.get_at((350, 19)))[:3] == PRINT_APPEARANCE.border
-    # Right divider band carries crisp ink line.
-    assert tuple(full.get_at((434, 120)))[:3] == PRINT_APPEARANCE.border
+    # Right divider band carries crisp ink line flush at outer.right - 2.
+    assert tuple(full.get_at((434, 120)))[:3] == PRINT_APPEARANCE.surface
+    assert tuple(full.get_at((438, 120)))[:3] == PRINT_APPEARANCE.border
 
 
 def test_console_item_row_height_matches_list_stride() -> None:
@@ -535,4 +536,61 @@ def test_console_item_row_height_matches_list_stride() -> None:
     tiny = SimpleNamespace(viewport_count=1, shown_items=lambda: [None])
     assert console_item_row_height(tiny, 1, False, CONSOLE_APPEARANCE) == 1
     assert console_item_row_height(tiny, 2, True, CONSOLE_APPEARANCE) == 1
+
+
+def test_inline_pane_header_on_lower_row_pane_and_closed_selected_menu() -> None:
+    """Bottom-row panes (clip_y > 0) render inline MenuBar headers in Print and Console,
+    and closed ControlState.SELECTED menus stay plain (only OPEN/pressed invert)."""
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import composite_draw_plane_result
+    from rich_terminal.retained_scene import ControlKind, ControlState, ObjectBounds
+    from rich_terminal.retained_view import (
+        MenuBarDraw,
+        MenuDraw,
+        PaneDraw,
+        RetainedDrawPlane,
+        RetainedRegionDraw,
+    )
+
+    pygame.font.init()
+    font = pygame.font.Font(None, 16)
+    cell_w, cell_h = 10, 20
+    pane = PaneDraw(
+        10, 0, ObjectBounds(0, 20, 50, 18), 2, ObjectBounds(0, 0, 49, 18), "Grid", False
+    )
+    chrome_region = RetainedRegionDraw(
+        1, 1, 1, 0, 0, 50, 40, 0, 0, 0, 0, -3, False, (pane,),
+    )
+    menubar = MenuBarDraw(
+        control_id=100,
+        state=ControlState.VISIBLE | ControlState.ENABLED,
+        order=0,
+        z_order=0,
+        bounds=ObjectBounds(0, 20, 49, 2),
+        menus=(
+            MenuDraw(
+                control_id=101,
+                state=ControlState.VISIBLE | ControlState.ENABLED | ControlState.SELECTED,
+                order=0,
+                label="File",
+                entries=(),
+            ),
+        ),
+    )
+    content_region = RetainedRegionDraw(
+        1, 1, 2, 0, 0, 50, 40, 0, 20, 49, 18, 0, True, (menubar,), ground=True,
+    )
+    plane = RetainedDrawPlane(True, True, (chrome_region, content_region))
+    surf = pygame.Surface((500, 800))
+    surf.fill(PRINT_APPEARANCE.surface)
+    res = composite_draw_plane_result(
+        pygame, surf, plane, font, cell_w, cell_h, control_font=font, appearance=PRINT_APPEARANCE
+    )
+    # Inline ink title block at (x=6, y=405) on the lower-row pane (row 20 -> y=400).
+    assert tuple(surf.get_at((6, 405)))[:3] == PRINT_APPEARANCE.border
+    # Closed ControlState.SELECTED "File" menu starts past the ink block and stays on paper ground.
+    file_target = next(e for e in res.hit_entries if getattr(e, "kind", None) is ControlKind.MENU)
+    assert file_target.rect.left > 40
+    assert tuple(surf.get_at((file_target.rect.left + 2, file_target.rect.top + 2)))[:3] == PRINT_APPEARANCE.surface
+
 

@@ -156,20 +156,22 @@ def paint_print_pane(
                     if styled:
                         font.set_bold(prior_bold)
 
-        # Right divider band: crisp 2px ink rule separating adjacent pane columns.
+        # Right divider band: crisp 2px ink rule flush at the pane's right edge
+        # so the adjacent pane's title block sits directly against it with zero gutter.
         if right_w > 0 and band.left == content.right:
             rule_w = 2 if right_w >= 4 else 1
-            cx = band.left + (band.width - rule_w) // 2
+            cx = outer.right - rule_w
             line = clipped_rect_fn(
                 pygame_module, cx, band.top, cx + rule_w, band.bottom, visible
             )
             if line is not None:
                 surface.fill(ink, line)
 
-        # Bottom divider band: crisp 2px ink rule separating adjacent pane rows.
+        # Bottom divider band: crisp 2px ink rule flush at the pane's bottom edge
+        # so the next pane row starts directly below it with zero dead strip.
         if bottom_h > 0 and band.top == content.bottom:
             rule_h = 2 if bottom_h >= 4 else 1
-            cy = band.top + (band.height - rule_h) // 2
+            cy = outer.bottom - rule_h
             line = clipped_rect_fn(
                 pygame_module, band.left, cy, band.right, cy + rule_h, visible
             )
@@ -177,7 +179,79 @@ def paint_print_pane(
                 surface.fill(ink, line)
 
 
+def paint_folder_icon(
+    pygame_module,
+    surface,
+    left: int,
+    cy: int,
+    size: int,
+    color: tuple[int, int, int],
+    clip,
+) -> None:
+    """Paint a crisp outline folder icon matching print-desk.html."""
+    if clip.width <= 0 or clip.height <= 0 or size < 8:
+        return
+    w = size
+    h = max(6, int(round(size * 0.78)))
+    top = cy - h // 2
+    tab_w = max(4, w * 2 // 5)
+    tab_h = max(2, h // 4)
+    pts = [
+        (left, top),
+        (left + tab_w, top),
+        (left + tab_w + tab_h, top + tab_h),
+        (left + w - 1, top + tab_h),
+        (left + w - 1, top + h - 1),
+        (left, top + h - 1),
+    ]
+    prior = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        pygame_module.draw.polygon(surface, color, pts, width=max(1, min(2, size // 9)))
+    finally:
+        surface.set_clip(prior)
+
+
+def paint_file_icon(
+    pygame_module,
+    surface,
+    left: int,
+    cy: int,
+    size: int,
+    color: tuple[int, int, int],
+    clip,
+) -> None:
+    """Paint a crisp folded-corner outline document icon matching print-desk.html."""
+    if clip.width <= 0 or clip.height <= 0 or size < 8:
+        return
+    h = size
+    w = max(6, int(round(size * 0.78)))
+    x0 = left + (size - w) // 2
+    y0 = cy - h // 2
+    fold = max(3, w // 3)
+    x1 = x0 + w - 1
+    y1 = y0 + h - 1
+    stroke = max(1, min(2, size // 9))
+    outline = [
+        (x0, y0),
+        (x1 - fold, y0),
+        (x1, y0 + fold),
+        (x1, y1),
+        (x0, y1),
+    ]
+    crease = [(x1 - fold, y0), (x1 - fold, y0 + fold), (x1, y0 + fold)]
+    prior = surface.get_clip()
+    try:
+        surface.set_clip(clip)
+        pygame_module.draw.polygon(surface, color, outline, width=stroke)
+        pygame_module.draw.lines(surface, color, False, crease, stroke)
+    finally:
+        surface.set_clip(prior)
+
+
 __all__ = [
+    "paint_file_icon",
+    "paint_folder_icon",
     "paint_print_pane",
     "print_grid_role_color",
     "print_selection_tint",
