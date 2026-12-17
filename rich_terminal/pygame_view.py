@@ -4565,6 +4565,12 @@ def _paint_field(
             appearance.surface if (console or is_print or appearance.flowing) else _COLLECTION_SURFACE,
             visible,
         )
+        if (console or is_print) and content.read_only:
+            bar_rule = _clipped_python_rect(
+                pygame_module, anchor.left, anchor.bottom - 1, anchor.right, anchor.bottom, visible
+            )
+            if bar_rule is not None:
+                surface.fill(appearance.rule, bar_rule)
         for bounds, text, is_value in (
             (content.label_bounds, draw.label, False),
             (content.value_bounds, content.display_text, True),
@@ -4585,28 +4591,30 @@ def _paint_field(
             if is_value:
                 hot = writable and (selected or identity in (hovered, pressed))
                 if console:
-                    paint_channel(
-                        pygame_module,
-                        surface,
-                        slot,
-                        appearance.channel,
-                        radius=min(slot.height // 2, 12),
-                        border=accent_triad.accent if hot else appearance.border,
-                        border_width=1.5 if hot else 1.0,
-                    )
+                    if not content.read_only:
+                        paint_channel(
+                            pygame_module,
+                            surface,
+                            slot,
+                            appearance.channel,
+                            radius=min(slot.height // 2, 12),
+                            border=accent_triad.accent if hot else appearance.border,
+                            border_width=1.5 if hot else 1.0,
+                        )
                 elif is_print:
-                    surface.fill((243, 243, 238) if writable else appearance.channel, slot_clip)
-                    _paint_clipped_border(
-                        pygame_module,
-                        surface,
-                        appearance.accent if hot else appearance.border,
-                        left=slot.left,
-                        top=slot.top,
-                        right=slot.right,
-                        bottom=slot.bottom,
-                        width=2 if hot else 1,
-                        clip=slot_clip,
-                    )
+                    if not content.read_only:
+                        surface.fill((243, 243, 238) if writable else appearance.channel, slot_clip)
+                        _paint_clipped_border(
+                            pygame_module,
+                            surface,
+                            appearance.accent if hot else appearance.border,
+                            left=slot.left,
+                            top=slot.top,
+                            right=slot.right,
+                            bottom=slot.bottom,
+                            width=2 if hot else 1,
+                            clip=slot_clip,
+                        )
                 else:
                     background = ((appearance.selection if hot else appearance.channel)
                                   if appearance.flowing else (_TEXT_SELECTION if hot else _GRID_CELL))
@@ -4616,7 +4624,7 @@ def _paint_field(
                                     appearance.accent if appearance.flowing else _ACCENT,
                                     (slot.left, slot.bottom - 1), (slot.right - 1, slot.bottom - 1))
                 if content.read_only and enabled:
-                    color = appearance.muted_text if (console or is_print) else _MUTED_TEXT
+                    color = appearance.text if (console or is_print) else _MUTED_TEXT
                 if content.kind is FieldKind.TEXT:
                     target = _paint_field_text(
                         pygame_module, surface, font, identity, slot, slot_clip, content,
@@ -4633,12 +4641,17 @@ def _paint_field(
                         content.content_revision, content.is_adjustable,
                     ))
             else:
-                color = (
-                    (appearance.muted_text if enabled else appearance.disabled_text)
-                    if (console or is_print) else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
-                )
-            left = slot.left + (4 if (console or is_print) and is_value and slot.width > 12 else 0)
-            right = slot.right - (4 if (console or is_print) and is_value and slot.width > 12 else 0)
+                if console and content.read_only and enabled:
+                    color = accent_triad.accent
+                elif is_print and content.read_only and enabled:
+                    color = appearance.text
+                else:
+                    color = (
+                        (appearance.muted_text if enabled else appearance.disabled_text)
+                        if (console or is_print) else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+                    )
+            left = slot.left + (4 if (console or is_print) and is_value and not content.read_only and slot.width > 12 else 0)
+            right = slot.right - (4 if (console or is_print) and is_value and not content.read_only and slot.width > 12 else 0)
             tab_advance = max(1, cell_width * 4)
             if is_value and content.kind is FieldKind.INTEGER:
                 width = _bounded_text_width(font, text, max(0, right - left), tab_advance)
@@ -4649,7 +4662,22 @@ def _paint_field(
                     pygame_module, surface, font, text, color,
                     left=left, right=right, center_y=slot.centery,
                     clip=slot_clip, tracking=1, uppercase=True,
+                    bold=content.read_only and enabled,
                 )
+            elif is_print and not is_value and content.read_only and enabled:
+                styled = callable(getattr(font, "set_bold", None))
+                prior_bold = font.get_bold() if styled else False
+                if styled:
+                    font.set_bold(True)
+                try:
+                    _paint_bounded_text(
+                        pygame_module, surface, font, text, color, slot_clip,
+                        left=left, right=right, top=slot.top, bottom=slot.bottom,
+                        tab_advance=tab_advance,
+                    )
+                finally:
+                    if styled:
+                        font.set_bold(prior_bold)
             else:
                 _paint_bounded_text(
                     pygame_module, surface, font, text, color, slot_clip,
