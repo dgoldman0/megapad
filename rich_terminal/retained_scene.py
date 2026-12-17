@@ -556,8 +556,8 @@ class StatusFieldBody:
 def validate_status_field_shape(body: StatusFieldBody, *, bounds: ObjectBounds) -> None:
     """Share fixed-slot geometry checks between wire and immutable model."""
 
-    if bounds.cell_rows != 1:
-        raise ValueError("STATUS_FIELD requires exactly one row")
+    if not 1 <= bounds.cell_rows <= 8:
+        raise ValueError("STATUS_FIELD requires between one and eight rows")
     if body.label_cols > bounds.cell_cols:
         raise ValueError("STATUS_FIELD label columns exceed its bounds")
     if body.value and body.label_cols == bounds.cell_cols:
@@ -1074,8 +1074,8 @@ def validate_control_shape(
             raise ValueError(
                 f"{normalized_kind.name} carries no label or shortcut"
             )
-        if normalized_kind is ControlKind.TASKBAR and bounds.cell_rows != 1:
-            raise ValueError("TASKBAR requires exactly one row")
+        if normalized_kind is ControlKind.TASKBAR and not 1 <= bounds.cell_rows <= 8:
+            raise ValueError("TASKBAR requires between one and eight rows")
         if normalized_kind in (
             ControlKind.MENU_BAR, ControlKind.TABSET, ControlKind.TASKBAR,
         ):
@@ -1151,9 +1151,9 @@ def validate_control_shape(
     elif normalized_kind in (ControlKind.TASK, ControlKind.LAUNCHER):
         if (parent_control_id == 0 or z_order != 0 or bounds is None
                 or bounds.cell_x < 0 or bounds.cell_y != 0
-                or bounds.cell_rows != 1):
+                or not 1 <= bounds.cell_rows <= 8):
             raise ValueError(
-                f"{normalized_kind.name} requires a parent and explicit single-row slots"
+                f"{normalized_kind.name} requires a parent and explicit slot bounds"
             )
         if not label_bytes:
             raise ValueError(f"{normalized_kind.name} requires a nonempty label")
@@ -3026,6 +3026,14 @@ class RetainedSceneModel:
             required = RetainedFeature.PANES
         elif kind is ObjectKind.STATUS_FIELD:
             required = RetainedFeature.STATUS_FIELDS
+            if (
+                definition.bounds.cell_rows > 1
+                and not (policy.features & RetainedFeature.LAYOUT_METRICS)
+            ):
+                self._fail(
+                    SceneErrorCode.FEATURE,
+                    "multi-row STATUS_FIELD requires LAYOUT_METRICS",
+                )
         elif kind in (ObjectKind.SCROLLBAR, ObjectKind.DIVIDER):
             required = RetainedFeature.CHROME
         elif kind in (ObjectKind.GROUP, ObjectKind.POLYLINE):
@@ -3116,6 +3124,15 @@ class RetainedSceneModel:
         }:
             if not features & RetainedFeature.TASKBARS:
                 self._fail(SceneErrorCode.FEATURE, "TASKBARS was not advertised")
+            if (
+                definition.bounds is not None
+                and definition.bounds.cell_rows > 1
+                and not (features & RetainedFeature.LAYOUT_METRICS)
+            ):
+                self._fail(
+                    SceneErrorCode.FEATURE,
+                    "multi-row TASKBAR requires LAYOUT_METRICS",
+                )
             text_bytes = self._control_utf8_bytes(definition)
             policy = self._owners.policy
             if (80 + text_bytes > policy.client_to_terminal_max_payload
@@ -3152,8 +3169,11 @@ class RetainedSceneModel:
             self._fail(SceneErrorCode.GRAPH, "control parent belongs to another region")
         if definition.kind in (ControlKind.TASK, ControlKind.LAUNCHER):
             assert definition.bounds is not None and parent.bounds is not None
-            if (definition.bounds.cell_x + definition.bounds.cell_cols
-                    > parent.bounds.cell_cols):
+            if (
+                definition.bounds.cell_x + definition.bounds.cell_cols
+                > parent.bounds.cell_cols
+                or definition.bounds.cell_rows > parent.bounds.cell_rows
+            ):
                 self._fail(SceneErrorCode.GRAPH, "task entry bounds exceed TASKBAR slots")
 
     def _validate_object_dependencies(

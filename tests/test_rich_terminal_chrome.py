@@ -197,7 +197,7 @@ def test_chrome_policy_and_scene_feature_gating():
     caps = RetainedCaps(RetainedFeature.CORE | RetainedFeature.CHROME, 1, 1, 1, 0, 8, 0, 8, 0, 4096, 0)
     assert decode_ret_caps(encode_ret_caps(caps)) == caps
     with pytest.raises(ValueError, match="reserved"):
-        replace(caps, features=RetainedFeature.CORE | (1 << 19))
+        replace(caps, features=RetainedFeature.CORE | (1 << 20))
 
     # Scene rejects SCROLLBAR/DIVIDER when CHROME is absent.
     from tests.test_rich_terminal_pane_model import OWNER, begin, domain, install, regions

@@ -1512,8 +1512,12 @@ def _validate_task_bounds(root_bounds: ObjectBounds, bounds) -> None:
 
     intervals = []
     for child in bounds:
-        if child.cell_rows != 1 or child.cell_y != 0 or child.cell_x < 0:
-            raise ValueError("TASKBAR children require nonnegative one-row bounds")
+        if (
+            not 1 <= child.cell_rows <= root_bounds.cell_rows
+            or child.cell_y != 0
+            or child.cell_x < 0
+        ):
+            raise ValueError("TASKBAR children require nonnegative bounds within root height")
         right = child.cell_x + child.cell_cols
         if right > root_bounds.cell_cols:
             raise ValueError("TASKBAR child bounds exceed root bounds")

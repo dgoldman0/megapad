@@ -37,7 +37,7 @@ def test_grid_cells_capability_preserves_existing_collection_capacity_floors():
         with pytest.raises(ValueError, match="GRID_CELLS requires CONTROL_COLLECTIONS"):
             replace(policy, features=features)
     with pytest.raises(ValueError, match="reserved"):
-        replace(caps, features=FEATURES | (1 << 19))
+        replace(caps, features=FEATURES | (1 << 20))
     legacy = replace(caps, features=BASE_FEATURES)
     assert decode_ret_caps(encode_ret_caps(legacy)) == legacy
 
@@ -92,6 +92,6 @@ def test_role_extension_does_not_relax_exact_lengths_or_reserved_item_state():
         with pytest.raises(SemanticContentError):
             decode_semantic_text_content(malformed)
     malformed = bytearray(raw)
-    struct.pack_into("<H", malformed, 72 + 26, 4)
+    struct.pack_into("<H", malformed, 72 + 26, 8)
     with pytest.raises(SemanticContentError):
         decode_semantic_text_content(malformed)

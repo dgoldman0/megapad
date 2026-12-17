@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 
+from .retained_wire import DEFAULT_LAYOUT_METRICS, LayoutMetrics
+
 
 @dataclass(frozen=True, slots=True)
 class Appearance:
@@ -23,6 +25,7 @@ class Appearance:
     highlight: tuple[int, int, int] = (114, 140, 148)
     accent: tuple[int, int, int] = (132, 246, 218)
     selection: tuple[int, int, int] = (35, 62, 65)
+    layout_metrics: LayoutMetrics = DEFAULT_LAYOUT_METRICS
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name:
@@ -35,6 +38,8 @@ class Appearance:
                 type(channel) is not int or not 0 <= channel <= 255 for channel in value
             ):
                 raise ValueError(f"{name} must be an immutable RGB tuple")
+        if not isinstance(self.layout_metrics, LayoutMetrics):
+            raise TypeError("layout_metrics must be LayoutMetrics")
 
 
 REFERENCE_APPEARANCE = Appearance("reference")

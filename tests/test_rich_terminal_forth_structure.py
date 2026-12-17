@@ -159,7 +159,7 @@ def test_control_discovery_uses_shared_object_and_utf8_capacity() -> None:
     assert "0x100    CONSTANT _PT-RET-CONTROLS" in source
     assert "0x200    CONSTANT _PT-RET-CONTROL-COLLECTIONS" in source
     assert "0x400    CONSTANT _PT-RET-CONTROL-ITEMS" in source
-    assert "0x7FF3F  CONSTANT _PT-RET-FEATURE-MASK" in source
+    assert "0xFFF3F  CONSTANT _PT-RET-FEATURE-MASK" in source
     assert "0x8000   CONSTANT _PT-RET-GRID-CELLS" in source
     assert (
         "_PT-RV-FEATURES @ _PT-RET-GRID-CELLS AND\n"
@@ -262,7 +262,7 @@ def test_close_intent_is_one_bounded_writer_barrier() -> None:
     close = _definition(source, "PT-CLOSE")
     service = _definition(source, "PT-SERVICE")
 
-    assert "1064 CONSTANT /PT-SESSION" in source
+    assert "1112 CONSTANT /PT-SESSION" in source
     assert ": _PT.S.CLOSE-PENDING?  ( s -- a ) 872 + ;" in source
     for field in (
         "_PT.S.AWAIT?",
@@ -889,7 +889,7 @@ def test_resource_lifecycle_exposes_one_generic_typed_abi() -> None:
     ):
         assert declaration in source
 
-    assert "1064 CONSTANT /PT-SESSION" in source
+    assert "1112 CONSTANT /PT-SESSION" in source
     for accessor in (
         ": _PT.S.LIFE-ITEM       ( s -- a ) 880 + ;",
         ": _PT.S.LIFE-WATERMARK  ( s -- a ) 888 + ;",

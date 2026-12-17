@@ -78,7 +78,7 @@ def test_taskbar_control_prefix_is_exact_and_roundtrips_define_and_replace(defin
 
 @pytest.mark.parametrize("changes", [
     {"parent_control_id": 1}, {"order": 1}, {"bounds": None},
-    {"bounds": ObjectBounds(0, 0, 4, 2)}, {"label": "title"},
+    {"bounds": ObjectBounds(0, 0, 4, 9)}, {"label": "title"},
     {"shortcut": "M"}, {"state": LIVE | ControlState.SELECTED},
     {"state": LIVE | ControlState.MINIMIZED},
 ])
@@ -91,7 +91,7 @@ def test_taskbar_root_rejects_noncanonical_shape(changes):
     {"parent_control_id": 0}, {"z_order": 1}, {"bounds": None},
     {"bounds": ObjectBounds(-1, 0, 4, 1)},
     {"bounds": ObjectBounds(0, 1, 4, 1)},
-    {"bounds": ObjectBounds(0, 0, 4, 2)}, {"label": ""},
+    {"bounds": ObjectBounds(0, 0, 4, 9)}, {"label": ""},
     {"state": LIVE | ControlState.OPEN}, {"state": LIVE | ControlState.CHECKED},
     {"state": LIVE | ControlState.SELECTED | ControlState.MINIMIZED},
     {"state": ControlState.SELECTED},
@@ -119,7 +119,7 @@ def test_taskbar_entry_text_is_strict_single_line(field, text):
     (52, "<i", -1, RetainedWireErrorCode.CONSISTENCY),
     (56, "<i", 1, RetainedWireErrorCode.CONSISTENCY),
     (60, "<I", 0, RetainedWireErrorCode.CONSISTENCY),
-    (64, "<I", 2, RetainedWireErrorCode.CONSISTENCY),
+    (64, "<I", 9, RetainedWireErrorCode.CONSISTENCY),
     (68, "<I", 500, RetainedWireErrorCode.PAYLOAD),
     (76, "<I", 1, RetainedWireErrorCode.PAYLOAD),
 ])

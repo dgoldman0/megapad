@@ -108,6 +108,9 @@ from .retained_wire import (
     RetainedMessageType,
     RetainedResult,
     RetainedWireError,
+    DEFAULT_LAYOUT_METRICS,
+    LayoutMetrics,
+    LayoutMetricsAnswer,
     PixelsAnswer,
     decode_control_definition,
     decode_control_drop,
@@ -123,6 +126,7 @@ from .retained_wire import (
     decode_resource_commit,
     decode_resource_drop,
     decode_ret_query,
+    decode_layout_query,
     decode_pixels_query,
     decode_present_begin,
     decode_present_commit,
@@ -134,6 +138,7 @@ from .retained_wire import (
     decode_series_drop,
     decode_series_replace,
     encode_control_event,
+    encode_layout_metrics,
     encode_pixels,
     encode_ret_caps,
     encode_ret_formats,
@@ -530,6 +535,7 @@ class RichTerminalCore:
         *,
         attachment_epoch: int,
         retained_policy: RetainedPolicy | None = None,
+        layout_metrics: LayoutMetrics = DEFAULT_LAYOUT_METRICS,
         session_id_factory: Callable[[], int] | None = None,
     ):
         """Construct one attachment core.
@@ -546,6 +552,8 @@ class RichTerminalCore:
             retained_policy, RetainedPolicy
         ):
             raise TypeError("retained_policy must be RetainedPolicy or None")
+        if not isinstance(layout_metrics, LayoutMetrics):
+            raise TypeError("layout_metrics must be LayoutMetrics")
         self._config = config
         self._attachment_epoch = _integer(
             "attachment_epoch",
@@ -615,6 +623,8 @@ class RichTerminalCore:
         # A PIXELS answer the client's grant had no room for.  No other
         # ordinary frame goes out until CREDIT lets it go.
         self._owed_pixels: bytes | None = None
+        self._layout_metrics: LayoutMetrics = layout_metrics
+        self._owed_layout_metrics: bytes | None = None
         self._last_capacity_denial: dict | None = None
         # The last PRESENT transaction answered INVALID and why, for status
         # and logs; the guest treats that answer as fatal.
@@ -623,6 +633,12 @@ class RichTerminalCore:
         self._frame_bytes_received = 0
         self._frames_received_by_type: dict[int, int] = {}
         self._frame_bytes_received_by_type: dict[int, int] = {}
+
+    def set_layout_metrics(self, metrics: LayoutMetrics) -> None:
+        """Update the numeric layout metrics answered to LAYOUT_QUERY."""
+        if not isinstance(metrics, LayoutMetrics):
+            raise TypeError("metrics must be LayoutMetrics")
+        self._layout_metrics = metrics
 
     def observe_presents(
         self,
@@ -1117,6 +1133,7 @@ class RichTerminalCore:
         needed = sum(HEADER_BYTES + len(payload) for payload in payloads)
         if (
             self._owed_pixels is not None
+            or self._owed_layout_metrics is not None
             or needed > self._server_data_grant - self._server_data_sent
         ):
             return None
@@ -1470,6 +1487,7 @@ class RichTerminalCore:
         self._reset_requested_epoch = requested_epoch
         self._reset_crossed_lifecycle_consumed = False
         self._owed_pixels = None
+        self._owed_layout_metrics = None
         self._state = TerminalState.RESYNCING
         return encoded
 
@@ -1597,6 +1615,7 @@ class RichTerminalCore:
         self._retained_enabled = False
         self._reset_requested_epoch = None
         self._owed_pixels = None
+        self._owed_layout_metrics = None
         self._client_data_grant = self._config.terminal_receive_credit
         self._server_data_grant = record.client_receive_credit
         self._state = TerminalState.OPENING
@@ -1684,6 +1703,13 @@ class RichTerminalCore:
             self._charge_data(frame, include_in_transaction=False)
             return self._accept_pixels_query(frame), None
 
+        if (
+            frame.message_type == RetainedMessageType.LAYOUT_QUERY
+            and self._layout_metrics_supported()
+        ):
+            self._charge_data(frame, include_in_transaction=False)
+            return self._accept_layout_query(frame), None
+
         if frame.message_type in {
             RetainedMessageType.RESOURCE_BEGIN,
             RetainedMessageType.RESOURCE_CHUNK,
@@ -1756,7 +1782,7 @@ class RichTerminalCore:
 
         if message_type is MessageType.CREDIT:
             self._accept_credit(frame.payload)
-            return self._send_owed_pixels(), None
+            return (*self._send_owed_pixels(), *self._send_owed_layout_metrics()), None
         if message_type is MessageType.TX_ABORT:
             return self._accept_abort(frame.payload), None
         if message_type is MessageType.SOFT_RESET_ACK:
@@ -1887,6 +1913,7 @@ class RichTerminalCore:
         self._retained_enabled = False
         self._reset_requested_epoch = None
         self._owed_pixels = None
+        self._owed_layout_metrics = None
         self._client_data_grant = 0
         self._client_data_received = 0
         self._client_data_released = 0
@@ -2101,9 +2128,72 @@ class RichTerminalCore:
         if owed is None:
             return ()
         self._owed_pixels = None
-        reply = self._encode_data(RetainedMessageType.PIXELS, owed)
+        reply = self._encode_data(RetainedMessageType.PIXELS, owed, bypass_owed=True)
         if reply is None:
             self._owed_pixels = owed
+            return ()
+        return (reply,)
+
+    def _layout_metrics_supported(self) -> bool:
+        """Whether this epoch answers LAYOUT_QUERY; otherwise it is skipped."""
+
+        policy = self._session_retained_policy
+        return (
+            self._retained_enabled
+            and policy is not None
+            and bool(policy.features & RetainedFeature.LAYOUT_METRICS)
+        )
+
+    def _accept_layout_query(
+        self,
+        frame: Frame,
+    ) -> tuple[OutboundBytes, ...]:
+        """Answer the terminal's numeric layout metrics."""
+
+        name = "LAYOUT_QUERY"
+        if self._reset_requested_epoch is not None:
+            return self._release_data(frame.complete_bytes)
+        if self._state is not TerminalState.ACTIVE:
+            self._fatal(f"{name} is outside ACTIVE")
+        if self._outstanding_lifecycle_result is not None:
+            self._fatal(f"{name} crossed an outstanding lifecycle completion")
+        model = self._require_model()
+        clock = self._require_clock()
+        if (
+            self._wire_transaction_id is not None
+            or model.transaction_open
+            or clock.open_transaction is not None
+            or clock.outstanding_result is not None
+        ):
+            self._fatal(f"{name} crossed a transaction/result boundary")
+        self._require_no_resource_upload(name)
+        try:
+            query = decode_layout_query(frame.payload)
+        except (RetainedWireError, TypeError, ValueError) as exc:
+            self._fatal(f"invalid {name}: {exc}", cause=exc)
+        answer = LayoutMetricsAnswer(
+            query.query_id,
+            self._geometry_generation,
+            self._layout_metrics,
+        )
+        if self._owed_layout_metrics is not None:
+            self._fatal(f"{name} arrived while an answer was still owed")
+        self._owed_layout_metrics = encode_layout_metrics(answer)
+        return (
+            *self._send_owed_layout_metrics(),
+            *self._release_data(frame.complete_bytes),
+        )
+
+    def _send_owed_layout_metrics(self) -> tuple[OutboundBytes, ...]:
+        """Send an owed LAYOUT_METRICS answer once the client's grant has room."""
+
+        owed = self._owed_layout_metrics
+        if owed is None:
+            return ()
+        self._owed_layout_metrics = None
+        reply = self._encode_data(RetainedMessageType.LAYOUT_METRICS, owed, bypass_owed=True)
+        if reply is None:
+            self._owed_layout_metrics = owed
             return ()
         return (reply,)
 
@@ -3641,6 +3731,7 @@ class RichTerminalCore:
         encoder.set_presentation_epoch(requested_epoch)
         self._reset_requested_epoch = None
         self._owed_pixels = None
+        self._owed_layout_metrics = None
         self._owner_ledger = None
         self._resource_store = None
         self._retained_model = None
@@ -3744,12 +3835,20 @@ class RichTerminalCore:
             lifecycle_result,
         )
 
-    def _encode_data(self, message_type: MessageType, payload: bytes) -> OutboundBytes | None:
+    def _encode_data(
+        self,
+        message_type: MessageType,
+        payload: bytes,
+        *,
+        bypass_owed: bool = False,
+    ) -> OutboundBytes | None:
         encoder = self._encoder
         if encoder is None:
             self._fatal("data response requested before OPEN")
-        if self._owed_pixels is not None:
-            # An owed PIXELS answer goes before any other ordinary frame.
+        if not bypass_owed and (
+            self._owed_pixels is not None or self._owed_layout_metrics is not None
+        ):
+            # An owed PIXELS or LAYOUT_METRICS answer goes before any other ordinary frame.
             return None
         complete = HEADER_BYTES + len(payload)
         if complete > self._server_data_grant - self._server_data_sent:

@@ -39,6 +39,7 @@ class RetainedFeature(IntFlag):
     CONTROL_DOCUMENTS = 1 << 16
     DIALOGS = 1 << 17
     CHROME = 1 << 18
+    LAYOUT_METRICS = 1 << 19
 
 
 class ResourceFormat(IntEnum):
@@ -84,6 +85,7 @@ _ALL_FEATURES = (
     | RetainedFeature.CONTROL_DOCUMENTS
     | RetainedFeature.DIALOGS
     | RetainedFeature.CHROME
+    | RetainedFeature.LAYOUT_METRICS
 )
 
 

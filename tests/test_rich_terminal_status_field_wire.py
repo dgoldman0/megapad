@@ -39,7 +39,7 @@ def test_status_field_wire_matches_independent_header_and_text_byte_oracle():
     (64, "<I", 0), (68, "<H", 2), (70, "<H", 2),
     (72, "<I", 5), (76, "<I", 0), (76, "<I", 20),
     (76, "<I", 21), (80, "<I", 0xFFFFFFFF),
-    (84, "<I", 0xFFFFFFFF), (88, "<Q", 1), (60, "<I", 2),
+    (84, "<I", 0xFFFFFFFF), (88, "<Q", 1), (60, "<I", 9),
 ])
 def test_noncanonical_header_geometry_lengths_or_severity_are_rejected(offset, fmt, value):
     raw = bytearray(encode_object_definition(definition()))
@@ -94,4 +94,4 @@ def test_discovery_accepts_status_only_profile_and_preserves_legacy_profile():
     with pytest.raises(ValueError, match="object capacity"):
         replace(fields, max_objects=0)
     with pytest.raises(ValueError, match="reserved"):
-        replace(fields, features=RetainedFeature.CORE | (1 << 19))
+        replace(fields, features=RetainedFeature.CORE | (1 << 20))

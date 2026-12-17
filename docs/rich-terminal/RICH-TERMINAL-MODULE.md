@@ -144,6 +144,8 @@ PT-LEGACY-PENDING?  ( session -- flag )
 PT-RETAINED-DISCOVER   ( session -- status )
 PT-RETAINED-STATE@     ( session -- state )
 PT-RET-GRID-CELLS?     ( session -- flag )
+PT-RET-CHROME?         ( session -- flag )
+PT-RET-LAYOUT-METRICS? ( session -- flag )
 PT-RETAINED-AVAILABLE? ( session -- flag )
 PT-RETAINED-CAPS@      ( session -- a u )
 PT-RETAINED-FORMATS@   ( session -- a u )
@@ -151,6 +153,9 @@ PT-OUTBOUND-MAX-PAYLOAD@ ( session -- bytes )
 PT-PIXELS-QUERY        ( query-id x y cols rows session -- status )
 PT-PIXELS-STATE@       ( session -- state )
 PT-PIXELS-ANSWER@      ( session -- a u )
+PT-LAYOUT-QUERY        ( query-id session -- status )
+PT-LAYOUT-STATE@       ( session -- state )
+PT-LAYOUT-ANSWER@      ( session -- a u )
 
 PT-COMPLETION-POLL  ( completion session -- status has-completion )
 
@@ -557,6 +562,13 @@ the exact old-epoch RESET_REBUILD abort from the tracked tuple and waits for
 its RET_RESULT and exposed completion to be polled. Only then may it publish the
 new-epoch RESET_ACK. The upper engine therefore does not acquire a second
 transport-cleanup state machine.
+
+`PT-LAYOUT-QUERY` asks the terminal for its 32-byte numeric `LAYOUT_METRICS`
+record (`min_control_rows`, `list_row_height`, `pane_inset_{left,top,right,bottom}`,
+`pane_gap_{cols,rows}`) under the same quiescence rules as `PT-PIXELS-QUERY`.
+It returns `PT-S-UNSUPPORTED` unless `RET_LAYOUT_METRICS` (bit 19, checked by
+`PT-RET-LAYOUT-METRICS?`) is advertised, and `PT-LAYOUT-STATE@` /
+`PT-LAYOUT-ANSWER@` expose the pending/answered record.
 
 `PT-PIXELS-QUERY` asks how many pixels a cell rectangle covers on the
 selected surface, under the same quiescence as an owner request: ACTIVE, no

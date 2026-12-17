@@ -86,7 +86,7 @@ from .semantic_documents import (
 )
 
 RET1_TAG = 0x31544552
-_RETAINED_FEATURE_MASK = 0x7FF3F
+_RETAINED_FEATURE_MASK = 0xFFF3F
 
 _RET_QUERY = struct.Struct("<II")
 _RET_CAPS = struct.Struct("<IHHQIIIIIIIIQQ")
@@ -113,6 +113,8 @@ IMAGE_FLAG_BACKDROP = 0x01
 IMAGE_FLAG_CLIP = 0x02
 _PIXELS_QUERY = struct.Struct("<QiiII")
 _PIXELS = struct.Struct("<QQiiIIII")
+_LAYOUT_QUERY = struct.Struct("<Q")
+_LAYOUT_METRICS = struct.Struct("<QIHHHHHHHHI")
 _GLYPH_RUN_BODY = struct.Struct("<4B4BHHI")
 _PANE_BODY = struct.Struct("<IHHQiiIIII")
 PANE_BODY_TAG = 0x31454E50
@@ -172,6 +174,8 @@ class RetainedMessageType(IntEnum):
     RET_FORMATS = 0x8002
     PIXELS_QUERY = 0x8003
     PIXELS = 0x8004
+    LAYOUT_QUERY = 0x8005
+    LAYOUT_METRICS = 0x8006
 
 
 class RetStatus(IntEnum):
@@ -377,6 +381,89 @@ def _control_text_bytes(name: str, text: str) -> bytes:
 @dataclass(frozen=True, slots=True)
 class RetainedQuery:
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutMetrics:
+    """Numeric layout geometry hints a look advertises without naming a look."""
+
+    min_control_rows: int = 1
+    list_row_height: int = 1
+    pane_inset_left: int = 0
+    pane_inset_top: int = 0
+    pane_inset_right: int = 0
+    pane_inset_bottom: int = 0
+    pane_gap_cols: int = 1
+    pane_gap_rows: int = 1
+
+    def __post_init__(self) -> None:
+        for name, minimum, maximum in (
+            ("min_control_rows", 1, 8),
+            ("list_row_height", 1, 8),
+            ("pane_inset_left", 0, 16),
+            ("pane_inset_top", 0, 16),
+            ("pane_inset_right", 0, 16),
+            ("pane_inset_bottom", 0, 16),
+            ("pane_gap_cols", 0, 16),
+            ("pane_gap_rows", 0, 16),
+        ):
+            object.__setattr__(
+                self,
+                name,
+                _integer(name, getattr(self, name), minimum=minimum, maximum=maximum),
+            )
+
+    def as_tuple(self) -> tuple[int, ...]:
+        return (
+            self.min_control_rows,
+            self.list_row_height,
+            self.pane_inset_left,
+            self.pane_inset_top,
+            self.pane_inset_right,
+            self.pane_inset_bottom,
+            self.pane_gap_cols,
+            self.pane_gap_rows,
+        )
+
+
+DEFAULT_LAYOUT_METRICS = LayoutMetrics()
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutQuery:
+    """Ask the terminal for its numeric layout metrics."""
+
+    query_id: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "query_id",
+            _integer("query_id", self.query_id, minimum=1, maximum=UINT64_MAX),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutMetricsAnswer:
+    """The terminal's numeric layout metrics reply for a LayoutQuery."""
+
+    query_id: int
+    geometry_generation: int
+    metrics: LayoutMetrics = DEFAULT_LAYOUT_METRICS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "query_id",
+            _integer("query_id", self.query_id, minimum=1, maximum=UINT64_MAX),
+        )
+        object.__setattr__(
+            self,
+            "geometry_generation",
+            _integer("geometry_generation", self.geometry_generation, minimum=0, maximum=UINT32_MAX),
+        )
+        if not isinstance(self.metrics, LayoutMetrics):
+            raise TypeError("metrics must be LayoutMetrics")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1553,6 +1640,47 @@ def decode_pixels(payload) -> PixelsAnswer:
     raw = _payload(payload, _PIXELS.size, "PIXELS")
     try:
         return PixelsAnswer(*_PIXELS.unpack(raw))
+    except (TypeError, ValueError) as exc:
+        raise RetainedWireError(RetainedWireErrorCode.SCALAR, str(exc)) from exc
+
+
+def encode_layout_query(query: LayoutQuery) -> bytes:
+    if not isinstance(query, LayoutQuery):
+        raise TypeError("query must be LayoutQuery")
+    return _LAYOUT_QUERY.pack(query.query_id)
+
+
+def decode_layout_query(payload) -> LayoutQuery:
+    raw = _payload(payload, _LAYOUT_QUERY.size, "LAYOUT_QUERY")
+    try:
+        return LayoutQuery(*_LAYOUT_QUERY.unpack(raw))
+    except (TypeError, ValueError) as exc:
+        raise RetainedWireError(RetainedWireErrorCode.SCALAR, str(exc)) from exc
+
+
+def encode_layout_metrics(answer: LayoutMetricsAnswer) -> bytes:
+    if not isinstance(answer, LayoutMetricsAnswer):
+        raise TypeError("answer must be LayoutMetricsAnswer")
+    return _LAYOUT_METRICS.pack(
+        answer.query_id,
+        answer.geometry_generation,
+        *answer.metrics.as_tuple(),
+        0,
+    )
+
+
+def decode_layout_metrics(payload) -> LayoutMetricsAnswer:
+    raw = _payload(payload, _LAYOUT_METRICS.size, "LAYOUT_METRICS")
+    query_id, geometry_generation, *values = _LAYOUT_METRICS.unpack(raw)
+    reserved = values[-1]
+    if reserved:
+        raise RetainedWireError(
+            RetainedWireErrorCode.RESERVED,
+            "LAYOUT_METRICS reserved field is nonzero",
+        )
+    try:
+        metrics = LayoutMetrics(*values[:-1])
+        return LayoutMetricsAnswer(query_id, geometry_generation, metrics)
     except (TypeError, ValueError) as exc:
         raise RetainedWireError(RetainedWireErrorCode.SCALAR, str(exc)) from exc
 
@@ -2871,6 +2999,7 @@ __all__ = [
     "PresentRetainedMode", "PresentCommit", "RegionWireDefinition", "RetainedItemReference",
     "RET1_TAG", "RetStatus", "SeriesWireBatch", "SeriesWireDefinition", "SeriesWireSamples",
     "PixelsAnswer", "PixelsQuery",
+    "DEFAULT_LAYOUT_METRICS", "LayoutMetrics", "LayoutMetricsAnswer", "LayoutQuery",
     "RetainedCaps", "RetainedFormats", "RetainedMessageType", "RetainedQuery",
     "RetainedResult", "RetainedWireError", "RetainedWireErrorCode", "ResourceAbort",
     "ResourceAbortReason", "ResourceBegin", "ResourceChunk", "ResourceCommit",
@@ -2880,6 +3009,7 @@ __all__ = [
     "decode_object_definition", "decode_object_drop", "decode_object_replace",
     "decode_object_set_value", "decode_object_set_visibility", "decode_owner_drop",
     "decode_owner_open", "decode_owner_resize", "decode_pixels", "decode_pixels_query",
+    "decode_layout_metrics", "decode_layout_query",
     "decode_present_begin", "decode_present_commit",
     "decode_region_definition", "decode_region_drop", "decode_region_replace",
     "decode_resource_abort", "decode_resource_begin", "decode_resource_chunk",
@@ -2892,6 +3022,7 @@ __all__ = [
     "encode_object_drop", "encode_object_replace", "encode_object_set_value",
     "encode_object_set_visibility", "encode_owner_drop", "encode_owner_open", "encode_owner_resize",
     "encode_pixels", "encode_pixels_query",
+    "encode_layout_metrics", "encode_layout_query",
     "encode_present_begin", "encode_present_commit", "encode_region_definition",
     "encode_region_drop", "encode_region_replace", "encode_ret_caps", "encode_ret_formats",
     "encode_resource_abort", "encode_resource_begin", "encode_resource_chunk",

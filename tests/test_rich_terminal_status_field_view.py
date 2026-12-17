@@ -120,7 +120,7 @@ def test_projection_preserves_metadata_for_explicit_empty_or_narrow_slots(label,
 @pytest.mark.parametrize("changes", [
     {"object_id": True}, {"object_id": 0}, {"object_id": 1 << 64},
     {"z_order": False}, {"z_order": 1 << 31},
-    {"bounds": ObjectBounds(0, 0, 12, 2)},
+    {"bounds": ObjectBounds(0, 0, 12, 9)},
     {"label_cols": True}, {"label_cols": -1}, {"label_cols": 13},
     {"label_cols": 0}, {"label_cols": 12},
     {"severity": True}, {"severity": 5}, {"severity": "1"},

@@ -121,7 +121,7 @@ def test_projection_rejects_multiple_selected_tasks_even_with_hidden_root():
 
 
 @pytest.mark.parametrize("control_id,change", [
-    (1, {"bounds": ObjectBounds(-1, 10, 30, 2)}),
+    (1, {"bounds": ObjectBounds(-1, 10, 30, 9)}),
     (1, {"label": "invalid root label"}),
     (3, {"state": VISIBLE | ControlState.SELECTED | ControlState.MINIMIZED}),
     (3, {"bounds": ObjectBounds(-1, 0, 10, 1)}),
@@ -150,7 +150,7 @@ def _draws():
     {"state": ControlState.ENABLED}, {"state": VISIBLE | ControlState.CHECKED},
     {"state": VISIBLE | ControlState.SELECTED | ControlState.MINIMIZED},
     {"order": -1}, {"bounds": ObjectBounds(0, 1, 4, 1)},
-    {"bounds": ObjectBounds(0, 0, 4, 2)}, {"bounds": ObjectBounds(-1, 0, 4, 1)},
+    {"bounds": ObjectBounds(0, 0, 4, 9)}, {"bounds": ObjectBounds(-1, 0, 4, 1)},
     {"label": ""}, {"label": "bad\u2029"}, {"shortcut": "bad\x9f"},
 ])
 def test_task_draw_rejects_invalid_immutable_input(changes):

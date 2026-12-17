@@ -80,7 +80,7 @@ def test_semantic_fields_reject_reserved_values_and_accidental_coercions(changes
 
 
 @pytest.mark.parametrize("body,bounds", [
-    (StatusFieldBody("Key", "Value", 4), ObjectBounds(0, 0, 10, 2)),
+    (StatusFieldBody("Key", "Value", 4), ObjectBounds(0, 0, 10, 9)),
     (StatusFieldBody("Key", "", 11), ObjectBounds(0, 0, 10, 1)),
     (StatusFieldBody("Key", "Value", 10), ObjectBounds(0, 0, 10, 1)),
 ])

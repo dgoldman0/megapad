@@ -125,10 +125,12 @@ use the APT-1 control reserve under Section 17.
 | `8002` | `RET_FORMATS` | T -> C | ordinary optional | 64 bytes |
 | `8003` | `PIXELS_QUERY` | C -> T | ordinary optional | 24 bytes |
 | `8004` | `PIXELS` | T -> C | ordinary optional | 40 bytes |
+| `8005` | `LAYOUT_QUERY` | C -> T | ordinary optional | 8 bytes |
+| `8006` | `LAYOUT_METRICS` | T -> C | ordinary optional | 32 bytes |
 
 The message IDs not listed here remain reserved by APT-1. In particular,
 `0206..0fff`, `1004..1fff`, `2004..200f`, `2013..201f`, `2025..2fff`,
-`3004..3fff`, `4003..7fff`, and `8005..ffff` have no meaning under this
+`3004..3fff`, `4003..7fff`, and `8007..ffff` have no meaning under this
 contract. A sender must not emit them; a receiver still applies the base bit-15
 optional-skip rule to the latter range.
 
@@ -245,8 +247,9 @@ Feature bits are:
 | 16 | `RET_CONTROL_DOCUMENTS` | the document CONTROL kind and its input |
 | 17 | `RET_DIALOGS` | modal regions, the dialog and button CONTROL kinds, button activation, and dialog scrolling |
 | 18 | `RET_CHROME` | structural `SCROLLBAR` and `DIVIDER` layout chrome objects |
+| 19 | `RET_LAYOUT_METRICS` | numeric layout-metric discovery (`LAYOUT_QUERY` / `LAYOUT_METRICS`) |
 
-Bits 19 through 63 are zero. `RET_CORE` is mandatory for every supporting
+Bits 20 through 63 are zero. `RET_CORE` is mandatory for every supporting
 terminal. Every other advertised feature depends on `RET_CORE`. `RET_SERIES`
 also requires `RET_INSTRUMENT`, because its visible consumers are `PLOT` and
 `WAVEFORM`. `RET_CADENCE` may be advertised independently of SERIES.
