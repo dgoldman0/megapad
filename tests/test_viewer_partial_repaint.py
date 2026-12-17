@@ -22,6 +22,7 @@ pygame = pytest.importorskip("pygame")
 from rich_terminal.appearance import (  # noqa: E402
     CONSOLE_APPEARANCE,
     FLOWING_APPEARANCE,
+    PRINT_APPEARANCE,
     REFERENCE_APPEARANCE,
 )
 from rich_terminal.pygame_view import (  # noqa: E402
@@ -156,8 +157,8 @@ def test_the_painted_record_gives_the_hit_map_in_painter_order(font, name):
 
 @pytest.mark.parametrize(
     "appearance",
-    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE),
-    ids=("reference", "flowing", "console"),
+    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE, PRINT_APPEARANCE),
+    ids=("reference", "flowing", "console", "print"),
 )
 @pytest.mark.parametrize("name", sorted(_planes()))
 def test_every_draw_paints_only_inside_its_recorded_extent(font, name, appearance):
@@ -232,8 +233,8 @@ def _assert_frame(frame, reference):
 
 @pytest.mark.parametrize(
     "appearance",
-    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE),
-    ids=("reference", "flowing", "console"),
+    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE, PRINT_APPEARANCE),
+    ids=("reference", "flowing", "console", "print"),
 )
 def test_typing_frames_repaint_to_their_full_composition(font, appearance):
     offers = typing_offers()
@@ -428,8 +429,8 @@ def _edit(randomizer, draws_a, draws_b, header_b, history, terminal, state):
 
 @pytest.mark.parametrize(
     "appearance",
-    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE),
-    ids=("reference", "flowing", "console"),
+    (REFERENCE_APPEARANCE, FLOWING_APPEARANCE, CONSOLE_APPEARANCE, PRINT_APPEARANCE),
+    ids=("reference", "flowing", "console", "print"),
 )
 @pytest.mark.parametrize("seed", range(4))
 def test_random_scene_edits_repaint_to_their_full_composition(font, seed, appearance):

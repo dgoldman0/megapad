@@ -464,3 +464,53 @@ def test_console_item_view_uses_two_row_height_when_negotiated_and_fits():
     assert target.items[0].area.height == 40
     assert target.items[1].area.top == 40
     assert target.items[1].area.height == 40
+
+
+def test_print_pane_ink_header_and_dividers_partial_paint_parity_and_spares_content():
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import (
+        PixelRect,
+        composite_draw_plane_result,
+        repaint_draw_plane_area,
+        retained_plane_layout,
+    )
+    from rich_terminal.retained_scene import ObjectBounds
+    from rich_terminal.retained_view import PaneDraw, RetainedDrawPlane, RetainedRegionDraw
+
+    pygame.font.init()
+    font = pygame.font.Font(None, 18)
+    cell_w, cell_h = 10, 20
+    pane = PaneDraw(
+        1, 0, ObjectBounds(0, 0, 44, 24), 2, ObjectBounds(0, 1, 43, 22), "Pad", True
+    )
+    chrome = RetainedRegionDraw(1, 1, 1, 0, 0, 44, 24, 0, 0, 0, 0, 0, False, (pane,))
+    plane = RetainedDrawPlane(True, True, (chrome,))
+
+    sentinel = (7, 13, 19)
+    full = pygame.Surface((440, 480))
+    partial = pygame.Surface((440, 480))
+    full.fill(sentinel)
+    partial.fill(sentinel)
+
+    composite_draw_plane_result(
+        pygame, full, plane, font, cell_w, cell_h, control_font=font, appearance=PRINT_APPEARANCE
+    )
+    layout = retained_plane_layout(
+        pygame, plane, 440, 480, cell_w, cell_h, control_font=font, appearance=PRINT_APPEARANCE
+    )
+    for x0, x1 in zip((0, 23, 89, 250, 430, 440), (23, 89, 250, 430, 440)):
+        for y0, y1 in zip((0, 19, 120, 460, 480), (19, 120, 460, 480)):
+            repaint_draw_plane_area(
+                pygame, partial, plane, font, cell_w, cell_h,
+                PixelRect(x0, y0, x1, y1), layout=layout, control_font=font,
+                appearance=PRINT_APPEARANCE,
+            )
+    assert pygame.image.tobytes(partial, "RGBA") == pygame.image.tobytes(full, "RGBA")
+    # Content hole (cols 0..43, rows 1..23 -> x 0..430, y 20..460) stays untouched.
+    assert tuple(full.get_at((0, 20)))[:3] == sentinel
+    assert tuple(full.get_at((200, 240)))[:3] == sentinel
+    # Top band carries paper ground to the right of the ink title block, and ink bottom rule.
+    assert tuple(full.get_at((350, 8)))[:3] == PRINT_APPEARANCE.surface
+    assert tuple(full.get_at((350, 19)))[:3] == PRINT_APPEARANCE.border
+    # Right divider band carries crisp ink line.
+    assert tuple(full.get_at((434, 120)))[:3] == PRINT_APPEARANCE.border
