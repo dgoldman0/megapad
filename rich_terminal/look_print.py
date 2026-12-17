@@ -120,17 +120,6 @@ def paint_print_pane(
                     )
                     if block_rect is not None:
                         surface.fill(ink, block_rect)
-                    if draw.focused:
-                        focus_bar = clipped_rect_fn(
-                            pygame_module,
-                            outer.left,
-                            outer.top,
-                            outer.left + min(4, max(2, block_w)),
-                            content.top - rule_h,
-                            visible,
-                        )
-                        if focus_bar is not None:
-                            surface.fill(appearance.accent, focus_bar)
                     title_box = wide_rect_cls(
                         outer.left + pad_x,
                         outer.top,
@@ -249,9 +238,50 @@ def paint_file_icon(
         surface.set_clip(prior)
 
 
+def paint_print_edge_borders(
+    pygame_module,
+    surface,
+    region_rect,
+    clip,
+    appearance: Appearance,
+    *,
+    right_edge: bool,
+    bottom_edge: bool,
+    clipped_rect_fn,
+) -> None:
+    """Paint crisp 2px ink edge borders on zero-gap Print panes, clipped to CLIP."""
+    if not (right_edge or bottom_edge) or clip.width <= 0 or clip.height <= 0:
+        return
+    ink = appearance.border
+    rule = 2
+    if right_edge:
+        r_rect = clipped_rect_fn(
+            pygame_module,
+            region_rect.right - rule,
+            region_rect.top,
+            region_rect.right,
+            region_rect.bottom,
+            clip,
+        )
+        if r_rect is not None:
+            surface.fill(ink, r_rect)
+    if bottom_edge:
+        b_rect = clipped_rect_fn(
+            pygame_module,
+            region_rect.left,
+            region_rect.bottom - rule,
+            region_rect.right,
+            region_rect.bottom,
+            clip,
+        )
+        if b_rect is not None:
+            surface.fill(ink, b_rect)
+
+
 __all__ = [
     "paint_file_icon",
     "paint_folder_icon",
+    "paint_print_edge_borders",
     "paint_print_pane",
     "print_grid_role_color",
     "print_selection_tint",

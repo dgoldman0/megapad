@@ -15,8 +15,14 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from .appearance import Appearance, PaneAccent, paint_channel
-from .retained_scene import ControlKind, StatusSeverity
-from .retained_view import PaneDraw, RetainedDrawPlane, TaskBarDraw, TextGridDraw
+from .retained_scene import ControlKind, ControlState, StatusSeverity
+from .retained_view import (
+    PaneDraw,
+    RetainedDrawPlane,
+    StatusFieldDraw,
+    TaskBarDraw,
+    TextGridDraw,
+)
 from .semantic_content import SemanticTextRole, SemanticTextState, TextStyle
 
 _ATLAS_SCALE = 4
@@ -35,6 +41,8 @@ class PaneHeaderInfo:
     focused: bool
     has_top_inset: bool
     has_left_rail: bool
+    print_right_edge: bool = False
+    print_bottom_edge: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +54,7 @@ class PaneAccentMap:
     pane_order: tuple[PaneAccent, ...]
     headers_by_region: dict[tuple[int, int, int], PaneHeaderInfo] = None  # type: ignore[assignment]
     taskbar_band: tuple[int, int] | None = None
+    taskbar_connector_cols: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         if self.headers_by_region is None:
@@ -71,7 +80,7 @@ class PaneAccentMap:
         return appearance.pane_accent(task_index)
 
 
-_EMPTY_ACCENTS = PaneAccentMap({}, {}, (), {}, None)
+_EMPTY_ACCENTS = PaneAccentMap({}, {}, (), {}, None, None)
 
 
 def build_pane_accents(
@@ -86,29 +95,79 @@ def build_pane_accents(
     headers: dict[tuple[int, int, int], PaneHeaderInfo] = {}
     order: list[PaneAccent] = []
     taskbar_band: tuple[int, int] | None = None
-    pane_index = 0
+    tb_right_col = 0
+    tb_status_left: int | None = None
+    chrome_cols = 0
+    pane_entries: list[tuple[object, PaneDraw]] = []
     for region in plane.regions:
         for draw in region.draws:
-            if isinstance(draw, TaskBarDraw) and taskbar_band is None:
-                taskbar_band = (
-                    region.logical_y + draw.bounds.cell_y,
-                    draw.bounds.cell_rows,
-                )
+            if isinstance(draw, TaskBarDraw):
+                tb_row = region.logical_y + draw.bounds.cell_y
+                if taskbar_band is None:
+                    taskbar_band = (tb_row, draw.bounds.cell_rows)
+                    chrome_cols = max(chrome_cols, region.logical_x + region.logical_cols)
+                if tb_row == taskbar_band[0]:
+                    tb_right_col = max(tb_right_col, region.logical_x + draw.bounds.cell_right)
             elif isinstance(draw, PaneDraw):
-                accent = appearance.pane_accent(pane_index)
-                pane_index += 1
-                order.append(accent)
-                by_pane[(region.owner_id, region.owner_generation, region.region_id, draw.object_id)] = accent
-                if draw.content_region_id > 0:
-                    rkey = (region.owner_id, region.owner_generation, draw.content_region_id)
-                    by_region[rkey] = accent
-                    headers[rkey] = PaneHeaderInfo(
-                        title=draw.title,
-                        focused=bool(draw.focused),
-                        has_top_inset=draw.content_bounds.cell_y > 0,
-                        has_left_rail=draw.content_bounds.cell_x >= 2,
-                    )
-    return PaneAccentMap(by_pane, by_region, tuple(order), headers, taskbar_band)
+                chrome_cols = max(chrome_cols, region.logical_x + region.logical_cols)
+                pane_entries.append((region, draw))
+    if taskbar_band is not None:
+        tb_row = taskbar_band[0]
+        for region in plane.regions:
+            for draw in region.draws:
+                if (
+                    isinstance(draw, StatusFieldDraw)
+                    and region.logical_y + draw.bounds.cell_y == tb_row
+                ):
+                    sf_left = region.logical_x + draw.bounds.cell_x
+                    if tb_status_left is None or sf_left < tb_status_left:
+                        tb_status_left = sf_left
+    tb_limit_row = taskbar_band[0] if taskbar_band is not None else 0
+    pane_index = 0
+    for region, draw in pane_entries:
+        accent = appearance.pane_accent(pane_index)
+        pane_index += 1
+        order.append(accent)
+        by_pane[(region.owner_id, region.owner_generation, region.region_id, draw.object_id)] = accent
+        if draw.content_region_id > 0:
+            rkey = (region.owner_id, region.owner_generation, draw.content_region_id)
+            by_region[rkey] = accent
+            outer_right = region.logical_x + draw.bounds.cell_right
+            outer_bottom = region.logical_y + draw.bounds.cell_bottom
+            content_flush_right = (
+                draw.content_bounds.cell_x + draw.content_bounds.cell_cols
+                == draw.bounds.cell_cols
+            )
+            content_flush_bottom = (
+                draw.content_bounds.cell_y + draw.content_bounds.cell_rows
+                == draw.bounds.cell_rows
+            )
+            headers[rkey] = PaneHeaderInfo(
+                title=draw.title,
+                focused=bool(draw.focused),
+                has_top_inset=draw.content_bounds.cell_y > 0,
+                has_left_rail=draw.content_bounds.cell_x >= 2,
+                print_right_edge=(
+                    appearance.is_print
+                    and content_flush_right
+                    and chrome_cols > 0
+                    and outer_right < chrome_cols
+                ),
+                print_bottom_edge=(
+                    appearance.is_print
+                    and content_flush_bottom
+                    and tb_limit_row > 0
+                    and outer_bottom < tb_limit_row
+                ),
+            )
+    connector_cols: tuple[int, int] | None = None
+    if taskbar_band is not None and tb_right_col > 0:
+        end_col = tb_status_left if tb_status_left is not None else chrome_cols
+        if end_col > tb_right_col:
+            connector_cols = (tb_right_col, end_col)
+    return PaneAccentMap(
+        by_pane, by_region, tuple(order), headers, taskbar_band, connector_cols
+    )
 
 
 def blend_rgb(
@@ -397,44 +456,56 @@ def paint_console_pane(
     focused = bool(draw.focused)
 
     has_console_rail = left_w >= 8
-    rail_w = max(5, min(8, left_w // 3))
+    rail_inset = 2 if left_w >= 20 else 0
+    rail_x = outer.left + rail_inset
+    rail_w = max(5, min(8, (left_w - rail_inset) // 3))
     bar_h = 2
-    cap_h = 6 if top_h == 0 else min(6, max(4, top_h // 3))
-    cap_w = min(64, max(24, outer.width // 8))
-    bar_y = outer.top + (2 if top_h == 0 else max(1, (cap_h - bar_h) // 2))
+    cap_h = 8 if top_h == 0 else min(8, max(5, top_h // 2))
+    cap_w = min(64, max(32, outer.width // 7))
+    cap_top = outer.top + 1 if top_h == 0 else outer.top
+    bar_y = cap_top + max(1, (cap_h - bar_h) // 2)
 
     # Choose the elbow radius so the inner curve stays completely clear of content.
-    # When top_h == 0 (integrated header in row 0), radius == left_w seats the
-    # quarter-arc cleanly inside the left rail band so its top meets MenuBarDraw
-    # seamlessly at (content.left, bar_y).
+    # When top_h == 0 (integrated header in row 0), radius == left_w - rail_inset
+    # seats the quarter-arc cleanly inside the left rail band so its top meets
+    # MenuBarDraw seamlessly at (content.left, bar_y).
     max_r = min(44, max(12, min(outer.width // 3, outer.height // 3)))
     if has_console_rail:
         if top_h == 0:
-            radius = max(12, min(max_r, left_w))
+            radius = max(12, min(max_r, left_w - rail_inset))
         else:
-            radius = max(12, min(max_r, left_w + top_h - max(rail_w, bar_h) - 2))
+            radius = max(12, min(max_r, left_w - rail_inset + top_h - max(rail_w, bar_h) - 2))
     else:
         radius = 0
 
     # Vertical split points along the left rail for the segmented Console look.
+    # Per console-desk.html, short tiled panes end cleanly in the segmented rail
+    # + accent dot; only tall full-height panes add the bottom-left elbow curve.
     has_bottom_curve = (
         has_console_rail
         and bottom_h >= 6
-        and outer.height >= max(10 * cell_h, 2 * radius + 48)
+        and outer.height >= max(28 * cell_h, 540)
     )
-    bottom_r = min(radius, max(12, left_w + bottom_h - max(rail_w, bar_h) - 2)) if has_bottom_curve else 0
+    bottom_r = (
+        min(radius, max(12, left_w - rail_inset + bottom_h - max(rail_w, bar_h) - 2))
+        if has_bottom_curve
+        else 0
+    )
+    rail_top_frac = 0.36 if has_bottom_curve else 0.48
     rail_top_end = outer.top + min(
-        max(radius + 24, int(outer.height * 0.36)),
-        outer.height - (bottom_r + 64 if has_bottom_curve else 48),
+        max(radius + 24, int(outer.height * rail_top_frac)),
+        outer.height - (bottom_r + 64 if has_bottom_curve else 64),
     )
-    seg_gap = max(6, min(12, cell_h // 2))
+    seg_gap = max(8, min(12, cell_h // 2))
     dot_size = rail_w
 
     # Compute lower segments on the left rail.
     segments: list[tuple[int, int, tuple[int, int, int]]] = []
     if has_console_rail:
         avail_bottom = (
-            outer.bottom - 2 - bottom_r - seg_gap if has_bottom_curve else outer.bottom - 4
+            outer.bottom - 2 - bottom_r - seg_gap
+            if has_bottom_curve
+            else outer.bottom - max(8, bottom_h)
         )
         cur = rail_top_end + seg_gap
         rem = avail_bottom - cur
@@ -454,12 +525,12 @@ def paint_console_pane(
             segments.append((cur, dot_size, mid))
 
     top_elbow = (
-        _elbow_surface(pygame_module, radius, rail_w, bar_h, accent, bottom=False, glow=focused)
+        _elbow_surface(pygame_module, radius, rail_w, bar_h, accent, bottom=False, glow=True)
         if has_console_rail
         else None
     )
     bottom_elbow = (
-        _elbow_surface(pygame_module, bottom_r, rail_w, bar_h, accent, bottom=True, glow=focused)
+        _elbow_surface(pygame_module, bottom_r, rail_w, bar_h, accent, bottom=True, glow=True)
         if has_bottom_curve
         else None
     )
@@ -487,23 +558,33 @@ def paint_console_pane(
 
         # 1. Top-left curved elbow (straddles top band and left band).
         if top_elbow is not None:
-            blit_clipped_tile(pygame_module, surface, top_elbow, outer.left, bar_y, visible)
+            blit_clipped_tile(pygame_module, surface, top_elbow, rail_x, bar_y, visible)
 
-        # 2. Horizontal 2px top bar extending from elbow right edge to end cap.
-        top_line_left = outer.left + radius
+        # 2. Horizontal 2px top bar + soft luminous halo extending from elbow to end cap.
+        top_line_left = rail_x + radius
         top_line_right = outer.right - max(0, cap_w // 2)
         if top_line_right > top_line_left:
+            glow_line = clipped_rect_fn(
+                pygame_module,
+                top_line_left,
+                bar_y + bar_h,
+                top_line_right,
+                bar_y + bar_h + 2,
+                visible,
+            )
+            if glow_line is not None:
+                surface.fill(blend_rgb(accent, appearance.surface, 0.18), glow_line)
             top_line = clipped_rect_fn(
                 pygame_module, top_line_left, bar_y, top_line_right, bar_y + bar_h, visible
             )
             if top_line is not None:
                 surface.fill(accent, top_line)
 
-        # 3. Top-right rounded end cap pill strictly inside outer.
+        # 3. Top-right rounded end cap pill centered on the 2px top rail.
         cap_rect = wide_rect_cls(
-            max(outer.left + radius, outer.right - cap_w),
-            outer.top,
-            min(cap_w, max(0, outer.width - radius)),
+            max(rail_x + radius, outer.right - cap_w),
+            cap_top,
+            min(cap_w, max(0, outer.right - (rail_x + radius))),
             cap_h,
         )
         if cap_rect.width >= 6 and cap_rect.height >= 4:
@@ -515,15 +596,20 @@ def paint_console_pane(
         rail_y0 = bar_y + radius
         rail_y1 = max(rail_y0, rail_top_end)
         if rail_y1 > rail_y0:
-            if focused:
-                glow_rect = clipped_rect_fn(
-                    pygame_module, outer.left, rail_y0, outer.left + rail_w + 3, rail_y1, visible
-                )
-                if glow_rect is not None:
-                    surface.fill(blend_rgb(accent, appearance.surface, 0.16), glow_rect)
+            glow_alpha = 0.20 if focused else 0.12
+            glow_rect = clipped_rect_fn(
+                pygame_module,
+                rail_x + rail_w,
+                rail_y0,
+                rail_x + rail_w + 3,
+                rail_y1,
+                visible,
+            )
+            if glow_rect is not None:
+                surface.fill(blend_rgb(accent, appearance.surface, glow_alpha), glow_rect)
             cap_r = min(rail_w // 2, max(0, (rail_y1 - rail_y0) // 2))
             shaft = clipped_rect_fn(
-                pygame_module, outer.left, rail_y0, outer.left + rail_w, rail_y1 - cap_r, visible
+                pygame_module, rail_x, rail_y0, rail_x + rail_w, rail_y1 - cap_r, visible
             )
             if shaft is not None:
                 surface.fill(accent, shaft)
@@ -531,7 +617,7 @@ def paint_console_pane(
                 paint_dot(
                     pygame_module,
                     surface,
-                    outer.left + rail_w // 2,
+                    rail_x + rail_w // 2,
                     rail_y1 - cap_r,
                     rail_w,
                     accent,
@@ -540,12 +626,12 @@ def paint_console_pane(
 
         # 5. Segmented lower left rail (mid segment, bright segment, accent dot).
         for seg_y, seg_h, seg_color in segments:
-            seg_rect = wide_rect_cls(outer.left, seg_y, rail_w, seg_h)
+            seg_rect = wide_rect_cls(rail_x, seg_y, rail_w, seg_h)
             if seg_h <= rail_w + 1:
                 paint_dot(
                     pygame_module,
                     surface,
-                    outer.left + rail_w // 2,
+                    rail_x + rail_w // 2,
                     seg_y + seg_h // 2,
                     rail_w,
                     seg_color,
@@ -559,20 +645,20 @@ def paint_console_pane(
         # 6. Bottom-left curved elbow + bottom accent tail on tall panes.
         if bottom_elbow is not None:
             b_top = outer.bottom - 2 - bottom_r
-            blit_clipped_tile(pygame_module, surface, bottom_elbow, outer.left, b_top, visible)
+            blit_clipped_tile(pygame_module, surface, bottom_elbow, rail_x, b_top, visible)
             tail_w = min(outer.width - bottom_r - 12, max(64, outer.width // 4))
             if tail_w > 0:
                 b_line = clipped_rect_fn(
                     pygame_module,
-                    outer.left + bottom_r,
+                    rail_x + bottom_r,
                     outer.bottom - 2 - bar_h,
-                    outer.left + bottom_r + tail_w,
+                    rail_x + bottom_r + tail_w,
                     outer.bottom - 2,
                     visible,
                 )
                 if b_line is not None:
                     surface.fill(accent, b_line)
-                rule_left = outer.left + bottom_r + tail_w + 12
+                rule_left = rail_x + bottom_r + tail_w + 12
                 if rule_left < outer.right:
                     tail_rule = clipped_rect_fn(
                         pygame_module,
@@ -587,7 +673,7 @@ def paint_console_pane(
 
     # 7. Tracked uppercase pane title cleanly seated in the reserved top header band.
     if draw.title and top_h >= max(10, cell_h // 2) and outer.width >= 6 * cell_w:
-        title_left = max(outer.left + (left_w if left_w > 0 else cell_w), outer.left + radius // 2 + 12)
+        title_left = max(outer.left + (left_w if left_w > 0 else cell_w), rail_x + radius // 2 + 12)
         title_right = outer.right - (cap_w + 12 if has_console_rail else cell_w)
         if title_right > title_left + 12:
             title_top = bar_y + bar_h + 1 if has_console_rail else outer.top
@@ -602,12 +688,12 @@ def paint_console_pane(
                     surface,
                     font,
                     draw.title,
-                    accent if focused else bright,
+                    accent,
                     left=title_left,
                     right=title_right,
                     center_y=(title_top + title_bottom) // 2,
                     clip=visible_title,
-                    tracking=max(2, cell_w // 4),
+                    tracking=max(2, cell_w // 3),
                     uppercase=True,
                 )
 
@@ -650,6 +736,58 @@ def console_grid_role_color(
 
 def console_task_is_launcher(kind: ControlKind) -> bool:
     return kind is ControlKind.LAUNCHER
+
+
+def clean_taskbar_label(label: str, kind: ControlKind, state: ControlState) -> str:
+    """Strip pure ASCII CELL frame delimiters ([1:Name*], [Name], <Name>) for Console/Print."""
+    text = label.strip()
+    if len(text) >= 2 and (
+        (text[0] == "[" and text[-1] == "]")
+        or (text[0] == "<" and text[-1] == ">")
+        or (text[0] == "(" and text[-1] == ")")
+        or (text[0] == "!" and text[-1] == "!")
+    ):
+        inner = text[1:-1]
+        if kind is ControlKind.TASK:
+            colon = inner.find(":")
+            if colon > 0 and inner[:colon].isdigit():
+                inner = inner[colon + 1:]
+            if inner.endswith("*") and (state & ControlState.SELECTED):
+                inner = inner[:-1]
+            elif inner.endswith("~") and (state & ControlState.MINIMIZED):
+                inner = inner[:-1]
+        if inner.strip():
+            return inner.strip()
+    return label
+
+
+def console_item_dot_color(
+    primary_text: str,
+    secondary_texts: tuple[str, ...],
+    *,
+    expandable: bool,
+    selected: bool,
+    current: bool,
+    enabled: bool,
+    unavailable: bool,
+    appearance: Appearance,
+    pane_accent: PaneAccent,
+) -> tuple[int, int, int]:
+    """Choose a subtle file/item dot hue for Console lists without reading app names."""
+    if not enabled or unavailable:
+        return appearance.disabled_text
+    if selected or current:
+        return pane_accent.accent
+    if expandable or any(t.strip().lower() in ("dir", "folder") for t in secondary_texts):
+        return pane_accent.accent
+    lower = primary_text.strip().lower()
+    if lower.endswith((".f", ".fs", ".4th", ".py", ".c", ".h")):
+        return appearance.info
+    if lower.endswith((".csv", ".tsv", ".json", ".toml")):
+        return appearance.success
+    if lower.endswith((".qoi", ".png", ".jpg", ".jpeg", ".pdf", ".svg")):
+        return (168, 162, 245)
+    return appearance.text
 
 
 def console_item_row_height(content, total_rows: int, has_header: bool, appearance: Appearance) -> int:
@@ -702,7 +840,9 @@ __all__ = [
     "blend_rgb",
     "blit_clipped_tile",
     "build_pane_accents",
+    "clean_taskbar_label",
     "console_grid_role_color",
+    "console_item_dot_color",
     "console_item_row_height",
     "console_severity_color",
     "console_task_is_launcher",

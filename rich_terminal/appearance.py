@@ -66,8 +66,8 @@ PRINT_LAYOUT_METRICS = LayoutMetrics(
     pane_inset_top=0,
     pane_inset_right=0,
     pane_inset_bottom=0,
-    pane_gap_cols=1,
-    pane_gap_rows=1,
+    pane_gap_cols=0,
+    pane_gap_rows=0,
 )
 
 

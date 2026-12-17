@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,11 +61,11 @@ def discover_fallback_fonts(families=DEFAULT_FALLBACK_FAMILIES) -> tuple[Path, .
     return tuple(found)
 
 
-def _match_font_family(family: str) -> Path | None:
-    """Resolve one exact fontconfig family to its file path, or None."""
+def _match_font_pattern(family: str, pattern: str = "") -> Path | None:
+    """Resolve one exact fontconfig family + optional style pattern to its file path."""
     try:
         result = subprocess.run(
-            ["fc-match", "-f", "%{file}\n%{family[0]}", family],
+            ["fc-match", "-f", "%{file}\n%{family[0]}", family + pattern],
             capture_output=True,
             text=True,
             timeout=5,
@@ -77,6 +78,11 @@ def _match_font_family(family: str) -> Path | None:
         return None
     path = Path(path_text)
     return path if path.is_file() else None
+
+
+def _match_font_family(family: str) -> Path | None:
+    """Resolve one exact fontconfig family to its file path, or None."""
+    return _match_font_pattern(family)
 
 
 _LOOK_FONT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -116,6 +122,26 @@ _LOOK_FONT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+_LOOK_WEIGHT_PATTERNS: dict[str, dict[str, tuple[str, str]]] = {
+    "console": {
+        "light": ("control", ":weight=light"),
+        "regular": ("control", ":weight=regular"),
+        "medium": ("control", ":weight=medium"),
+        "semibold": ("control", ":weight=semibold"),
+    },
+    "print": {
+        "regular": ("control", ":weight=regular"),
+        "medium": ("control", ":weight=medium"),
+        "semibold": ("control", ":weight=semibold"),
+        "serif": ("serif", ":weight=semibold"),
+        "serif_bold": ("serif", ":weight=bold"),
+    },
+}
+
+_LOOK_WEIGHT_CACHE: dict[str, dict[str, Path]] = {}
+_TYPOGRAPHY_CACHE_MAX = 16
+_TYPOGRAPHY_CACHE: OrderedDict[tuple, "LookTypography"] = OrderedDict()
+
 
 def discover_look_fonts(look: str) -> dict[str, Path]:
     """Discover the best installed font faces for a terminal look.
@@ -134,6 +160,167 @@ def discover_look_fonts(look: str) -> dict[str, Path]:
                 resolved[role] = path
                 break
     return resolved
+
+
+def discover_look_font_weights(look: str) -> dict[str, Path]:
+    """Discover cached per-weight face files for a terminal look."""
+    cached = _LOOK_WEIGHT_CACHE.get(look)
+    if cached is not None:
+        return dict(cached)
+    candidates = _LOOK_FONT_CANDIDATES.get(look)
+    patterns = _LOOK_WEIGHT_PATTERNS.get(look)
+    if not candidates or not patterns:
+        return {}
+    chosen_family: dict[str, str] = {}
+    for role, families in candidates.items():
+        for family in families:
+            if _match_font_family(family) is not None:
+                chosen_family[role] = family
+                break
+    resolved: dict[str, Path] = {}
+    for weight_key, (role, pattern) in patterns.items():
+        family = chosen_family.get(role)
+        if not family:
+            continue
+        path = _match_font_pattern(family, pattern) or _match_font_family(family)
+        if path is not None:
+            resolved[weight_key] = path
+    _LOOK_WEIGHT_CACHE[look] = dict(resolved)
+    return resolved
+
+
+@dataclass(frozen=True, slots=True)
+class LookTypography:
+    """Host-only typographic ramp for Console and Print looks."""
+
+    title: object
+    menu: object
+    tab: object
+    body: object
+    body_strong: object
+    meta: object
+    popup: object
+    popup_strong: object
+    taskbar: object
+    taskbar_strong: object
+    serif: object
+
+
+def resolve_look_typography(
+    pygame_module,
+    control_font,
+    cell_height: int,
+    look: str,
+) -> LookTypography:
+    """Return a cached multi-size/weight LookTypography ramp, or fallback to CONTROL_FONT."""
+    if look not in ("console", "print") or not isinstance(control_font, FontSet):
+        return LookTypography(
+            title=control_font,
+            menu=control_font,
+            tab=control_font,
+            body=control_font,
+            body_strong=control_font,
+            meta=control_font,
+            popup=control_font,
+            popup_strong=control_font,
+            taskbar=control_font,
+            taskbar_strong=control_font,
+            serif=control_font,
+        )
+    primary_path = control_font.faces[0].path
+    fallback_paths = tuple(face.path for face in control_font.faces[1:])
+    key = (id(pygame_module), look, cell_height, primary_path, fallback_paths)
+    cached = _TYPOGRAPHY_CACHE.get(key)
+    if cached is not None:
+        _TYPOGRAPHY_CACHE.move_to_end(key)
+        return cached
+    weights = discover_look_font_weights(look)
+    reg_path = weights.get("regular", primary_path)
+    med_path = weights.get("medium", reg_path)
+    semi_path = weights.get("semibold", med_path)
+    light_path = weights.get("light", reg_path)
+    serif_path = weights.get("serif_bold") or weights.get("serif") or semi_path
+    bold_styles = {"bold": semi_path} if semi_path != reg_path else {}
+
+    def make(path: Path, px: int, *, with_bold: bool = False) -> FontSet:
+        styles = bold_styles if (with_bold and path != semi_path) else {}
+        return FontSet(
+            pygame_module,
+            path,
+            max(9, px),
+            fallback_paths,
+            cells=False,
+            styles=styles,
+        )
+
+    if look == "console":
+        title_px = max(14, int(round(cell_height * 1.05)))
+        menu_px = max(11, int(round(cell_height * 0.62)))
+        tab_px = max(11, int(round(cell_height * 0.68)))
+        body_px = max(12, int(round(cell_height * 0.78)))
+        meta_px = max(10, int(round(cell_height * 0.58)))
+        popup_px = max(12, int(round(cell_height * 0.78)))
+        taskbar_px = max(11, int(round(cell_height * 0.62)))
+        title_f = make(light_path, title_px)
+        menu_f = make(med_path, menu_px, with_bold=True)
+        tab_f = make(reg_path, tab_px, with_bold=True)
+        body_f = make(reg_path, body_px, with_bold=True)
+        body_strong_f = make(semi_path, body_px)
+        meta_f = make(med_path, meta_px)
+        popup_f = make(reg_path, popup_px, with_bold=True)
+        popup_strong_f = make(semi_path, popup_px)
+        taskbar_f = make(med_path, taskbar_px, with_bold=True)
+        taskbar_strong_f = make(semi_path, taskbar_px)
+        rack = LookTypography(
+            title=title_f,
+            menu=menu_f,
+            tab=tab_f,
+            body=body_f,
+            body_strong=body_strong_f,
+            meta=meta_f,
+            popup=popup_f,
+            popup_strong=popup_strong_f,
+            taskbar=taskbar_f,
+            taskbar_strong=taskbar_strong_f,
+            serif=title_f,
+        )
+    else:
+        title_px = max(13, int(round(cell_height * 0.84)))
+        menu_px = max(12, int(round(cell_height * 0.76)))
+        tab_px = max(12, int(round(cell_height * 0.76)))
+        body_px = max(12, int(round(cell_height * 0.78)))
+        meta_px = max(11, int(round(cell_height * 0.64)))
+        popup_px = max(13, int(round(cell_height * 0.84)))
+        taskbar_px = max(12, int(round(cell_height * 0.72)))
+        serif_px = max(14, int(round(cell_height * 1.00)))
+        title_f = make(semi_path, title_px)
+        menu_f = make(med_path, menu_px, with_bold=True)
+        tab_f = make(reg_path, tab_px, with_bold=True)
+        body_f = make(med_path, body_px, with_bold=True)
+        body_strong_f = make(semi_path, body_px)
+        meta_f = make(reg_path, meta_px)
+        popup_f = make(med_path, popup_px, with_bold=True)
+        popup_strong_f = make(semi_path, popup_px)
+        taskbar_f = make(med_path, taskbar_px, with_bold=True)
+        taskbar_strong_f = make(semi_path, taskbar_px)
+        serif_f = make(serif_path, serif_px)
+        rack = LookTypography(
+            title=title_f,
+            menu=menu_f,
+            tab=tab_f,
+            body=body_f,
+            body_strong=body_strong_f,
+            meta=meta_f,
+            popup=popup_f,
+            popup_strong=popup_strong_f,
+            taskbar=taskbar_f,
+            taskbar_strong=taskbar_strong_f,
+            serif=serif_f,
+        )
+    while len(_TYPOGRAPHY_CACHE) >= _TYPOGRAPHY_CACHE_MAX:
+        _TYPOGRAPHY_CACHE.popitem(last=False)
+    _TYPOGRAPHY_CACHE[key] = rack
+    return rack
 
 
 # fontconfig patterns for the styled faces of one family.

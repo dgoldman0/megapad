@@ -594,3 +594,121 @@ def test_inline_pane_header_on_lower_row_pane_and_closed_selected_menu() -> None
     assert tuple(surf.get_at((file_target.rect.left + 2, file_target.rect.top + 2)))[:3] == PRINT_APPEARANCE.surface
 
 
+def test_clean_taskbar_label_strips_cell_delimiters_only() -> None:
+    from rich_terminal.look_console import clean_taskbar_label
+    from rich_terminal.retained_scene import ControlKind, ControlState
+
+    active = ControlState.VISIBLE | ControlState.ENABLED
+    assert clean_taskbar_label("[1:Akashic Pa*]", ControlKind.TASK, active | ControlState.SELECTED) == "Akashic Pa"
+    assert clean_taskbar_label("[2:Daybook~]", ControlKind.TASK, active | ControlState.MINIMIZED) == "Daybook"
+    assert clean_taskbar_label("[3:Grid]", ControlKind.TASK, active) == "Grid"
+    assert clean_taskbar_label("<Streams>", ControlKind.LAUNCHER, active) == "Streams"
+    assert clean_taskbar_label("[Akashic Pa]", ControlKind.LAUNCHER, active) == "Akashic Pa"
+    assert clean_taskbar_label("Editor", ControlKind.TASK, active) == "Editor"
+    assert clean_taskbar_label("Apps", ControlKind.LAUNCHER, active) == "Apps"
+
+
+@pytest.mark.parametrize("appearance_obj", (CONSOLE_APPEARANCE, PRINT_APPEARANCE))
+def test_readonly_field_renders_visible_formula_box_in_console_and_print(appearance_obj) -> None:
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import composite_draw_plane_result
+    from rich_terminal.retained_scene import ControlState, ObjectBounds
+    from rich_terminal.retained_view import FieldDraw, RetainedDrawPlane, RetainedRegionDraw
+    from rich_terminal.semantic_fields import FieldContent, FieldFlag, FieldKind, FieldRect
+
+    pygame.font.init()
+    font = pygame.font.Font(None, 16)
+    content = FieldContent(
+        content_revision=1,
+        kind=FieldKind.TEXT,
+        flags=FieldFlag.READ_ONLY,
+        label_bounds=FieldRect(1, 0, 2, 1),
+        value_bounds=FieldRect(4, 0, 20, 1),
+        text="=42+8",
+        placeholder="",
+        caret=0,
+        anchor=0,
+        scroll=0,
+    )
+    draw = FieldDraw(
+        control_id=10,
+        state=ControlState.VISIBLE | ControlState.ENABLED,
+        order=0,
+        z_order=0,
+        bounds=ObjectBounds(0, 0, 24, 1),
+        label="A1",
+        content=content,
+    )
+    region = RetainedRegionDraw(1, 1, 1, 0, 0, 24, 1, 0, 0, 0, 0, 0, False, (draw,))
+    surf = pygame.Surface((240, 20))
+    surf.fill(appearance_obj.surface)
+    composite_draw_plane_result(
+        pygame, surf, RetainedDrawPlane(True, True, (region,)), font, 10, 20,
+        control_font=font, appearance=appearance_obj,
+    )
+    # Border at top edge of the value box (x=120, y=1) must contrast with surface ground.
+    border_px = tuple(surf.get_at((120, 1)))[:3]
+    assert border_px != appearance_obj.surface
+
+
+def test_print_zero_gap_pane_edge_borders_partial_repaint_parity() -> None:
+    pygame = pytest.importorskip("pygame")
+    from rich_terminal.pygame_view import (
+        PixelRect,
+        composite_draw_plane_result,
+        repaint_draw_plane_area,
+        retained_plane_layout,
+    )
+    from rich_terminal.retained_scene import ControlKind, ControlState, ObjectBounds
+    from rich_terminal.retained_view import (
+        MenuBarDraw,
+        MenuDraw,
+        PaneDraw,
+        RetainedDrawPlane,
+        RetainedRegionDraw,
+        TaskBarDraw,
+        TaskDraw,
+    )
+
+    assert PRINT_LAYOUT_METRICS.pane_gap_cols == 0
+    assert PRINT_LAYOUT_METRICS.pane_gap_rows == 0
+    pygame.font.init()
+    font = pygame.font.Font(None, 16)
+    active = ControlState.VISIBLE | ControlState.ENABLED
+    pane = PaneDraw(10, 0, ObjectBounds(0, 0, 25, 18), 2, ObjectBounds(0, 0, 25, 18), "Pad", True)
+    tbar = TaskBarDraw(
+        20, active, 0, 0, ObjectBounds(0, 36, 50, 2),
+        (TaskDraw(21, ControlKind.TASK, active | ControlState.SELECTED, 0, ObjectBounds(0, 0, 10, 2), "Pad", ""),),
+    )
+    chrome = RetainedRegionDraw(1, 1, 1, 0, 0, 50, 38, 0, 0, 0, 0, -3, False, (pane, tbar), ground=True)
+    mbar = MenuBarDraw(
+        30, active, 0, 0, ObjectBounds(0, 0, 25, 2),
+        (MenuDraw(31, active, 0, "File", ()),),
+    )
+    content_reg = RetainedRegionDraw(1, 1, 2, 0, 0, 50, 38, 0, 0, 25, 18, 0, True, (mbar,), ground=True)
+    plane = RetainedDrawPlane(True, True, (chrome, content_reg))
+
+    full = pygame.Surface((500, 760))
+    partial = pygame.Surface((500, 760))
+    full.fill(PRINT_APPEARANCE.surface)
+    partial.fill(PRINT_APPEARANCE.surface)
+    composite_draw_plane_result(
+        pygame, full, plane, font, 10, 20, control_font=font, appearance=PRINT_APPEARANCE
+    )
+    layout = retained_plane_layout(
+        pygame, plane, 500, 760, 10, 20, control_font=font, appearance=PRINT_APPEARANCE
+    )
+    for x0, x1 in zip((0, 120, 247, 255, 500), (120, 247, 255, 500)):
+        for y0, y1 in zip((0, 40, 357, 365, 760), (40, 357, 365, 760)):
+            repaint_draw_plane_area(
+                pygame, partial, plane, font, 10, 20,
+                PixelRect(x0, y0, x1, y1), layout=layout, control_font=font,
+                appearance=PRINT_APPEARANCE,
+            )
+    assert pygame.image.tobytes(partial, "RGBA") == pygame.image.tobytes(full, "RGBA")
+    # Crisp 2px ink right edge at x=248..249 and bottom edge at y=358..359.
+    assert tuple(full.get_at((249, 100)))[:3] == PRINT_APPEARANCE.border
+    assert tuple(full.get_at((100, 359)))[:3] == PRINT_APPEARANCE.border
+
+
+
