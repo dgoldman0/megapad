@@ -300,3 +300,290 @@ def test_typed_slots_named_effects_and_strict_mode() -> None:
         "UROKO-STRICT-OFF",
     ])
     assert " ".join(output.split()) == "1 2"  # UERR-UNDEF = 2
+
+
+def test_word_registry_flags_xt_and_body_inference() -> None:
+    output = _run([
+        "REQUIRE uroko.f",
+        "U: SQ ( n: n -- n: n ) DUP * ;",
+        "U: SHOW ( n: n -- ) . ;",
+        "U: NAP ( -- ) YIELD ;",
+        "U: CALL-NAP ( -- ) NAP ;",
+        'S" SQ" UROKO-WORD? . DUP UROKO-WORD-FLAGS . DUP UROKO-WORD-XT 0<> . UROKO-WORD-BODY NIP .',
+        'S" SHOW" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" NAP" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" CALL-NAP" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        # Managed-data seeded entries carry exact flags and arities
+        'S" OBJ-OPEN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" OBJ-CLOSE" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" OBJ-POLL" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" OBJ-OWNER-RELEASE" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" OBJ@" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        'S" OBJ>SPAN" UROKO-EFFECT? . . .',
+        'S" NO-SUCH" UROKO-WORD? . .',
+        "UROKO-FINDINGS .",
+    ])
+    assert " ".join(output.split()) == (
+        "-1 16 -1 5 "   # SQ: found, UWF-LM1-OK(16), xt!=0, len("DUP *")=5
+        "0 "            # SHOW: I/O -> not LM1-ok
+        "4 "            # NAP: UWF-MAY-WAIT(4)
+        "4 "            # CALL-NAP: inferred bottom-up UWF-MAY-WAIT(4)
+        "128 "          # OBJ-OPEN: UWF-OPENS-WIN(128)
+        "256 "          # OBJ-CLOSE: UWF-CLOSES-WIN(256)
+        "9 "            # OBJ-POLL: UWF-NEEDS-WIN(1)|UWF-MAY-POLL(8)
+        "6 "            # OBJ-OWNER-RELEASE: UWF-OUTSIDE-WIN(2)|UWF-MAY-WAIT(4)
+        "17 "           # OBJ@: UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)
+        "-1 2 3 "       # OBJ>SPAN: 3 in (ref + span), 2 out (u + ior)
+        "0 0 "          # NO-SUCH missing
+        "0"             # zero findings
+    )
+    # Bottom-up UWF-NEEDS-WIN and UWF-MAY-POLL inference (checker mode)
+    assert _check_source(
+        ": NEED-WIN ( r: ref -- n: u ) OBJ-LENGTH DROP ;\n"
+        ": POLL-HELPER ( -- ) OBJ-POLL DROP ;\n"
+        ": SELF-WIN ( h: handle -- n: u ) OBJ-OPEN DROP OBJ-GET DROP OBJ-LENGTH DROP OBJ-CLOSE ;\n",
+        extra=[
+            'S" NEED-WIN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" POLL-HELPER" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" SELF-WIN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        ],
+    ) == [0, 0, 17, 9, 0]
+
+
+def test_static_quotations_and_call() -> None:
+    output = _run([
+        "REQUIRE uroko.f",
+        "3 { DUP * } CALL .",
+        "4 { { 1+ } CALL 2* } CALL .",
+        "U: APPLY-SQ ( n: n -- n: n ) { DUP * } CALL ;",
+        "7 APPLY-SQ .",
+        'S" APPLY-SQ" UROKO-WORD? DROP DUP UROKO-WORD-FLAGS . UROKO-WORD-XT 0<> .',
+        "U: MAKE-Q ( -- q: xt( n: n -- n: n ) ) { 1+ } ;",
+        "41 MAKE-Q CALL .",
+        "UROKO-FINDINGS .",
+    ])
+    assert " ".join(output.split()) == "9 10 49 16 -1 42 0"
+
+    # Typed xt slot with quotation + mismatch error
+    assert _check_source(
+        "VARIABLE FN ( holds: xt( n: n -- n: n ) )\n"
+        ": SET-OK ( -- ) { DUP * } FN ! ;\n"
+        ": RUN-FN ( n: n -- n: n ) FN @ CALL ;\n"
+    ) == [0, 0]
+    assert _check_source(
+        "VARIABLE FN ( holds: xt( n: n -- n: n ) )\n"
+        ": SET-BAD ( -- ) { + } FN ! ;\n"
+    ) == [1, 14]  # UERR-XT-EFFECT
+    # Non-xt to CALL -> UERR-KIND; unknown xt outside/inside window
+    assert _check_source(": BAD-CALL ( n: n -- ) CALL ;\n") == [1, 8]  # UERR-KIND
+    assert _check_source("VARIABLE RAW\n: BLIND-C ( -- ) RAW @ CALL ;\n") == [1, 15]  # UERR-XT-UNKNOWN
+    assert _check_source(
+        "VARIABLE RAW\n: BLIND-W ( -- ) OBJ-OPEN DROP RAW @ CALL OBJ-CLOSE ;\n"
+    ) == [1, 19]  # UERR-UNBOUNDED-WIN
+    # Flag propagation through CALL: wait in window & poll invalidation
+    assert _check_source(
+        ": WAIT-Q ( -- ) OBJ-OPEN DROP { YIELD } CALL OBJ-CLOSE ;\n"
+    ) == [1, 18]  # UERR-WAIT-IN-WIN
+    assert _check_source(
+        ": POLL-Q ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP { OBJ-POLL DROP } CALL OBJ-LENGTH DROP OBJ-CLOSE ;\n"
+    ) == [1, 17]  # UERR-REF-DEAD
+
+
+def test_managed_data_rules_1_to_8() -> None:
+    # Rule 1: window pairing & outside-window words
+    assert _check_source(": OPEN-ONLY ( -- ) OBJ-OPEN DROP ;\n") == [1, 16]          # UERR-WIN-PAIR
+    assert _check_source(": CLOSE-ONLY ( -- ) OBJ-CLOSE ;\n") == [1, 16]
+    assert _check_source(": ONE-ARM ( f: flag -- ) IF OBJ-OPEN DROP THEN ;\n") == [1, 16]
+    assert _check_source(
+        ": EARLY-WIN ( f: flag -- ) OBJ-OPEN DROP IF EXIT THEN OBJ-CLOSE ;\n"
+    ) == [1, 16]
+    assert _check_source(
+        ": REL-IN-WIN ( -- ) OBJ-OPEN DROP 1 1 OBJ-OWNER-RELEASE DROP OBJ-CLOSE ;\n"
+    ) == [1, 16]
+    assert _check_source(
+        ": COLL-IN-WIN ( -- ) OBJ-OPEN DROP 0 OBJ-COLLECT DROP OBJ-CLOSE ;\n"
+    ) == [1, 16]
+    assert _check_source(
+        ": GET-AFTER-CLOSE ( h: handle -- ) OBJ-OPEN DROP OBJ-CLOSE OBJ-GET 2DROP ;\n"
+    ) == [1, 16]
+
+    # Rule 2: references die on outermost close and poll true branch
+    assert _check_source(
+        ": ESC-REF ( h: handle -- r: ref ) OBJ-OPEN DROP OBJ-GET DROP OBJ-CLOSE ;\n"
+    ) == [1, 17]  # UERR-REF-DEAD
+    assert _check_source(
+        ": USE-DEAD ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP OBJ-CLOSE OBJ-LENGTH DROP ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": STALE-NEXT-WIN ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP OBJ-CLOSE\n"
+        "  OBJ-OPEN DROP OBJ-LENGTH DROP OBJ-CLOSE ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": WITHIN-ESC ( h: handle -- r: ref ) { OBJ-GET THROW } OBJ-WITHIN ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": POLL-TRUE-DEAD ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP\n"
+        "  OBJ-POLL IF OBJ-LENGTH DROP ELSE OBJ-LENGTH DROP THEN OBJ-CLOSE ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": POLL-UNREFRESHED ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP OBJ-POLL IF THEN OBJ-LENGTH DROP OBJ-CLOSE ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": POLL-DROP-DEAD ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP OBJ-GET DROP OBJ-POLL DROP OBJ-LENGTH DROP OBJ-CLOSE ;\n"
+    ) == [1, 17]
+    assert _check_source(
+        ": POLL-REFRESH-OK ( h: handle -- n: u )\n"
+        "  OBJ-OPEN DROP DUP OBJ-GET THROW\n"
+        "  OBJ-POLL IF DROP DUP OBJ-GET THROW THEN\n"
+        "  NIP OBJ-LENGTH THROW OBJ-CLOSE ;\n"
+    ) == [0, 0]
+
+    # Rule 3 & 4: no storing refs, no writing refs (including ref-derived addrs)
+    assert _check_source(": R-READ-OK ( r: ref -- x ) 8 + @ ;\n") == [0, 0]
+    assert _check_source(": R-ADDR-WR ( x r: ref -- ) 8 + ! ;\n") == [1, 11]           # UERR-WRITE-REF
+    assert _check_source(": R-2STORE ( x y r: ref -- ) 2! ;\n") == [1, 11]
+    assert _check_source(": R-MOVE ( a: addr r: ref u: u -- ) MOVE ;\n") == [1, 11]
+    assert _check_source(": R-FILL ( r: ref u: u c: char -- ) FILL ;\n") == [1, 11]
+    assert _check_source(": R-ERASE ( r: ref u: u -- ) ERASE ;\n") == [1, 11]
+    assert _check_source("VARIABLE BOX\n: R-KEEP2 ( x r: ref -- ) BOX 2! ;\n") == [1, 12]  # UERR-STORE-REF
+    assert _check_source(": R-COMMA ( r: ref -- ) , ;\n") == [1, 12]
+    assert _check_source("0 VALUE VBOX\n: R-TO ( r: ref -- ) TO VBOX ;\n") == [1, 12]
+
+    # Rule 5: no waiting in a window or caller-window word
+    assert _check_source(": WAIT-MS ( -- ) OBJ-OPEN DROP 10 MS OBJ-CLOSE ;\n") == [1, 18]  # UERR-WAIT-IN-WIN
+    assert _check_source(": WAIT-KEY ( r: ref -- ) KEY 2DROP ;\n") == [1, 18]
+    assert _check_source(": WAIT-YIELD ( r: ref -- ) YIELD DROP ;\n") == [1, 18]
+    assert _check_source(": WAIT-WITHIN ( -- ) { 10 MS } OBJ-WITHIN ;\n") == [1, 18]
+
+    # Rule 6: windows stay short (unbounded loops / recursion must poll)
+    assert _check_source(": INF-WIN ( -- ) OBJ-OPEN DROP BEGIN AGAIN OBJ-CLOSE ;\n") == [1, 19]  # UERR-UNBOUNDED-WIN
+    assert _check_source(
+        ": WHILE-NO-POLL ( n: n -- ) OBJ-OPEN DROP BEGIN DUP WHILE 1- REPEAT DROP OBJ-CLOSE ;\n"
+    ) == [1, 19]
+    assert _check_source(
+        ": REC-NO-POLL ( n: n r: ref -- ) OVER IF SWAP 1- SWAP RECURSE ELSE 2DROP THEN ;\n"
+    ) == [1, 19]
+    assert _check_source(
+        ": POLL-LOOP-OK ( n: n -- ) OBJ-OPEN DROP BEGIN DUP WHILE OBJ-POLL DROP 1- REPEAT DROP OBJ-CLOSE ;\n"
+    ) == [0, 0]
+    assert _check_source(
+        ": DO-LOOP-OK ( n: n -- ) OBJ-OPEN DROP 0 ?DO LOOP OBJ-CLOSE ;\n"
+    ) == [0, 0]
+
+    # Rule 7: values checked before use (OBJ>REF, OBJ>INT, INT>OBJ)
+    assert _check_source(
+        ": TAKE-R ( r: ref -- ) DROP ;\n"
+        ": BAD-T2R ( t: tagged -- ) TAKE-R ;\n"
+    ) == [1, 9]  # UERR-MANAGED-MIX
+    assert _check_source(
+        ": TAKE-R ( r: ref -- ) DROP ;\n"
+        ": OK-T2R ( t: tagged -- ) OBJ>REF THROW TAKE-R ;\n"
+    ) == [0, 0]
+    assert _check_source(": BAD-T2N ( t: tagged -- n: n ) 1+ ;\n") == [1, 9]
+    assert _check_source(": OK-T2N ( t: tagged -- n: n ) OBJ>INT THROW 1+ ;\n") == [0, 0]
+    assert _check_source(
+        ": TAKE-T ( t: tagged -- ) DROP ;\n"
+        ": BAD-N2T ( n: n -- ) TAKE-T ;\n"
+    ) == [1, 9]
+    assert _check_source(
+        ": TAKE-T ( t: tagged -- ) DROP ;\n"
+        ": OK-N2T ( n: n -- ) INT>OBJ THROW TAKE-T ;\n"
+    ) == [0, 0]
+
+    # Rule 8: covariant OBJ-GET & handle separation
+    assert _check_source(
+        "( kind: concept record )\n"
+        "( kind: topic record )\n"
+        ": USE-C ( c: concept -- ) DROP ;\n"
+        ": USE-TH ( h: handle( topic ) -- ) DROP ;\n"
+        ": GET-OK ( h: handle( concept ) -- ) { OBJ-GET THROW USE-C } OBJ-WITHIN ;\n"
+    ) == [0, 0]
+    assert _check_source(
+        "( kind: concept record )\n"
+        "( kind: topic record )\n"
+        ": USE-TH ( h: handle( topic ) -- ) DROP ;\n"
+        ": BAD-H ( h: handle( concept ) -- ) USE-TH ;\n"
+    ) == [1, 9]  # UERR-MANAGED-MIX
+    assert _check_source(": BAD-GET ( n: n -- ) OBJ-OPEN DROP OBJ-GET 2DROP OBJ-CLOSE ;\n") == [1, 10]  # UERR-HANDLE
+
+
+def test_mechanical_r_fetch_and_r_from_in_do_loop() -> None:
+    assert _check_source(
+        ": BUG-RFETCH ( x -- ) >R 4 0 ?DO R@ DROP LOOP R> DROP ;\n"
+    ) == [1, 20]  # UERR-R-IN-DO
+    assert _check_source(
+        ": BUG-RFROM ( x -- ) >R 4 0 ?DO R> DROP LOOP R> DROP ;\n"
+    ) == [1, 6]   # UERR-RSTACK
+    assert _check_source(
+        ": OK-INNER-R ( -- ) 4 0 ?DO 5 >R R@ DROP R> DROP LOOP ;\n"
+    ) == [0, 0]
+
+
+def test_record_declarations_and_study_concept_map_sketch() -> None:
+    # Live RECORD execution (both normal record and span-carrying record)
+    output = _run([
+        "REQUIRE uroko.f",
+        "RECORD concept ( name: string  links: list( concept )  seen: u )",
+        "RECORD slice ( label: string  buf: span  off: u )",
+        'S" concept" UROKO-RECORD? . UROKO-RECORD-COUNTS . .',
+        'S" slice" UROKO-RECORD? . UROKO-RECORD-COUNTS . .',
+        'S" concept.links" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        "111 222 42 MAKE-concept . DUP concept.name . DUP concept.links . DUP concept.seen .",
+        "99 OVER concept.seen! . DUP concept.seen .",
+        "DUP >concept . OVER = . DROP",
+        "10 1000 32 7 MAKE-slice . DUP slice.buf . . DUP slice.off .",
+        "DUP 2000 64 ROT slice.buf! . DUP slice.buf . .",
+        # Runtime shape check rejects a slice passed to >concept
+        ">concept . .",
+        "UROKO-FINDINGS .",
+    ])
+    assert " ".join(output.split()) == (
+        "-1 1 2 "           # concept: found, 1 raw, 2 tagged
+        "-1 3 1 "           # slice:   found, 3 raw (span=2 + off=1), 1 tagged
+        "81 "               # UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)|UWF-RECORD-OP(64)
+        "0 111 222 42 "     # MAKE-concept & readers
+        "0 99 "             # concept.seen! & updated reader
+        "0 -1 "             # >concept succeeds on concept
+        "0 32 1000 7 "      # MAKE-slice & readers
+        "0 64 2000 "        # slice.buf! & updated reader
+        "-1 0 "             # >concept rejects slice (ior=-1, r=0)
+        "0"                 # zero findings
+    )
+
+    # Study Concept Map sketch type-checking (checker mode)
+    sketch = (
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": TITLE ( buf: span  c: concept -- n: u ) concept.name -ROT OBJ>SPAN THROW ;\n"
+        ": TITLE-H ( buf: span  h: handle( concept ) -- n: u )\n"
+        "  { OBJ-GET THROW TITLE } OBJ-WITHIN ;\n"
+        ": TITLE-BRACK ( buf: span  h: handle( concept ) -- n: u )\n"
+        "  [: OBJ-GET THROW concept.name -ROT OBJ>SPAN THROW ;] OBJ-WITHIN ;\n"
+        ": GET-LINKS ( c: concept -- l: list( concept ) ) { concept.links } CALL ;\n"
+        ": SET-SEEN ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;\n"
+        ": NARROW-NAME ( r: ref -- s: string ) >concept THROW concept.name ;\n"
+        ": MAKE-IT ( s: string  l: list( concept ) -- c: concept ) 0 MAKE-concept THROW ;\n"
+    )
+    assert _check_source(
+        sketch,
+        extra=[
+            'S" TITLE" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" TITLE-H" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" GET-LINKS" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        ],
+    ) == [0, 0, 1, 0, 17]  # TITLE=NEEDS-WIN(1), TITLE-H=0, GET-LINKS=NEEDS-WIN|LM1-OK(17)
+
+    # Rule 7 & field type mismatches on RECORD words
+    assert _check_source(
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": BAD-NARROW ( r: ref -- s: string ) concept.name ;\n"
+    ) == [1, 9]  # UERR-MANAGED-MIX
+    assert _check_source(
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": BAD-WRITE ( s: string  c: concept -- ior: n ) concept.links! ;\n"
+    ) == [1, 9]  # UERR-MANAGED-MIX

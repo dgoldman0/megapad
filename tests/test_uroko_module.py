@@ -82,6 +82,24 @@ class TestUrokoModule(_KDOSTestBase):
             "UROKO-CLEAR-FINDINGS",
             "U: BAD-I ( n -- ) 0 DO 5 >R I DROP R> DROP LOOP ;",
             "UROKO-LAST-ERR 9000 + .",
+            # Slice 2: { ... } static quotations + CALL executing natively on BIOS
+            "UROKO-CLEAR-FINDINGS",
+            "3 { DUP * } CALL 10000 + .",
+            "U: BIOS-SQ ( n: n -- n: n ) { DUP * } CALL ;",
+            "7 BIOS-SQ 11000 + .",
+            'S" BIOS-SQ" UROKO-WORD? DROP UROKO-WORD-FLAGS 12000 + .',
+            # Slice 2: RECORD declaration, counts, and native runtime accessors
+            "RECORD concept ( name: string  links: list( concept )  seen: u )",
+            'S" concept" UROKO-RECORD? DROP UROKO-RECORD-COUNTS 13000 + . 13100 + .',
+            "11 22 42 MAKE-concept DROP DUP concept.seen 14000 + . 99 OVER concept.seen! DROP concept.seen 14100 + .",
+            # Slice 2: mechanical R@-on-DO-frame check (UERR-R-IN-DO = 20)
+            "UROKO-CLEAR-FINDINGS",
+            "U: BAD-RDO ( x -- ) >R 4 0 ?DO R@ DROP LOOP R> DROP ;",
+            "UROKO-LAST-ERR 15000 + .",
+            # Slice 2: managed-data dead ref escaping closed window (UERR-REF-DEAD = 17)
+            "UROKO-CLEAR-FINDINGS",
+            "U: BAD-ESC ( h: handle -- r: ref ) OBJ-OPEN DROP OBJ-GET DROP OBJ-CLOSE ;",
+            "UROKO-LAST-ERR 16000 + .",
         ]
         output = self._run_volume(lines)
         for printed in (
@@ -92,5 +110,12 @@ class TestUrokoModule(_KDOSTestBase):
             "7100",          # BAD-DEF was not compiled
             "8011",          # UERR-WRITE-REF = 11
             "9007",          # UERR-I-AFTER-R = 7
+            "10009",         # 3 { DUP * } CALL = 9
+            "11049",         # 7 BIOS-SQ = 49
+            "12016",         # BIOS-SQ flags = UWF-LM1-OK (16)
+            "13001", "13102",  # concept: 1 raw, 2 tagged
+            "14042", "14199",  # concept.seen initial 42, updated 99
+            "15020",         # UERR-R-IN-DO = 20
+            "16017",         # UERR-REF-DEAD = 17
         ):
             self.assertRegex(output, rf"(?<![\d-]){printed}(?!\d)")
