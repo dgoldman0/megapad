@@ -119,13 +119,15 @@ class TestTaskbarForth(_KDOSTestBase):
             "  0x101 TB-FEATURES! TB-BAR-ARGS TB-TRY",
             "  TB-DEFAULTS TB-TRY TB-LAUNCHER-ARGS TB-TRY",
             "  0x2001 TB-FEATURES! TB-DEFAULTS TB-TRY",
-            "  0x2101 TB-FEATURES!",
+            "  0x2101 TB-FEATURES! TB-DEFAULTS 2 TB-ROWS ! TB-TRY",
+            "  TB-BAR-ARGS 2 TB-ROWS ! TB-TRY",
         ]
         invalid = [
             ("TB-DEFAULTS", "0 TB-PARENT !"), ("TB-DEFAULTS", "1 TB-Z !"),
             ("TB-DEFAULTS", "-1 TB-X !"), ("TB-DEFAULTS", "1 TB-Y !"),
-            ("TB-DEFAULTS", "0 TB-COLS !"), ("TB-DEFAULTS", "2 TB-ROWS !"),
-            ("TB-DEFAULTS", "-1 TB-ORDER !"),
+            ("TB-DEFAULTS", "0 TB-COLS !"),
+            ("TB-DEFAULTS", "0x82101 TB-FEATURES! 9 TB-ROWS !"),
+            ("TB-DEFAULTS", "0x2101 TB-FEATURES! -1 TB-ORDER !"),
             ("TB-DEFAULTS", "43 TB-STATE !"),  # selected + minimized
             ("TB-DEFAULTS", "9 TB-STATE !"), ("TB-DEFAULTS", "10 TB-STATE !"),
             ("TB-DEFAULTS", "7 TB-STATE !"), ("TB-DEFAULTS", "19 TB-STATE !"),
@@ -135,7 +137,8 @@ class TestTaskbarForth(_KDOSTestBase):
             ("TB-DEFAULTS", "TB-S TB-SHORTCUT-A !"),
             ("TB-DEFAULTS", "TB-LABEL TB-SHORTCUT-A !"),
             ("TB-BAR-ARGS", "1 TB-PARENT !"), ("TB-BAR-ARGS", "1 TB-ORDER !"),
-            ("TB-BAR-ARGS", "2 TB-ROWS !"), ("TB-BAR-ARGS", "35 TB-STATE !"),
+            ("TB-BAR-ARGS", "0x82101 TB-FEATURES! 9 TB-ROWS !"),
+            ("TB-BAR-ARGS", "0x2101 TB-FEATURES! 35 TB-STATE !"),
             ("TB-BAR-ARGS", "TB-LABEL TB-LABEL-A ! 1 TB-LABEL-U !"),
             ("TB-LAUNCHER-ARGS", "35 TB-STATE !"),
             ("TB-LAUNCHER-ARGS", "11 TB-STATE !"),
@@ -215,7 +218,7 @@ class TestTaskbarForth(_KDOSTestBase):
         valid_begin = raw.index(bytes((28,)), empty_end) + 1
         self.assertEqual(raw[valid_begin:valid_begin + len(expected)], expected)
         self.assertEqual(raw[valid_begin + len(expected):valid_begin + len(expected) + 1], bytes((29,)))
-        statuses = [0] + [4] * 4 + [3] * (len(invalid) + 2 * len(bad_strings))
+        statuses = [0] + [4] * 6 + [3] * (len(invalid) + 2 * len(bad_strings))
         statuses += [0, 0, 0] + [0] * 5 + [5, len(expected), 0, 0, 0, 0]
         match = re.search(rb"TBRESULTS ((?:-?[0-9]+ ){%d})" % len(statuses), raw)
         self.assertIsNotNone(match)

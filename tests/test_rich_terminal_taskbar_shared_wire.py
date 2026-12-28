@@ -65,7 +65,7 @@ def test_full_wire_has_exact_root_and_task_fields():
     ("control_id", True), ("control_id", 0), ("control_id", 1 << 64),
     ("state", True), ("state", int(VISIBLE | ControlState.MINIMIZED)),
     ("order", 1), ("z_order", 1 << 31),
-    ("bounds", [-1, 10, 22, 2]), ("bounds", [True, 10, 22, 1]),
+    ("bounds", [-1, 10, 22, 9]), ("bounds", [True, 10, 22, 1]),
     ("bounds", [-(1 << 31)-1, 10, 22, 1]), ("tasks", "tasks"),
 ])
 def test_wire_rejects_invalid_root_fields(field, value):

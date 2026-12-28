@@ -111,10 +111,13 @@ class TestStatusFieldForth(_KDOSTestBase):
         for name, data in (("LABEL", label), ("VALUE", value)):
             lines += [f"  {byte} SF-{name} {offset} + C!" for offset, byte in enumerate(data)]
         lines += ["  SF-DEFAULTS ;", ": SF-RUN SF-INIT", "  30 EMIT TX-FLUSH"]
-        lines += ["  1 SF-FEATURES! SF-DEFINE", "  0x1001 SF-FEATURES!"]
+        lines += [
+            "  1 SF-FEATURES! SF-DEFINE",
+            "  0x1001 SF-FEATURES! SF-DEFAULTS 2 SF-ROWS ! SF-DEFINE",
+        ]
         invalid = [
-            "0 SF-COLS !", "0 SF-ROWS !", "2 SF-ROWS !",
-            "-1 SF-SPLIT !", "11 SF-SPLIT !", "0 SF-SPLIT !", "10 SF-SPLIT !",
+            "0 SF-COLS !", "0 SF-ROWS !", "0x81001 SF-FEATURES! 9 SF-ROWS !",
+            "0x1001 SF-FEATURES! -1 SF-SPLIT !", "11 SF-SPLIT !", "0 SF-SPLIT !", "10 SF-SPLIT !",
             "5 SF-SEVERITY !", "-1 SF-SEVERITY !", "2 SF-STATE !",
             "SF-TX SF-LABEL-A !", "SF-S SF-LABEL-A !",
             "SF-TX SF-VALUE-A !", "SF-S SF-VALUE-A !",
@@ -210,7 +213,7 @@ class TestStatusFieldForth(_KDOSTestBase):
         valid_end = valid_begin + len(expected)
         self.assertEqual(raw[valid_begin:valid_end], expected)
         self.assertEqual(raw[valid_end:valid_end + 1], bytes((29,)))
-        statuses = [0, 4] + [3] * (len(invalid) + 2 * len(bad_strings))
+        statuses = [0, 4, 4] + [3] * (len(invalid) + 2 * len(bad_strings))
         statuses += [0, 0, 0] + [0] * len(specs)
         statuses += [len(specs), len(expected), 0, 0, 0, 0]
         match = re.search(rb"SFSTATUS ((?:-?[0-9]+ ){%d})" % len(statuses), raw)

@@ -55,7 +55,7 @@ def test_full_wire_has_exact_fields_and_signed_group_paths():
     ("object_id", True), ("object_id", 0), ("object_id", 1 << 64),
     ("z_order", False), ("z_order", 1 << 31),
     ("bounds", [True, 2, 12, 1]), ("bounds", [-(1 << 31)-1, 2, 12, 1]),
-    ("bounds", [0, 2, 0, 1]), ("bounds", [0, 2, 12, 2]),
+    ("bounds", [0, 2, 0, 1]), ("bounds", [0, 2, 12, 9]),
     ("bounds", [0, 2, 1 << 32, 1]), ("bounds", [0, 2, 12.0, 1]),
     ("label_cols", True), ("label_cols", -1), ("label_cols", 13),
     ("label_cols", 0), ("label_cols", 12), ("label_cols", "5"),
