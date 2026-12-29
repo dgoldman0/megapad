@@ -215,6 +215,15 @@ def build_argument_parser(
             "chiplet port before the boot script runs"
         ),
     )
+    parser.add_argument(
+        "--chiplet-config",
+        metavar="CONFIG",
+        default="",
+        help=(
+            "configuration string passed to the chiplet module attached "
+            "with --chiplet (for example runtime=1,mem=512K,...)"
+        ),
+    )
     parser.add_argument("--paused", action="store_true")
     return parser
 
@@ -265,6 +274,8 @@ def prepare_server(args: argparse.Namespace) -> PreparedSimulatorServer:
             link_pace=args.terminal_link_pace,
         )
 
+    if args.chiplet is None and args.chiplet_config:
+        raise ValueError("--chiplet-config needs --chiplet")
     if args.chiplet is not None and not args.chiplet.is_file():
         raise ValueError(f"--chiplet names no file: {args.chiplet}")
     memory = create_address_space(
@@ -292,7 +303,11 @@ def prepare_server(args: argparse.Namespace) -> PreparedSimulatorServer:
 
         runtime = MegaForthRuntime(memory=memory, **services, execution_backend=executor)
     if args.chiplet is not None:
-        runtime.chiplet_ports.attach_module(0, args.chiplet.resolve())
+        runtime.chiplet_ports.attach_module(
+            0, args.chiplet.resolve(), args.chiplet_config or ""
+        )
+        if args.chiplet_config:
+            runtime.chiplet_ports.set_budget(0, 4096)
     if args.nic is not None:
         from nic_backends import backend_from_spec
         from simulator.network import NetworkCard

@@ -193,7 +193,13 @@ def test_server_cli_attaches_a_chiplet_before_the_boot(tmp_path) -> None:
     image.write_bytes(_boot_image())
     parser = build_argument_parser()
     arguments = ["--storage", str(image), "--socket", str(tmp_path / "s.sock"), "--paused"]
-    prepared = prepare_server(parser.parse_args([*arguments, "--chiplet", str(library)]))
+    prepared = prepare_server(
+        parser.parse_args([
+            *arguments,
+            "--chiplet", str(library),
+            "--chiplet-config", "runtime=1,mem=512K,heap_block=0x10000,region_bytes=0x400",
+        ])
+    )
     try:
         # The port's STATUS register says a chiplet is present.
         assert prepared.preparation.runtime.chiplet_ports.link.read64(0x88) & 1
@@ -204,6 +210,10 @@ def test_server_cli_attaches_a_chiplet_before_the_boot(tmp_path) -> None:
         assert plain.preparation.runtime.chiplet_ports is None
     finally:
         plain.machine.stop()
+    with pytest.raises(ValueError, match="--chiplet-config needs --chiplet"):
+        prepare_server(
+            parser.parse_args([*arguments, "--chiplet-config", "runtime=1"])
+        )
     with pytest.raises(ValueError, match="--chiplet names no file"):
         prepare_server(
             parser.parse_args([*arguments, "--chiplet", str(tmp_path / "absent.so")])
