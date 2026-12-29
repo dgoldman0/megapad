@@ -133,6 +133,8 @@ class NativeSourceWalker:
         compiler = compiler_state.compiler
         meter = runtime._active_dispatches[-1].meter
         blocked = not self._admits(context, meter, compiler_state)
+        if runtime._guest_tokrec is not None:
+            blocked = True
         recorder = runtime.token_recorder
         tap = False
         if recorder is not None and not blocked:

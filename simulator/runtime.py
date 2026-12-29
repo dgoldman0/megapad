@@ -620,6 +620,170 @@ class _BiosEvaluationFrame:
 
 
 @dataclass(slots=True)
+class _GuestTokenRecorder:
+    """Guest-initiated on-machine token event log (TOKEN-REC-START / END)."""
+
+    buf: int
+    cap: int
+    depth: int
+    unlinks: int
+    pos: int = 0
+    overflow: bool = False
+    last_line: int = 0
+
+    def _write(self, runtime: MegaForthRuntime, data: bytes) -> None:
+        if self.overflow:
+            return
+        if self.pos + len(data) > self.cap:
+            self.overflow = True
+            return
+        runtime.memory.write_bytes(self.buf + self.pos, data)
+        self.pos += len(data)
+
+    def mark_line(self, runtime: MegaForthRuntime, line: int) -> None:
+        if line != self.last_line:
+            self.last_line = line
+            self._write(runtime, b"\x01" + (line & 0xFFFFFFFF).to_bytes(4, "little"))
+
+    def emit_word(
+        self,
+        runtime: MegaForthRuntime,
+        line: int,
+        key: int,
+        token: bytes,
+        text: bytes,
+    ) -> None:
+        if len(token) > 255 or len(text) > 255:
+            self.overflow = True
+            return
+        self.mark_line(runtime, line)
+        header = (
+            b"\x02"
+            + (key & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+            + bytes((len(token), len(text)))
+        )
+        self._write(runtime, header + token + text)
+
+    def emit_number(self, runtime: MegaForthRuntime, line: int, value: int) -> None:
+        self.mark_line(runtime, line)
+        self._write(
+            runtime,
+            b"\x03" + (value & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little"),
+        )
+
+    def emit_skipped(self, runtime: MegaForthRuntime) -> None:
+        self._write(runtime, b"\x04")
+
+    def emit_defined(self, runtime: MegaForthRuntime, key: int) -> None:
+        self._write(
+            runtime,
+            b"\x05" + (key & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little"),
+        )
+
+
+class _GuestLineTap:
+    """Line-scoped recording tap matching RecordedUnit's protocol."""
+
+    __slots__ = ("rec", "line", "runtime")
+
+    def __init__(
+        self,
+        rec: _GuestTokenRecorder,
+        line: int,
+        runtime: MegaForthRuntime,
+    ) -> None:
+        self.rec = rec
+        self.line = line
+        self.runtime = runtime
+
+    def record_after_word(
+        self,
+        runtime: MegaForthRuntime,
+        word: Word,
+        token: bytes,
+        state: _EvaluationState,
+        cursor: SourceCursor,
+        start: int,
+        latest: int,
+        ran: bool,
+    ) -> None:
+        if state.bios_evaluator:
+            evaluator = runtime._require_bios_evaluator()
+            if evaluator.status_cell.read() != 0:
+                return
+        text = b""
+        if ran and state.cursor is cursor:
+            impl = word.implementation
+            is_comment = (
+                isinstance(impl, DirectiveDefinition)
+                and impl.kind is DirectiveKind.PAREN_COMMENT
+            )
+            if not is_comment:
+                text = cursor.data[start : cursor.column]
+        self.rec.emit_word(runtime, self.line, word.xt, token, text)
+        if ran and runtime.dictionary.latest != latest:
+            defined = runtime.dictionary.latest_word
+            if defined is not None:
+                self.rec.emit_defined(runtime, defined.xt)
+
+    def found_word(
+        self,
+        runtime: MegaForthRuntime,
+        word: Word,
+        token: bytes,
+        state: _EvaluationState,
+    ) -> bool:
+        cursor = state.cursor
+        start = cursor.column
+        latest = runtime.dictionary.latest
+        ran = runtime._evaluate_found_word(word, state)
+        self.record_after_word(
+            runtime, word, token, state, cursor, start, latest, ran
+        )
+        return ran
+
+    def found_number(self, value: int) -> None:
+        self.rec.emit_number(self.runtime, self.line, value)
+
+    def skip_ended(self) -> None:
+        self.rec.emit_skipped(self.runtime)
+
+
+class _TeeRecorder:
+    """Forwards line taps to both host TokenRecorder and guest TOKEN-REC."""
+
+    __slots__ = ("host", "guest")
+
+    def __init__(self, host: object, guest: _GuestLineTap) -> None:
+        self.host = host
+        self.guest = guest
+
+    def found_word(
+        self,
+        runtime: MegaForthRuntime,
+        word: Word,
+        token: bytes,
+        state: _EvaluationState,
+    ) -> bool:
+        cursor = state.cursor
+        start = cursor.column
+        latest = runtime.dictionary.latest
+        ran = self.host.found_word(runtime, word, token, state)
+        self.guest.record_after_word(
+            runtime, word, token, state, cursor, start, latest, ran
+        )
+        return ran
+
+    def found_number(self, value: int) -> None:
+        self.host.found_number(value)
+        self.guest.found_number(value)
+
+    def skip_ended(self) -> None:
+        self.host.skip_ended()
+        self.guest.skip_ended()
+
+
+@dataclass(slots=True)
 class _TokenStream:
     """One TOKEN-REPLAY: its records and the replay's place in them."""
 
@@ -1166,6 +1330,13 @@ class MegaForthRuntime:
         # A build may record what the interpreter does with each source
         # file, to write the file's token form (simulator/token_recorder.py).
         self.token_recorder = None
+        # Guest-initiated bounded output capture (OUT-CAPTURE-START / END).
+        self._out_cap_active = False
+        self._out_cap_buf = 0
+        self._out_cap_max = 0
+        self._out_cap_len = 0
+        # Guest-initiated on-machine token event log (TOKEN-REC-START / END).
+        self._guest_tokrec: _GuestTokenRecorder | None = None
         # The native line walker's binding to TOKEN-REPLAY, made at the first
         # replay when the dictionary is the native one.
         self._native_token_walker: Any = None
@@ -1571,7 +1742,76 @@ class MegaForthRuntime:
             self._require_session_owner_access("write UART output")
             if not isinstance(payload, bytes):
                 raise TypeError("UART output payload must be bytes")
+            if self._out_cap_active:
+                rem = self._out_cap_max - self._out_cap_len
+                if rem > 0 and payload:
+                    chunk = payload[:rem]
+                    self.memory.write_bytes(
+                        self._out_cap_buf + self._out_cap_len, chunk
+                    )
+                    self._out_cap_len += len(chunk)
+                return
             self._uart_output.extend(payload)
+
+    def bios_out_capture_start(self, context: ExecutionContext) -> None:
+        """Execute ``OUT-CAPTURE-START ( buf cap -- )``."""
+
+        with self._session_owner_lock:
+            self._require_session_owner_access("start output capture")
+            cap = context.data.pop()
+            buf = context.data.pop()
+            if buf == 0 or cap == 0 or (cap & (1 << 63)):
+                self._out_cap_active = False
+                return
+            self._out_cap_buf = buf
+            self._out_cap_max = cap
+            self._out_cap_len = 0
+            self._out_cap_active = True
+
+    def bios_out_capture_end(self, context: ExecutionContext) -> None:
+        """Execute ``OUT-CAPTURE-END ( -- len )``."""
+
+        with self._session_owner_lock:
+            self._require_session_owner_access("end output capture")
+            self._out_cap_active = False
+            context.data.push(self._out_cap_len)
+
+    def bios_token_rec_start(self, context: ExecutionContext) -> None:
+        """Execute ``TOKEN-REC-START ( buf cap -- )``."""
+
+        with self._session_owner_lock:
+            self._require_session_owner_access("start token recording")
+            self.require_core0("the token recorder")
+            evaluator = self._require_bios_evaluator()
+            cap = context.data.pop()
+            buf = context.data.pop()
+            if buf == 0 or cap == 0 or (cap & (1 << 63)):
+                self._guest_tokrec = None
+                return
+            self._guest_tokrec = _GuestTokenRecorder(
+                buf=buf,
+                cap=cap,
+                depth=len(evaluator.frames) + 1,
+                unlinks=self._dictionary_unlinks,
+            )
+
+    def bios_token_rec_end(self, context: ExecutionContext) -> None:
+        """Execute ``TOKEN-REC-END ( -- log-len flags )``."""
+
+        with self._session_owner_lock:
+            self._require_session_owner_access("end token recording")
+            self.require_core0("the token recorder")
+            rec = self._guest_tokrec
+            self._guest_tokrec = None
+            if rec is None:
+                context.data.push(0)
+                context.data.push(0)
+                return
+            flags = 1 if rec.overflow else 0
+            if self._dictionary_unlinks != rec.unlinks:
+                flags |= 2
+            context.data.push(rec.pos)
+            context.data.push(flags)
 
     def flush_uart_output(self) -> None:
         """Complete the hosted UART's current output publication.
@@ -2004,6 +2244,17 @@ class MegaForthRuntime:
                 depth,
                 evaluator.line_cell.read(),
             )
+        if (
+            self._guest_tokrec is not None
+            and len(evaluator.frames) == self._guest_tokrec.depth
+        ):
+            guest_tap = _GuestLineTap(
+                self._guest_tokrec, evaluator.line_cell.read(), self
+            )
+            if state.recording is not None:
+                state.recording = _TeeRecorder(state.recording, guest_tap)
+            else:
+                state.recording = guest_tap
         try:
             self._evaluate_line(state)
         except _UndefinedWord as error:
@@ -2649,6 +2900,8 @@ class MegaForthRuntime:
         context.data.set_reserve_active(False)
         context.returns.set_reserve_active(False)
         if context is self.main_context:
+            self._out_cap_active = False
+            self._guest_tokrec = None
             self._fg_rs_floor = self._fg_rs_floor_base
             if self.main_context.returns.backed:
                 self.main_context.returns.set_floor(self._fg_rs_floor_base)
@@ -2673,6 +2926,8 @@ class MegaForthRuntime:
         context.data.set_reserve_active(False)
         context.returns.set_reserve_active(False)
         if context is self.main_context:
+            self._out_cap_active = False
+            self._guest_tokrec = None
             self._fg_rs_floor = self._fg_rs_floor_base
             if self.main_context.returns.backed:
                 self.main_context.returns.set_floor(self._fg_rs_floor_base)

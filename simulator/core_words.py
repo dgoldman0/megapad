@@ -3723,6 +3723,25 @@ def install_core(runtime: MegaForthRuntime) -> None:
     ):
         runtime.define_primitive(name, callback)
 
+    # Bounded output capture and on-machine token-stream recording follow at
+    # the frontier, in the BIOS's order.
+    runtime.define_primitive(
+        b"OUT-CAPTURE-START",
+        lambda context: runtime.bios_out_capture_start(context),
+    )
+    runtime.define_primitive(
+        b"OUT-CAPTURE-END",
+        lambda context: runtime.bios_out_capture_end(context),
+    )
+    runtime.define_primitive(
+        b"TOKEN-REC-START",
+        lambda context: runtime.bios_token_rec_start(context),
+    )
+    runtime.define_primitive(
+        b"TOKEN-REC-END",
+        lambda context: runtime.bios_token_rec_end(context),
+    )
+
 
 def _stack_bounds_fetch(
     runtime: MegaForthRuntime,

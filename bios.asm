@@ -648,6 +648,12 @@ forth_quit:
     ldi r1, 0
     ldi64 r11, var_eval_depth
     str r11, r1
+    ; An uncaught ABORT/QUIT must never leave output capture or token
+    ; recording active.
+    ldi64 r11, var_out_cap_active
+    str r11, r1
+    ldi64 r11, var_tokrec_active
+    str r11, r1
     ; Whatever the abandoned return stack held is gone.  ABORT, ABORT" and
     ; QUIT all pass here, so the callback installed with QUIT-XT! runs now:
     ; KDOS drops the exception frames that lived on that stack.
@@ -917,11 +923,40 @@ emit_char:
 ; R19 = persistent descriptor pointer (+0=head, +8=buf[4096]).
 ; Clobbers: R11 only.  Preserves R0, R7, R9, R12, R13, R14, R15.
 ring_write:
+    ldi64 r11, var_out_cap_active
+    ldn   r11, r11
+    cmpi  r11, 0
+    brne  rw_capture
     ldi64 r11, var_uart_caps
     ldn   r11, r11
     andi  r11, 0x01
     cmpi  r11, 0
     breq  uart_write_direct
+    br    ring_write_batch
+
+rw_capture:
+    subi  r15, 8
+    str   r15, r7
+    subi  r15, 8
+    str   r15, r12
+    ldi64 r11, var_out_cap_len
+    ldn   r7, r11
+    ldi64 r12, var_out_cap_max
+    ldn   r12, r12
+    cmp   r7, r12
+    brcs  rw_capture_done       ; unsigned len >= max: drop byte cleanly
+    ldi64 r12, var_out_cap_buf
+    ldn   r12, r12
+    add   r12, r7
+    st.b  r12, r1
+    inc   r7
+    str   r11, r7
+rw_capture_done:
+    ldn   r12, r15
+    addi  r15, 8
+    ldn   r7, r15
+    addi  r15, 8
+    ret.l
 
 ; Host batching path. The capability probe guarantees that the descriptor was
 ; registered before any caller can reach this label.
@@ -12986,11 +13021,35 @@ w_eval_loop_normal:
     ldi64 r11, find_word
     call.l r11
     cmpi r9, 0
-    breq w_eval_try_num
+    lbreq w_eval_try_num
+    ; Save entry address for on-machine token recording while active.
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    breq w_eval_fw_call
+    ldi64 r11, var_tokrec_cand
+    str r11, r9
+w_eval_fw_call:
     ldi64 r11, interp_found_word
     call.l r11
     cmpi r0, 0
-    lbreq w_eval_loop         ; compiled: nothing ran
+    brne w_eval_fw_run
+    ; Compiled: nothing ran. Record if active.
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    lbreq w_eval_loop
+    ldi64 r11, tokrec_emit_word_compiled
+    call.l r11
+    lbr w_eval_loop
+w_eval_fw_run:
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    breq w_eval_fw_do_run
+    ldi64 r11, tokrec_before_run
+    call.l r11
+w_eval_fw_do_run:
     call.l r9
     ; A word may invoke EVALUATE recursively.  Stop this source line as
     ; soon as that nested evaluation records an error.
@@ -12998,6 +13057,12 @@ w_eval_loop_normal:
     ldn r1, r11
     cmpi r1, 0
     lbrne w_eval_done
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    lbreq w_eval_loop
+    ldi64 r11, tokrec_after_run
+    call.l r11
     lbr w_eval_loop
 w_eval_try_num:
     ldi64 r11, var_word_addr
@@ -13007,8 +13072,21 @@ w_eval_try_num:
     ldi64 r11, parse_number
     call.l r11
     cmpi r0, 0
-    breq w_eval_undef
+    lbreq w_eval_undef
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    breq w_eval_num_call
+    ldi64 r11, var_tokrec_num
+    str r11, r1
+w_eval_num_call:
     ldi64 r11, interp_found_number
+    call.l r11
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    lbreq w_eval_loop
+    ldi64 r11, tokrec_emit_number
     call.l r11
     lbr w_eval_loop
 w_eval_undef:
@@ -13099,6 +13177,8 @@ w_eval_cr_not_if:
     str r11, r1               ; var_cond_depth = 0
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; var_cond_skip_type = 0
+    ldi64 r11, tokrec_emit_skipped
+    call.l r11
     lbr w_eval_loop_normal     ; resume normal interpretation
 w_eval_cr_not_else:
     ; Check for [THEN] (6 chars)
@@ -13119,6 +13199,8 @@ w_eval_cr_not_else:
     ; depth==0, done skipping
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; var_cond_skip_type = 0 (r1 is 0)
+    ldi64 r11, tokrec_emit_skipped
+    call.l r11
     lbr w_eval_loop_normal     ; resume normal interpretation
 
 w_eval_done:
@@ -14630,6 +14712,9 @@ w_cond_if:
     str r11, r1               ; depth = 1
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; skip_type = 1 (IF-skip)
+    ldi r1, 1
+    ldi64 r11, tokrec_note_skip
+    call.l r11
 w_cond_skip_loop:
     ldi64 r11, parse_word
     call.l r11
@@ -14669,6 +14754,9 @@ w_cond_skip_not_if:
     str r11, r1               ; var_cond_depth = 0
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; var_cond_skip_type = 0
+    ldi r1, 2
+    ldi64 r11, tokrec_note_skip
+    call.l r11
     ret.l
 w_cond_skip_not_else:
     ; Check for [THEN] (6 chars)
@@ -14689,6 +14777,9 @@ w_cond_skip_not_else:
     ; depth==0 — done skipping.  Zero skip_type.
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; var_cond_skip_type = 0 (r1 is 0)
+    ldi r1, 2
+    ldi64 r11, tokrec_note_skip
+    call.l r11
     ret.l
 w_cond_skip_eol:
     ; End of line while skipping.
@@ -14723,6 +14814,9 @@ w_cond_else:
     ldi r1, 2
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; skip_type = 2 (ELSE-skip)
+    ldi r1, 1
+    ldi64 r11, tokrec_note_skip
+    call.l r11
 w_cond_else_skip:
     ldi64 r11, parse_word
     call.l r11
@@ -14759,6 +14853,9 @@ w_cond_else_not_if:
     ; depth==0 — done.  Zero skip_type.
     ldi64 r11, var_cond_skip_type
     str r11, r1               ; var_cond_skip_type = 0 (r1 is 0)
+    ldi r1, 2
+    ldi64 r11, tokrec_note_skip
+    call.l r11
     ret.l
 w_cond_else_eol:
     ; If inside EVALUATE, return instead of reading UART.
@@ -23973,6 +24070,499 @@ micro_q_no:
     ret.l
 
 ; =====================================================================
+;  Bounded output capture (OUT-CAPTURE-START / OUT-CAPTURE-END) and
+;  on-machine token-stream event recorder (TOKEN-REC-START / END)
+; =====================================================================
+
+; OUT-CAPTURE-START ( buf cap -- )
+w_out_capture_start:
+    ldn r12, r14              ; cap
+    addi r14, 8
+    ldn r9, r14               ; buf
+    addi r14, 8
+    cmpi r9, 0
+    lbreq .ocs_disable
+    cmpi r12, 0
+    lbrle .ocs_disable
+    ldi64 r11, var_out_cap_buf
+    str r11, r9
+    ldi64 r11, var_out_cap_max
+    str r11, r12
+    ldi r0, 0
+    ldi64 r11, var_out_cap_len
+    str r11, r0
+    ldi r0, 1
+    ldi64 r11, var_out_cap_active
+    str r11, r0
+    ret.l
+.ocs_disable:
+    ldi r0, 0
+    ldi64 r11, var_out_cap_active
+    str r11, r0
+    ret.l
+
+; OUT-CAPTURE-END ( -- len )
+w_out_capture_end:
+    ldi r0, 0
+    ldi64 r11, var_out_cap_active
+    str r11, r0
+    ldi64 r11, var_out_cap_len
+    ldn r1, r11
+    subi r14, 8
+    str r14, r1
+    ret.l
+
+; TOKEN-REC-START ( buf cap -- )
+w_token_rec_start:
+    ldn r12, r14              ; cap
+    addi r14, 8
+    ldn r9, r14               ; buf
+    addi r14, 8
+    cmpi r9, 0
+    lbreq .trs_disable
+    cmpi r12, 0
+    lbrle .trs_disable
+    ldi64 r11, var_tokrec_buf
+    str r11, r9
+    ldi64 r11, var_tokrec_cap
+    str r11, r12
+    ldi r0, 0
+    ldi64 r11, var_tokrec_pos
+    str r11, r0
+    ldi64 r11, var_tokrec_overflow
+    str r11, r0
+    ldi64 r11, var_tokrec_last_line
+    str r11, r0
+    ldi64 r11, var_tokrec_skip_flag
+    str r11, r0
+    ldi64 r11, var_eval_depth
+    ldn r0, r11
+    inc r0
+    ldi64 r11, var_tokrec_depth
+    str r11, r0
+    ldi64 r11, var_dict_unlinks
+    ldn r0, r11
+    ldi64 r11, var_tokrec_unlinks
+    str r11, r0
+    ldi r0, 1
+    ldi64 r11, var_tokrec_active
+    str r11, r0
+    ret.l
+.trs_disable:
+    ldi r0, 0
+    ldi64 r11, var_tokrec_active
+    str r11, r0
+    ret.l
+
+; TOKEN-REC-END ( -- log-len flags )
+; flags bit 0 = overflow, bit 1 = dictionary unlinks changed during load.
+w_token_rec_end:
+    ldi r0, 0
+    ldi64 r11, var_tokrec_active
+    str r11, r0
+    ldi64 r11, var_tokrec_pos
+    ldn r9, r11
+    ldi64 r11, var_tokrec_overflow
+    ldn r0, r11
+    cmpi r0, 0
+    breq .tre_chk_unlinks
+    ldi r0, 1
+.tre_chk_unlinks:
+    ldi64 r11, var_dict_unlinks
+    ldn r1, r11
+    ldi64 r11, var_tokrec_unlinks
+    ldn r12, r11
+    cmp r1, r12
+    breq .tre_push
+    ori r0, 2
+.tre_push:
+    subi r14, 8
+    str r14, r9               ; log-len
+    subi r14, 8
+    str r14, r0               ; flags
+    ret.l
+
+; tokrec_note_skip: R1 = 1 (started) or 2 (ended inline). Preserves R0, R1.
+tokrec_note_skip:
+    ldi64 r11, var_tokrec_active
+    ldn r11, r11
+    cmpi r11, 0
+    breq .tns_done
+    subi r15, 8
+    str r15, r0
+    ldi64 r11, var_eval_depth
+    ldn r0, r11
+    ldi64 r11, var_tokrec_depth
+    ldn r11, r11
+    cmp r0, r11
+    brne .tns_pop
+    ldi64 r11, var_tokrec_skip_flag
+    str r11, r1
+.tns_pop:
+    ldn r0, r15
+    addi r15, 8
+.tns_done:
+    ret.l
+
+; tokrec_at_depth: returns R0 = 1 if active & at depth & not overflowed, else 0.
+tokrec_at_depth:
+    ldi64 r11, var_tokrec_active
+    ldn r0, r11
+    cmpi r0, 0
+    breq .tad_no
+    ldi64 r11, var_eval_depth
+    ldn r0, r11
+    ldi64 r11, var_tokrec_depth
+    ldn r1, r11
+    cmp r0, r1
+    brne .tad_no
+    ldi64 r11, var_tokrec_overflow
+    ldn r0, r11
+    cmpi r0, 0
+    brne .tad_no
+    ldi r0, 1
+    ret.l
+.tad_no:
+    ldi r0, 0
+    ret.l
+
+; tokrec_reserve: R12 = needed bytes. Returns R0=1 & R7=dest, or R0=0.
+tokrec_reserve:
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    breq .tr_res_no
+    ldi64 r11, var_tokrec_pos
+    ldn r7, r11
+    mov r0, r7
+    add r0, r12
+    cmp r0, r7
+    brcc .tr_res_ovf
+    ldi64 r11, var_tokrec_cap
+    ldn r1, r11
+    cmp r1, r0
+    brcc .tr_res_ovf
+    ldi64 r11, var_tokrec_pos
+    str r11, r0
+    ldi64 r11, var_tokrec_buf
+    ldn r1, r11
+    add r7, r1
+    ldi r0, 1
+    ret.l
+.tr_res_ovf:
+    ldi r0, 1
+    ldi64 r11, var_tokrec_overflow
+    str r11, r0
+.tr_res_no:
+    ldi r0, 0
+    ret.l
+
+; tokrec_write_le: write R12 bytes from R1 little-endian at R7, advancing R7.
+tokrec_write_le:
+    cmpi r12, 0
+    breq .tr_wle_done
+    st.b r7, r1
+    inc r7
+    lsri r1, 8
+    dec r12
+    br tokrec_write_le
+.tr_wle_done:
+    ret.l
+
+; tokrec_copy_bytes: copy R12 bytes from R9 to R7, advancing R7 and R9.
+tokrec_copy_bytes:
+    cmpi r12, 0
+    breq .tr_cb_done
+    ld.b r0, r9
+    st.b r7, r0
+    inc r9
+    inc r7
+    dec r12
+    br tokrec_copy_bytes
+.tr_cb_done:
+    ret.l
+
+; tokrec_emit_line: emit EV_LINE [1:u8][line:u32_le] if EVAL-LINE changed.
+tokrec_emit_line:
+    ldi64 r11, var_eval_line
+    ldn r0, r11
+    ldi64 r11, var_tokrec_last_line
+    ldn r1, r11
+    cmp r0, r1
+    breq .tr_el_done
+    str r11, r0
+    subi r15, 8
+    str r15, r0
+    ldi r12, 5
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    ldn r1, r15
+    addi r15, 8
+    cmpi r0, 0
+    breq .tr_el_done
+    ldi r0, 1
+    st.b r7, r0
+    inc r7
+    ldi r12, 4
+    ldi64 r11, tokrec_write_le
+    call.l r11
+.tr_el_done:
+    ret.l
+
+; tokrec_emit_skipped: emit EV_SKIPPED [4:u8] if active at depth.
+tokrec_emit_skipped:
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    breq .tr_es_done
+    ldi r12, 1
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    cmpi r0, 0
+    breq .tr_es_done
+    ldi r0, 4
+    st.b r7, r0
+.tr_es_done:
+    ret.l
+
+; tokrec_emit_number: emit EV_NUMBER [3:u8][val:u64_le].
+tokrec_emit_number:
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_en_done
+    ldi64 r11, tokrec_emit_line
+    call.l r11
+    ldi r12, 9
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_en_done
+    ldi r0, 3
+    st.b r7, r0
+    inc r7
+    ldi64 r11, var_tokrec_num
+    ldn r1, r11
+    ldi r12, 8
+    ldi64 r11, tokrec_write_le
+    call.l r11
+.tr_en_done:
+    ret.l
+
+; tokrec_emit_word_compiled: emit EV_WORD with text_len=0 for compiled word.
+tokrec_emit_word_compiled:
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_wc_done
+    ldi64 r11, var_word_len
+    ldn r12, r11
+    ldi r1, 255
+    cmp r1, r12
+    lbrcc .tr_wc_ovf
+    ldi64 r11, tokrec_emit_line
+    call.l r11
+    ldi64 r11, var_word_len
+    ldn r12, r11
+    addi r12, 11
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_wc_done
+    ldi r0, 2
+    st.b r7, r0
+    inc r7
+    ldi64 r11, var_tokrec_cand
+    ldn r1, r11
+    ldi r12, 8
+    ldi64 r11, tokrec_write_le
+    call.l r11
+    ldi64 r11, var_word_len
+    ldn r12, r11
+    st.b r7, r12
+    inc r7
+    ldi r0, 0
+    st.b r7, r0
+    inc r7
+    ldi64 r11, var_word_addr
+    ldn r9, r11
+    ldi64 r11, tokrec_copy_bytes
+    call.l r11
+    ret.l
+.tr_wc_ovf:
+    ldi r0, 1
+    ldi64 r11, var_tokrec_overflow
+    str r11, r0
+.tr_wc_done:
+    ret.l
+
+; tokrec_before_run: snapshot entry, >IN, LATEST, and word name before call.l r9.
+; Preserves R9 (code pointer).
+tokrec_before_run:
+    subi r15, 8
+    str r15, r9               ; preserve code pointer
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_br_done
+    ldi64 r11, var_tokrec_cand
+    ldn r0, r11
+    ldi64 r11, var_tokrec_entry
+    str r11, r0
+    ldi64 r11, var_to_in
+    ldn r0, r11
+    ldi64 r11, var_tokrec_to_in
+    str r11, r0
+    ldi64 r11, var_latest
+    ldn r0, r11
+    ldi64 r11, var_tokrec_latest
+    str r11, r0
+    ldi r0, 0
+    ldi64 r11, var_tokrec_skip_flag
+    str r11, r0
+    ldi64 r11, var_word_len
+    ldn r12, r11
+    ldi r1, 255
+    cmp r1, r12
+    lbrcc .tr_br_ovf
+    ldi64 r11, var_tokrec_wlen
+    str r11, r12
+    ldi64 r11, var_word_addr
+    ldn r9, r11
+    ldi64 r7, tokrec_name_buf
+    ldi64 r11, tokrec_copy_bytes
+    call.l r11
+    br .tr_br_done
+.tr_br_ovf:
+    ldi r0, 1
+    ldi64 r11, var_tokrec_overflow
+    str r11, r0
+.tr_br_done:
+    ldn r9, r15
+    addi r15, 8
+    ret.l
+
+; tokrec_after_run: emit EV_WORD (with taken text), optional inline EV_SKIPPED,
+; and optional EV_DEFINED if LATEST changed.
+tokrec_after_run:
+    ldi64 r11, tokrec_at_depth
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_ar_done
+    ; Determine taken text length
+    ldi r12, 0                ; default text_len = 0
+    ldi64 r11, var_tokrec_skip_flag
+    ldn r0, r11
+    cmpi r0, 0
+    brne .tr_ar_tlen_ready    ; [IF]/[ELSE] skip takes no TEXT
+    ; Check '(' paren comment (len 1, byte 0x28)
+    ldi64 r11, var_tokrec_wlen
+    ldn r0, r11
+    cmpi r0, 1
+    brne .tr_ar_calc_text
+    ldi64 r11, tokrec_name_buf
+    ld.b r0, r11
+    cmpi r0, 0x28
+    breq .tr_ar_tlen_ready
+.tr_ar_calc_text:
+    ldi64 r11, var_to_in
+    ldn r0, r11
+    ldi64 r11, var_tokrec_to_in
+    ldn r1, r11
+    cmp r1, r0
+    brcs .tr_ar_tlen_ready    ; to_in_before >= to_in_after -> 0
+    mov r12, r0
+    sub r12, r1               ; text_len = end - start
+    ldi r1, 255
+    cmp r1, r12
+    lbrcc .tr_ar_ovf
+.tr_ar_tlen_ready:
+    ldi64 r11, var_tokrec_tlen
+    str r11, r12
+    ldi64 r11, tokrec_emit_line
+    call.l r11
+    ldi64 r11, var_tokrec_wlen
+    ldn r0, r11
+    ldi64 r11, var_tokrec_tlen
+    ldn r12, r11
+    add r12, r0
+    addi r12, 11
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    cmpi r0, 0
+    lbreq .tr_ar_done
+    ldi r0, 2
+    st.b r7, r0
+    inc r7
+    ldi64 r11, var_tokrec_entry
+    ldn r1, r11
+    ldi r12, 8
+    ldi64 r11, tokrec_write_le
+    call.l r11
+    ldi64 r11, var_tokrec_wlen
+    ldn r0, r11
+    st.b r7, r0
+    inc r7
+    ldi64 r11, var_tokrec_tlen
+    ldn r1, r11
+    st.b r7, r1
+    inc r7
+    mov r12, r0
+    ldi64 r9, tokrec_name_buf
+    ldi64 r11, tokrec_copy_bytes
+    call.l r11
+    ldi64 r11, var_tokrec_tlen
+    ldn r12, r11
+    cmpi r12, 0
+    breq .tr_ar_chk_skip
+    ldi64 r9, tib_buffer
+    ldi64 r11, var_tokrec_to_in
+    ldn r0, r11
+    add r9, r0
+    ldi64 r11, tokrec_copy_bytes
+    call.l r11
+.tr_ar_chk_skip:
+    ldi64 r11, var_tokrec_skip_flag
+    ldn r0, r11
+    ldi r1, 0
+    str r11, r1
+    cmpi r0, 2
+    brne .tr_ar_chk_def
+    ldi64 r11, tokrec_emit_skipped
+    call.l r11
+.tr_ar_chk_def:
+    ldi64 r11, var_latest
+    ldn r0, r11
+    cmpi r0, 0
+    lbreq .tr_ar_done
+    ldi64 r11, var_tokrec_latest
+    ldn r1, r11
+    cmp r0, r1
+    lbreq .tr_ar_done
+    subi r15, 8
+    str r15, r0
+    ldi r12, 9
+    ldi64 r11, tokrec_reserve
+    call.l r11
+    ldn r1, r15
+    addi r15, 8
+    cmpi r0, 0
+    lbreq .tr_ar_done
+    ldi r0, 5
+    st.b r7, r0
+    inc r7
+    ldi r12, 8
+    ldi64 r11, tokrec_write_le
+    call.l r11
+    ret.l
+.tr_ar_ovf:
+    ldi r0, 1
+    ldi64 r11, var_tokrec_overflow
+    str r11, r0
+.tr_ar_done:
+    ret.l
+
+; =====================================================================
 ;  Dictionary
 ; =====================================================================
 ;  Each entry:
@@ -29402,12 +29992,46 @@ d_krn_sha256_word:
     call.l r11
     ret.l
 
-latest_entry:
 d_krn_sha256_release:
     .dq d_krn_sha256_word
     .db 18
     .ascii "KRN-SHA256-RELEASE"
     ldi64 r11, w_krn_only_trap
+    call.l r11
+    ret.l
+
+; Bounded output capture and on-machine token-stream recording append
+; at the frontier so every earlier dictionary entry keeps its address.
+d_out_capture_start:
+    .dq d_krn_sha256_release
+    .db 17
+    .ascii "OUT-CAPTURE-START"
+    ldi64 r11, w_out_capture_start
+    call.l r11
+    ret.l
+
+d_out_capture_end:
+    .dq d_out_capture_start
+    .db 15
+    .ascii "OUT-CAPTURE-END"
+    ldi64 r11, w_out_capture_end
+    call.l r11
+    ret.l
+
+d_token_rec_start:
+    .dq d_out_capture_end
+    .db 15
+    .ascii "TOKEN-REC-START"
+    ldi64 r11, w_token_rec_start
+    call.l r11
+    ret.l
+
+latest_entry:
+d_token_rec_end:
+    .dq d_token_rec_start
+    .db 13
+    .ascii "TOKEN-REC-END"
+    ldi64 r11, w_token_rec_end
     call.l r11
     ret.l
 
@@ -29569,6 +30193,53 @@ var_boot_id:
     .dq 0
 var_boot_file_seen:
     .dq 0
+
+; Bounded output capture state (OUT-CAPTURE-START / OUT-CAPTURE-END).
+var_out_cap_active:
+    .dq 0
+var_out_cap_buf:
+    .dq 0
+var_out_cap_max:
+    .dq 0
+var_out_cap_len:
+    .dq 0
+
+; On-machine token-stream recorder state (TOKEN-REC-START / TOKEN-REC-END).
+var_tokrec_active:
+    .dq 0
+var_tokrec_buf:
+    .dq 0
+var_tokrec_cap:
+    .dq 0
+var_tokrec_pos:
+    .dq 0
+var_tokrec_overflow:
+    .dq 0
+var_tokrec_depth:
+    .dq 0
+var_tokrec_unlinks:
+    .dq 0
+var_tokrec_last_line:
+    .dq 0
+var_tokrec_skip_flag:
+    .dq 0
+var_tokrec_cand:
+    .dq 0
+var_tokrec_entry:
+    .dq 0
+var_tokrec_to_in:
+    .dq 0
+var_tokrec_latest:
+    .dq 0
+var_tokrec_wlen:
+    .dq 0
+var_tokrec_tlen:
+    .dq 0
+var_tokrec_num:
+    .dq 0
+tokrec_name_buf:
+    .dq 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+    .dq 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
 
 ; Each active EVALUATE frame owns a complete copy of its caller's input
 ; context.  These arrays are indexed by the frame's zero-based depth.  They

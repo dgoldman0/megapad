@@ -10707,6 +10707,402 @@ VARIABLE _ML-NODE
     THROW ;
 
 \ =====================================================================
+\  §13b  On-machine token builder (MFTOKEN1)
+\ =====================================================================
+\  Records what the interpreter does while SOURCE-EVALUATE-CHECKED runs
+\  a source buffer (via BIOS TOKEN-REC-START / TOKEN-REC-END) and packs
+\  a byte-exact MFTOKEN1 token file matching shared/token_form.py.
+\
+\  Public word:
+\    TOKEN-RECORD-SOURCE ( src-a src-u out-a out-cap source-beside? -- out-len status )
+\      status 0 = OK, 1..5 = EVAL-STATUS, 6 = overflow/malformed,
+\             7 = dictionary entries were unlinked during load.
+
+VARIABLE _TKB-SRC-A
+VARIABLE _TKB-SRC-U
+VARIABLE _TKB-OUT
+VARIABLE _TKB-OCAP
+VARIABLE _TKB-OPOS
+VARIABLE _TKB-OOVF
+VARIABLE _TKB-BESIDE
+VARIABLE _TKB-LOG
+VARIABLE _TKB-LOG-CAP
+VARIABLE _TKB-LOG-U
+VARIABLE _TKB-LOG-FLAGS
+VARIABLE _TKB-NWORDS
+VARIABLE _TKB-HT
+VARIABLE _TKB-HT-CAP
+VARIABLE _TKB-HT-MASK
+VARIABLE _TKB-HDR-U
+VARIABLE _TKB-SLOTS
+VARIABLE _TKB-LINES
+VARIABLE _TKB-CUR-LINE
+VARIABLE _TKB-WR-LINE
+VARIABLE _TKB-LSTART
+VARIABLE _TKB-POS
+VARIABLE _TKB-KEY
+VARIABLE _TKB-NLEN
+VARIABLE _TKB-TLEN
+VARIABLE _TKB-NAME-A
+VARIABLE _TKB-TEXT-A
+VARIABLE _TKB-MOD-U
+CREATE _TKB-MOD-BUF 256 ALLOT
+
+: _TKB-U32@  ( addr -- u32 )
+    DUP C@
+    OVER 1+ C@ 8 LSHIFT OR
+    OVER 2 + C@ 16 LSHIFT OR
+    SWAP 3 + C@ 24 LSHIFT OR ;
+
+: _TKB-U64@  ( addr -- u64 )
+    DUP _TKB-U32@ SWAP 4 + _TKB-U32@ 32 LSHIFT OR ;
+
+: _TKB-W!  ( u16 addr -- )
+    OVER 0xFF AND OVER C!
+    SWAP 8 RSHIFT 0xFF AND SWAP 1+ C! ;
+
+: _TKB-L!  ( u32 addr -- )
+    OVER 0xFFFF AND OVER _TKB-W!
+    SWAP 16 RSHIFT 0xFFFF AND SWAP 2 + _TKB-W! ;
+
+: _TKB-EMIT  ( byte -- )
+    _TKB-OOVF @ IF DROP EXIT THEN
+    _TKB-OPOS @ _TKB-OCAP @ U< 0= IF DROP TRUE _TKB-OOVF ! EXIT THEN
+    _TKB-OUT @ _TKB-OPOS @ + C!
+    1 _TKB-OPOS +! ;
+
+: _TKB-EMIT-U16  ( u16 -- )
+    DUP 0xFF AND _TKB-EMIT
+    8 RSHIFT 0xFF AND _TKB-EMIT ;
+
+: _TKB-EMIT-U32  ( u32 -- )
+    DUP 0xFFFF AND _TKB-EMIT-U16
+    16 RSHIFT 0xFFFF AND _TKB-EMIT-U16 ;
+
+: _TKB-EMIT-U64  ( u64 -- )
+    DUP 0xFFFFFFFF AND _TKB-EMIT-U32
+    32 RSHIFT 0xFFFFFFFF AND _TKB-EMIT-U32 ;
+
+: _TKB-EMIT-BYTES  ( addr len -- )
+    _TKB-OOVF @ IF 2DROP EXIT THEN
+    DUP 0= IF 2DROP EXIT THEN
+    _TKB-OPOS @ OVER +
+    DUP _TKB-OPOS @ U< OVER _TKB-OCAP @ U> OR IF
+        DROP 2DROP TRUE _TKB-OOVF ! EXIT
+    THEN
+    DROP
+    DUP >R _TKB-OUT @ _TKB-OPOS @ + SWAP MOVE
+    R> _TKB-OPOS +! ;
+
+: _TKB-UPPER  ( c -- c' )
+    DUP 97 >= OVER 122 <= AND IF 32 - THEN ;
+
+: _TKB-PROVIDED?  ( addr len -- flag )
+    8 <> IF DROP FALSE EXIT THEN
+    DUP C@ _TKB-UPPER 80 <> IF DROP FALSE EXIT THEN
+    DUP 1+ C@ _TKB-UPPER 82 <> IF DROP FALSE EXIT THEN
+    DUP 2 + C@ _TKB-UPPER 79 <> IF DROP FALSE EXIT THEN
+    DUP 3 + C@ _TKB-UPPER 86 <> IF DROP FALSE EXIT THEN
+    DUP 4 + C@ _TKB-UPPER 73 <> IF DROP FALSE EXIT THEN
+    DUP 5 + C@ _TKB-UPPER 68 <> IF DROP FALSE EXIT THEN
+    DUP 6 + C@ _TKB-UPPER 69 <> IF DROP FALSE EXIT THEN
+    7 + C@ _TKB-UPPER 68 = ;
+
+\ Extract first space-delimited token from text (matches RecordedUnit.module_name)
+VARIABLE _TKBM-A
+VARIABLE _TKBM-U
+VARIABLE _TKBM-I
+VARIABLE _TKBM-S
+
+: _TKB-CAPTURE-MODNAME  ( text-a text-u -- )
+    _TKBM-U ! _TKBM-A !
+    0 _TKBM-I !
+    BEGIN
+        _TKBM-I @ _TKBM-U @ < IF
+            _TKBM-A @ _TKBM-I @ + C@ 32 =
+        ELSE FALSE THEN
+    WHILE 1 _TKBM-I +! REPEAT
+    _TKBM-I @ _TKBM-S !
+    BEGIN
+        _TKBM-I @ _TKBM-U @ < IF
+            _TKBM-A @ _TKBM-I @ + C@ 32 <>
+        ELSE FALSE THEN
+    WHILE 1 _TKBM-I +! REPEAT
+    _TKBM-I @ _TKBM-S @ - 255 MIN
+    DUP 0> IF
+        DUP _TKB-MOD-U !
+        _TKBM-A @ _TKBM-S @ + _TKB-MOD-BUF ROT MOVE
+    ELSE
+        DROP
+    THEN ;
+
+: _TKB-HASH  ( key -- idx )
+    DUP 33 RSHIFT XOR
+    0xFF51AFD7ED558CCD *
+    DUP 33 RSHIFT XOR
+    _TKB-HT-MASK @ AND ;
+
+: _TKB-HT-FIND  ( key -- bucket )
+    DUP _TKB-HASH
+    BEGIN
+        DUP 16 * _TKB-HT @ +
+        DUP 8 + @ 0= IF NIP NIP EXIT THEN
+        DUP @ 3 PICK = IF NIP NIP EXIT THEN
+        DROP
+        1+ _TKB-HT-MASK @ AND
+    AGAIN ;
+
+: _TKB-HT-MARK-USED  ( key -- )
+    DUP _TKB-HT-FIND
+    DUP 8 + @ 0= IF
+        TUCK ! -1 SWAP 8 + !
+    ELSE
+        2DROP
+    THEN ;
+
+: _TKB-COUNT-LINES  ( -- n )
+    _TKB-SRC-U @ 0= IF 0 EXIT THEN
+    0 _TKB-SRC-U @ 0 ?DO
+        _TKB-SRC-A @ I + C@ 10 = IF 1+ THEN
+    LOOP
+    _TKB-SRC-A @ _TKB-SRC-U @ + 1- C@ 10 <> IF 1+ THEN ;
+
+\ Pass 0: count EV_WORD records and capture first line-start PROVIDED name.
+: _TKB-PASS0  ( -- )
+    0 _TKB-NWORDS !
+    0 _TKB-MOD-U !
+    TRUE _TKB-LSTART !
+    0 _TKB-POS !
+    BEGIN _TKB-POS @ _TKB-LOG-U @ < WHILE
+        _TKB-LOG @ _TKB-POS @ + C@
+        CASE
+            1 OF
+                TRUE _TKB-LSTART !
+                5 _TKB-POS +!
+            ENDOF
+            2 OF
+                _TKB-LOG @ _TKB-POS @ +
+                DUP 9 + C@ _TKB-NLEN !
+                DUP 10 + C@ _TKB-TLEN !
+                DUP 11 + _TKB-NAME-A !
+                11 + _TKB-NLEN @ + _TKB-TEXT-A !
+                _TKB-LSTART @ _TKB-MOD-U @ 0= AND IF
+                    _TKB-NAME-A @ _TKB-NLEN @ _TKB-PROVIDED? IF
+                        _TKB-TEXT-A @ _TKB-TLEN @ _TKB-CAPTURE-MODNAME
+                    THEN
+                THEN
+                FALSE _TKB-LSTART !
+                1 _TKB-NWORDS +!
+                11 _TKB-NLEN @ + _TKB-TLEN @ + _TKB-POS +!
+            ENDOF
+            3 OF
+                FALSE _TKB-LSTART !
+                9 _TKB-POS +!
+            ENDOF
+            4 OF
+                1 _TKB-POS +!
+            ENDOF
+            5 OF
+                9 _TKB-POS +!
+            ENDOF
+            _TKB-LOG-U @ _TKB-POS !
+        ENDCASE
+    REPEAT ;
+
+\ Pass 1: mark every EV_WORD key as used in the hash table.
+: _TKB-PASS1  ( -- )
+    0 _TKB-POS !
+    BEGIN _TKB-POS @ _TKB-LOG-U @ < WHILE
+        _TKB-LOG @ _TKB-POS @ + C@
+        CASE
+            1 OF 5 _TKB-POS +! ENDOF
+            2 OF
+                _TKB-LOG @ _TKB-POS @ +
+                DUP 1+ _TKB-U64@ _TKB-HT-MARK-USED
+                DUP 9 + C@ SWAP 10 + C@ + 11 + _TKB-POS +!
+            ENDOF
+            3 OF 9 _TKB-POS +! ENDOF
+            4 OF 1 _TKB-POS +! ENDOF
+            5 OF 9 _TKB-POS +! ENDOF
+            _TKB-LOG-U @ _TKB-POS !
+        ENDCASE
+    REPEAT ;
+
+: _TKB-MARK-LINE  ( -- )
+    _TKB-CUR-LINE @ _TKB-WR-LINE @ -
+    BEGIN DUP 0> WHILE
+        DUP 1 = IF
+            0xF6 _TKB-EMIT
+            DROP 0
+        ELSE
+            DUP 0xFFFF MIN
+            0xF7 _TKB-EMIT
+            DUP _TKB-EMIT-U16
+            -
+        THEN
+    REPEAT
+    DROP
+    _TKB-CUR-LINE @ _TKB-WR-LINE ! ;
+
+: _TKB-EMIT-NUM  ( val -- )
+    _TKB-MARK-LINE
+    DUP -128 >= OVER 127 <= AND IF
+        0xF1 _TKB-EMIT 0xFF AND _TKB-EMIT EXIT
+    THEN
+    DUP -32768 >= OVER 32767 <= AND IF
+        0xF2 _TKB-EMIT _TKB-EMIT-U16 EXIT
+    THEN
+    DUP -2147483648 >= OVER 2147483647 <= AND IF
+        0xF3 _TKB-EMIT _TKB-EMIT-U32 EXIT
+    THEN
+    0xF4 _TKB-EMIT _TKB-EMIT-U64 ;
+
+\ Pass 2: emit MFTOKEN1 records and pack the 64-byte header + padded name.
+: _TKB-PASS2  ( -- )
+    _TKB-MOD-U @ 7 + -8 AND /TOKEN-HEADER + _TKB-HDR-U !
+    _TKB-HDR-U @ _TKB-OCAP @ U> IF TRUE _TKB-OOVF ! EXIT THEN
+    _TKB-HDR-U @ _TKB-OPOS !
+    0 _TKB-CUR-LINE !
+    0 _TKB-WR-LINE !
+    0 _TKB-SLOTS !
+    0 _TKB-POS !
+    BEGIN _TKB-POS @ _TKB-LOG-U @ < _TKB-OOVF @ 0= AND WHILE
+        _TKB-LOG @ _TKB-POS @ + C@
+        CASE
+            1 OF
+                _TKB-LOG @ _TKB-POS @ + 1+ _TKB-U32@ _TKB-CUR-LINE !
+                5 _TKB-POS +!
+            ENDOF
+            2 OF
+                _TKB-LOG @ _TKB-POS @ +
+                DUP 1+ _TKB-U64@ _TKB-KEY !
+                DUP 9 + C@ _TKB-NLEN !
+                DUP 10 + C@ _TKB-TLEN !
+                DUP 11 + _TKB-NAME-A !
+                11 + _TKB-NLEN @ + _TKB-TEXT-A !
+                _TKB-MARK-LINE
+                _TKB-TLEN @ 0> IF
+                    0xF5 _TKB-EMIT
+                    _TKB-TLEN @ _TKB-EMIT
+                    _TKB-TEXT-A @ _TKB-TLEN @ _TKB-EMIT-BYTES
+                THEN
+                _TKB-KEY @ _TKB-HT-FIND
+                DUP 8 + @ DUP -1 = IF
+                    DROP
+                    _TKB-SLOTS @ 0xF000 >= IF
+                        DROP TRUE _TKB-OOVF !
+                    ELSE
+                        _TKB-SLOTS @ 1+ SWAP 8 + !
+                        1 _TKB-SLOTS +!
+                        0xF0 _TKB-EMIT
+                        _TKB-NLEN @ _TKB-EMIT
+                        _TKB-NAME-A @ _TKB-NLEN @ _TKB-EMIT-BYTES
+                    THEN
+                ELSE
+                    NIP 1-
+                    DUP 8 RSHIFT 0xFF AND _TKB-EMIT
+                    0xFF AND _TKB-EMIT
+                THEN
+                11 _TKB-NLEN @ + _TKB-TLEN @ + _TKB-POS +!
+            ENDOF
+            3 OF
+                _TKB-LOG @ _TKB-POS @ + 1+ _TKB-U64@ _TKB-EMIT-NUM
+                9 _TKB-POS +!
+            ENDOF
+            4 OF
+                0xF8 _TKB-EMIT
+                1 _TKB-POS +!
+            ENDOF
+            5 OF
+                _TKB-LOG @ _TKB-POS @ + 1+ _TKB-U64@ _TKB-HT-FIND
+                DUP 8 + @ -1 = IF
+                    _TKB-SLOTS @ 0xF000 >= IF
+                        DROP TRUE _TKB-OOVF !
+                    ELSE
+                        _TKB-SLOTS @ 1+ SWAP 8 + !
+                        1 _TKB-SLOTS +!
+                        0xF9 _TKB-EMIT
+                    THEN
+                ELSE
+                    DROP
+                THEN
+                9 _TKB-POS +!
+            ENDOF
+            _TKB-LOG-U @ _TKB-POS !
+        ENDCASE
+    REPEAT
+    0xFF _TKB-EMIT
+    _TKB-OOVF @ IF EXIT THEN
+    \ Write 64-byte header + zero-padded module name at _TKB-OUT
+    _TKB-OUT @ _TKB-HDR-U @ 0 FILL
+    _TKF-MAGIC _TKB-OUT @ 8 MOVE
+    _TKB-HDR-U @                      _TKB-OUT @  8 + _TKB-L!
+    _TKB-SLOTS @                      _TKB-OUT @ 12 + _TKB-L!
+    _TKB-OPOS @ _TKB-HDR-U @ -        _TKB-OUT @ 16 + !
+    _TKB-SRC-U @                      _TKB-OUT @ 24 + !
+    _TKB-SRC-A @ _TKB-SRC-U @ CRC32-IEEE-BUF
+                                      _TKB-OUT @ 32 + _TKB-L!
+    _TKB-OUT @ _TKB-HDR-U @ +
+    _TKB-OPOS @ _TKB-HDR-U @ - CRC32-IEEE-BUF
+                                      _TKB-OUT @ 36 + _TKB-L!
+    _TKB-COUNT-LINES                  _TKB-OUT @ 40 + _TKB-L!
+    _TKB-MOD-U @                      _TKB-OUT @ 44 + _TKB-W!
+    _TKB-BESIDE @ IF 1 ELSE 0 THEN    _TKB-OUT @ 46 + _TKB-W!
+    BOOT-ID                           _TKB-OUT @ 48 + !
+    0                                 _TKB-OUT @ 56 + !
+    _TKB-MOD-U @ 0> IF
+        _TKB-MOD-BUF _TKB-OUT @ /TOKEN-HEADER + _TKB-MOD-U @ MOVE
+    THEN ;
+
+: _TKB-EVAL-BODY  ( -- status )
+    _TKB-SRC-A @ _TKB-SRC-U @ SOURCE-EVALUATE-CHECKED ;
+
+: TOKEN-RECORD-SOURCE  ( src-a src-u out-a out-cap source-beside? -- out-len status )
+    ?CORE0
+    _TKB-BESIDE ! _TKB-OCAP ! _TKB-OUT ! _TKB-SRC-U ! _TKB-SRC-A !
+    _TKB-SRC-A @ 0= _TKB-SRC-U @ 1 < OR _TKB-OUT @ 0= OR _TKB-OCAP @ /TOKEN-HEADER < OR IF
+        0 EVAL-S-TOKENS EXIT
+    THEN
+    _TKB-SRC-U @ 8 * 65536 MAX DUP _TKB-LOG-CAP !
+    ALLOCATE IF DROP 0 EVAL-S-TOKENS EXIT THEN
+    _TKB-LOG !
+    _TKB-LOG @ _TKB-LOG-CAP @ TOKEN-REC-START
+    ['] _TKB-EVAL-BODY CATCH
+    TOKEN-REC-END _TKB-LOG-FLAGS ! _TKB-LOG-U !
+    ?DUP IF
+        DROP _TKB-LOG @ FREE 0 EVAL-S-THROW EXIT
+    THEN
+    DUP 0<> IF
+        _TKB-LOG @ FREE 0 SWAP EXIT
+    THEN
+    DROP
+    _TKB-LOG-FLAGS @ 2 AND IF
+        _TKB-LOG @ FREE 0 EVAL-S-MISMATCH EXIT
+    THEN
+    _TKB-LOG-FLAGS @ 1 AND IF
+        _TKB-LOG @ FREE 0 EVAL-S-TOKENS EXIT
+    THEN
+    _TKB-PASS0
+    \ Next power of 2 >= (nwords * 2) max 64
+    64 BEGIN DUP _TKB-NWORDS @ 2 * 1+ < WHILE 2 * REPEAT
+    DUP _TKB-HT-CAP !
+    1- _TKB-HT-MASK !
+    _TKB-HT-CAP @ 16 * ALLOCATE IF
+        DROP _TKB-LOG @ FREE 0 EVAL-S-TOKENS EXIT
+    THEN
+    DUP _TKB-HT !
+    _TKB-HT-CAP @ 16 * 0 FILL
+    FALSE _TKB-OOVF !
+    _TKB-PASS1
+    _TKB-PASS2
+    _TKB-HT @ FREE
+    _TKB-LOG @ FREE
+    _TKB-OOVF @ IF
+        0 EVAL-S-TOKENS EXIT
+    THEN
+    _TKB-OPOS @ 0 ;
+
+\ =====================================================================
 \  §14  Startup
 \ =====================================================================
 
