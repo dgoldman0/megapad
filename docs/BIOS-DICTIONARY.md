@@ -1361,6 +1361,15 @@ full core.
 | `KRN-SHA256-WORD` | `( idx -- word )` | | Microcore kernel only: read 32-bit digest word *idx* (`0..7`) from the cluster-shared SHA-256 state (`sha.dout`). |
 | `KRN-SHA256-RELEASE` | `( -- )` | | Microcore kernel only: release ownership of the cluster-shared SHA-256 engine (`sha.release`). |
 
+### Bounded Output Capture and On-Machine Token Recording
+
+| Word | Stack Effect | Immediate | Description |
+|------|--------------|-----------|-------------|
+| `OUT-CAPTURE-START` | `( buf cap -- )` | | Route BIOS/Forth byte output (`EMIT`, `TYPE`, `.`, `CR`, diagnostics) into caller buffer `[buf, buf+cap)` instead of UART until `OUT-CAPTURE-END` or `ABORT`/`QUIT`. A zero address or non-positive capacity disables capture. |
+| `OUT-CAPTURE-END` | `( -- len )` | | Stop output capture, restore normal UART output, and return the byte count stored (clamped to *cap*). |
+| `TOKEN-REC-START` | `( buf cap -- )` | | Begin depth-scoped on-machine interpreter event recording for the next `EVALUATE` level into `[buf, buf+cap)`. |
+| `TOKEN-REC-END` | `( -- len flags )` | | Stop on-machine interpreter event recording and return the event-log byte count and status flags (bit 0 = overflow, bit 1 = dictionary unlinks changed). |
+
 ---
 
 ## Summary Statistics
@@ -1440,7 +1449,8 @@ the newest appended segment, right after the stack-bounds words and
 `IPI-PENDING`:
 
 ```
-KRN-SHA256-RELEASE → KRN-SHA256-WORD → KRN-SHA256-BLOCK → KRN-SHA256-INIT
+TOKEN-REC-END → TOKEN-REC-START → OUT-CAPTURE-END → OUT-CAPTURE-START
+→ KRN-SHA256-RELEASE → KRN-SHA256-WORD → KRN-SHA256-BLOCK → KRN-SHA256-INIT
 → KRN-CRC-FINRAW → KRN-CRC-FIN → KRN-CRC-Q → KRN-CRC-B → KRN-CRC-SEED → KRN-CRC-INIT
 → KERNEL-RESULT@ → KERNEL-STATUS → KERNEL-WAIT → KERNEL-RUN → KERNEL? → ;KERNEL → KERNEL:
 → STACK-FAULT-BASE → STACK-BOUNDS@ → STACK-FLOOR! → IPI-PENDING → _RELOC-CAP → TACC-RELAY → TACC-SEND → TAMAC-SCALARS → TAMAC-SCALAR

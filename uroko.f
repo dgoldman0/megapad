@@ -1150,7 +1150,8 @@ DEFER _U-EMIT-CLOS-D ( wid -- a u err )
     0 128 _US!  0 129 _US!  0 130 _US!  0 131 _US!
     0 132 _US!  0 133 _US!  0 134 _US!  0 135 _US!
     0 136 _US!  0 137 _US!  -1 138 _US! 0 139 _US!
-    0 140 _US!  0 141 _US! ;
+    0 140 _US!  0 141 _US!
+    0 180 _US!  0 181 _US!  -1 182 _US! ;
 
 : _U-INIT  ( -- )
     _UA @ 0<> IF EXIT THEN
@@ -3767,12 +3768,17 @@ DEFER _U-STEP-DEFER  ( a u -- )
     R@ 24 + !
     0 R@ 32 + !  UTX-OK R@ 40 + !
     R@ _U-TASK-TRY-LM1
-    DUP 1 = IF DROP R> DROP R> EXIT THEN
+    DUP 1 = IF
+        DROP
+        1 180 _US+  1 181 _US+  UENG-LM1 182 _US!
+        R> DROP R> EXIT
+    THEN
     0< IF
         R@ 48 + @ 1 AND 0<> IF R@ 24 + @ _U-HDROP DROP THEN
         0 R> !  R> DROP  UTX-FAILED THROW
     THEN
     140 _US@ 1 + DUP 140 _US! R@ 56 + !
+    1 180 _US+  UENG-MEGAPAD 182 _US!
     1 R> !  R> ;
 
 : TASK  ( arg wid -- tid )
@@ -3861,6 +3867,10 @@ DEFER _U-STEP-DEFER  ( a u -- )
     _U-INIT
     DUP _U-TASK-VALID? 0= IF DROP UENG-MEGAPAD EXIT THEN
     _U-TASK-SLOT 8 + @ ;
+
+: UROKO-TASK-STATS  ( -- total lm1-count last-engine )
+    _U-INIT
+    180 _US@  181 _US@  182 _US@ ;
 
 \ =====================================================================
 \  15. On-Machine Stack-to-LM-1 Lisp S-Expression Lowering
