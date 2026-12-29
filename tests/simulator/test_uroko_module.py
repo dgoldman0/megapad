@@ -358,20 +358,20 @@ def test_static_quotations_and_call() -> None:
         "U: APPLY-SQ ( n: n -- n: n ) { DUP * } CALL ;",
         "7 APPLY-SQ .",
         'S" APPLY-SQ" UROKO-WORD? DROP DUP UROKO-WORD-FLAGS . UROKO-WORD-XT 0<> .',
-        "U: MAKE-Q ( -- q: xt( n: n -- n: n ) ) { 1+ } ;",
+        "U: MAKE-Q ( -- q: word( n: n -- n: n ) ) { 1+ } ;",
         "41 MAKE-Q CALL .",
         "UROKO-FINDINGS .",
     ])
     assert " ".join(output.split()) == "9 10 49 16 -1 42 0"
 
-    # Typed xt slot with quotation + mismatch error
+    # Typed word slot with quotation + mismatch error
     assert _check_source(
-        "VARIABLE FN ( holds: xt( n: n -- n: n ) )\n"
+        "VARIABLE FN ( holds: word( n: n -- n: n ) )\n"
         ": SET-OK ( -- ) { DUP * } FN ! ;\n"
         ": RUN-FN ( n: n -- n: n ) FN @ CALL ;\n"
     ) == [0, 0]
     assert _check_source(
-        "VARIABLE FN ( holds: xt( n: n -- n: n ) )\n"
+        "VARIABLE FN ( holds: word( n: n -- n: n ) )\n"
         ": SET-BAD ( -- ) { + } FN ! ;\n"
     ) == [1, 14]  # UERR-XT-EFFECT
     # Non-xt to CALL -> UERR-KIND; unknown xt outside/inside window
@@ -860,3 +860,172 @@ def test_study_concept_map_draft_and_metrics() -> None:
         33,           # 11 * 3
         0,            # window closed
     ]
+
+
+def test_capacity_limits_fail_closed_with_uerr_limit() -> None:
+    # 1) Valid 28-item definition passes cleanly (stack cap raised 24 -> 48) and runs natively.
+    ok28 = ": OK28 ( -- n: n ) " + ("1 " * 28) + ("+ " * 27) + ";\n"
+    assert _check_source(ok28, eval_mode=True, extra=["OK28 ."]) == [0, 0, 28]
+
+    # 2) Invalid 50-item definition (> 48 stack cap) under strict mode records
+    #    UERR-LIMIT (21) and refuses compilation ([DEFINED] is 0).
+    ov50 = ": OV50 ( -- ) " + ("1 " * 50) + ";\n"
+    output = _run([
+        "REQUIRE uroko.f",
+        "UROKO-STRICT-ON",
+        f'S" {ov50.strip()}" UROKO-EVAL . UROKO-LAST-ERR .',
+        "[DEFINED] OV50 .",
+        "UROKO-STRICT-OFF",
+    ])
+    assert " ".join(output.split()) == "1 21 0"
+
+    # 3) Rewrite-table overflow (> 256 rewrites in one definition) records UERR-LIMIT (21)
+    #    and refuses compilation (zero missing _U-WIN-CLOSE).
+    #    `s @` adds 2 rewrites (auto-win + mvar-get) and each `YIELD` with a live ref
+    #    adds 2 wait-split rewrites -> 128 YIELDs = 258 rewrites (> 256 cap).
+    rw_ovf = (
+        "RECORD concept ( name: string  seen: u )\n"
+        "VARIABLE s ( holds: concept )\n"
+        ": RW-OVF ( -- ) s @ " + ("YIELD " * 128) + "DROP ;\n"
+    )
+    assert _check_source(
+        rw_ovf,
+        eval_mode=True,
+        extra=["[DEFINED] RW-OVF ."],
+    ) == [1, 21, 0]
+
+    # 4) Control-flow stack overflow (> 16 nested IFs) and exit-snapshot overflow (> 12 EXITs)
+    #    both fail closed with UERR-LIMIT (21) and refuse compilation.
+    ctl_ovf = ": CTL-OVF ( -- ) " + ("TRUE IF " * 17) + ("THEN " * 17) + ";\n"
+    assert _check_source(ctl_ovf, eval_mode=True, extra=["[DEFINED] CTL-OVF ."]) == [1, 21, 0]
+
+    ex_ovf = (
+        ": EX-OVF ( n: n -- n: n ) "
+        + "".join(f"DUP {i} = IF EXIT THEN " for i in range(13))
+        + ";\n"
+    )
+    assert _check_source(ex_ovf, eval_mode=True, extra=["[DEFINED] EX-OVF ."]) == [1, 21, 0]
+
+
+def test_auto_window_exception_safety_closes_window_and_drops_spills() -> None:
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(
+        b": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;\n"
+        b": FAIL-WAIT -77 THROW ;\n",
+        source_name="mock",
+    )
+    src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "EFFECT FAIL-WAIT ( -- )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": SET-SHOWN ( h: handle( concept ) -- ) OBJ-GET THROW shown ! ;\n"
+        ": MAYBE-READ ( f: flag -- n: u ) IF shown @ concept.seen ELSE 0 THEN ;\n"
+        ": WAIT-SPILL-FAIL ( h: handle( concept ) -- n: u )\n"
+        "  OBJ-GET THROW YIELD FAIL-WAIT concept.seen ;\n"
+    )
+    # Count live standalone handles helper (scans 128 standalone handle slots)
+    runtime.evaluate(
+        b": _SA-COUNT ( -- n ) 0 128 0 DO I _U-SA-SLOT 16 + @ 0<> IF 1+ THEN LOOP ;\n",
+        source_name="mock",
+    )
+    # Mark FAIL-WAIT as UWF-MAY-WAIT so Uroko wait-splits around it while spilling the live ref!
+    out = _check_source(
+        src,
+        eval_mode=True,
+        extra=[
+            # 1) Create concept, store into `shown`, then drop `shown`'s handle to make it stale!
+            "42 NEW-C/H DUP SET-SHOWN",
+            "shown @ _U-HDROP THROW",
+            # Calling branched auto-window word hits OBJ-E-STALE (-1103) inside IF branch:
+            # _U-SAFE-RUN MUST close the auto-window (_U-WDEP@ == 0, 109 _US@ == 0) and leave _U-HSP@ == 0.
+            "TRUE ' MAYBE-READ CATCH . DROP _U-WDEP@ . 109 _US@ . _U-HSP@ .",
+            # 2) Wait-split word spills live concept ref into a temp handle across YIELD,
+            #    then FAIL-WAIT throws -77 inside the re-opened window:
+            #    _U-SAFE-RUN MUST close the window and leak 0 temp spill handles!
+            "_SA-COUNT SWAP",
+            "' WAIT-SPILL-FAIL CATCH . DROP _U-WDEP@ . 109 _US@ . _U-HSP@ . _U-ASP@ .",
+            "_SA-COUNT = .",
+        ],
+    )
+    assert out == [
+        0, 0,
+        -1103, 0, 0, 0,       # stale handle in branched auto-window -> window & hsp clean
+        -77, 0, 0, 0, 0,      # exception after wait-split -> window, hsp, asp clean
+        -1,                   # live standalone handle count unchanged (0 leaked temp handles)
+    ]
+
+    # 3) Exception DURING a wait-split (while the temp spill handle sits live on rt_hstack)
+    #    must drop that temp spill handle before re-throwing!
+    mid_wait_out = _run([
+        "REQUIRE uroko.f",
+        ": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;",
+        ": YIELD -88 THROW ;",
+        ": _SA-COUNT ( -- n ) 0 128 0 DO I _U-SA-SLOT 16 + @ 0<> IF 1+ THEN LOOP ;",
+        "EFFECT MOCK-STR ( -- s: string )",
+        "RECORD concept ( name: string  links: list( concept )  seen: u )",
+        "U: NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;",
+        "U: SPILL-DURING-WAIT ( h: handle( concept ) -- n: u ) OBJ-GET THROW YIELD concept.seen ;",
+        "9 NEW-C/H",
+        "_SA-COUNT SWAP",
+        "' SPILL-DURING-WAIT CATCH . DROP _U-WDEP@ . _U-HSP@ . _U-ASP@ .",
+        "_SA-COUNT = .",
+    ])
+    assert " ".join(mid_wait_out.split()) == "-88 0 0 0 -1"
+
+
+def test_xt_vs_word_strict_separation_and_wtick() -> None:
+    base = (
+        ": FOO ( n: n -- n: n ) 1+ ;\n"
+        "VARIABLE XTS ( holds: xt( n: n -- n: n ) )\n"
+        "VARIABLE WDS ( holds: word( n: n -- n: n ) )\n"
+    )
+    # Strict producer/consumer mismatches -> UERR-KIND (8) and NOT compiled
+    assert _check_source(base + ": B1 ( n: n -- n: n ) ['] FOO CALL ;\n", eval_mode=True, extra=["[DEFINED] B1 ."]) == [1, 8, 0]
+    assert _check_source(base + ": B2 ( n: n -- n: n ) [: 1+ ;] CALL ;\n") == [1, 8]
+    assert _check_source(base + ": B3 ( n: n -- n: n ) { 1+ } EXECUTE ;\n") == [1, 8]
+    assert _check_source(base + ": B4 ( n: n -- n: n ) W' FOO EXECUTE ;\n") == [1, 8]
+    assert _check_source(base + ": B5 ( -- x: xt ) ['] FOO UROKO-WORD-XT ;\n") == [1, 8]
+    assert _check_source(base + ": B6 ( n: n -- n: n ) WDS @ OBJ-WITHIN ;\n") == [1, 8]
+    assert _check_source(base + ": B7 ( n: n -- n: n ) W' FOO OBJ-WITHIN ;\n") == [1, 8]
+    # Typed holds: slots strictly separate xt(...) and word(...)
+    assert _check_source(base + ": B8 ( -- ) { 1+ } XTS ! ;\n") == [1, 8]
+    assert _check_source(base + ": B9 ( -- ) W' FOO XTS ! ;\n") == [1, 8]
+    assert _check_source(base + ": B10 ( -- ) ['] FOO WDS ! ;\n") == [1, 8]
+    assert _check_source(base + ": B11 ( -- ) [: 1+ ;] WDS ! ;\n") == [1, 8]
+    # Unknown word to W' -> UERR-UNDEF (2)
+    assert _check_source(": B12 ( -- w: word ) W' NO-SUCH-WORD ;\n") == [1, 2]
+
+    # Valid W', UROKO-WORD-XT, XTS, WDS, CALL, EXECUTE all compile and execute natively!
+    good = (
+        ": FOO ( n: n -- n: n ) 2 + ;\n"
+        "VARIABLE XTS ( holds: xt( n: n -- n: n ) )\n"
+        "VARIABLE WDS ( holds: word( n: n -- n: n ) )\n"
+        ": USE-W-CALL ( n: n -- n: n ) W' FOO CALL ;\n"
+        ": USE-W-EXEC ( n: n -- n: n ) W' FOO UROKO-WORD-XT EXECUTE ;\n"
+        ": SET-XTS ( -- ) ['] FOO XTS ! ;\n"
+        ": SET-XTS-BRIDGE ( -- ) W' FOO UROKO-WORD-XT XTS ! ;\n"
+        ": RUN-XTS ( n: n -- n: n ) XTS @ EXECUTE ;\n"
+        ": SET-WDS-Q ( -- ) { 10 + } WDS ! ;\n"
+        ": SET-WDS-W ( -- ) W' FOO WDS ! ;\n"
+        ": RUN-WDS ( n: n -- n: n ) WDS @ CALL ;\n"
+        ": USE-NESTED-W ( n: n -- n: n ) { W' FOO CALL } CALL ;\n"
+    )
+    out = _check_source(
+        good,
+        eval_mode=True,
+        extra=[
+            "40 USE-W-CALL .",
+            "40 USE-W-EXEC .",
+            "SET-XTS 10 RUN-XTS .",
+            "SET-XTS-BRIDGE 20 RUN-XTS .",
+            "SET-WDS-Q 5 RUN-WDS .",
+            "SET-WDS-W 5 RUN-WDS .",
+            "8 USE-NESTED-W .",
+            # Interactive top-level W'
+            "100 W' FOO CALL .",
+            "100 W' FOO UROKO-WORD-XT EXECUTE .",
+        ],
+    )
+    assert out == [0, 0, 42, 42, 12, 22, 15, 7, 10, 102, 102]

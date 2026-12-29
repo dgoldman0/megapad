@@ -36,7 +36,7 @@ PROVIDED uroko.f
 12 CONSTANT UK-RECORD       13 CONSTANT UK-STRING
 14 CONSTANT UK-VECTOR       15 CONSTANT UK-BYTES
 16 CONSTANT UK-LIST         17 CONSTANT UK-HANDLE
-255 CONSTANT UK-SPAN
+18 CONSTANT UK-WORD         255 CONSTANT UK-SPAN
 
  0 CONSTANT UERR-NONE        1 CONSTANT UERR-DECL
  2 CONSTANT UERR-UNDEF       3 CONSTANT UERR-MISMATCH
@@ -49,7 +49,7 @@ PROVIDED uroko.f
 16 CONSTANT UERR-WIN-PAIR   17 CONSTANT UERR-REF-DEAD
 18 CONSTANT UERR-WAIT-IN-WIN
 19 CONSTANT UERR-UNBOUNDED-WIN
-20 CONSTANT UERR-R-IN-DO
+20 CONSTANT UERR-R-IN-DO    21 CONSTANT UERR-LIMIT
 
   1 CONSTANT UWF-NEEDS-WIN     2 CONSTANT UWF-OUTSIDE-WIN
   4 CONSTANT UWF-MAY-WAIT      8 CONSTANT UWF-MAY-POLL
@@ -57,43 +57,44 @@ PROVIDED uroko.f
  64 CONSTANT UWF-RECORD-OP   128 CONSTANT UWF-OPENS-WIN
 256 CONSTANT UWF-CLOSES-WIN  512 CONSTANT UWF-MANAGED-VAR
 
-\ Arena layout (193,264 bytes allocated once via ALLOCATE -> XMEM):
-\   +0       kinds[128]      128 * 48    =  6144 (+0 name[32] +32 parent +40 aux)
-\   +6144    words[384]      384 * 240   = 92160 (+0 name[32] +32 flags +40 in[8]
-\                                                 +104 out1[8] +168 out2[4] +200 wflags
-\                                                 +208 mp_xt +216 mp_xt_h +224 boff +232 blen)
-\   +98304   cur_snap          1 * 912   =   912 (+0 sp +8 fl +16 rp +24 wdep +32 ep
-\                                                 +40 sfl +48 items[24*24] +624 ritems[12*24])
-\   +99216   ctl_snaps[8]      8 * 912   =  7296
-\   +106512  exit_snaps[4]     4 * 912   =  3648
-\   +110160  swap_snap         1 * 912   =   912
-\   +111072  qframes[3]        3 * 12176 = 36528 (nested { ... } saved checker frames)
-\   +147600  body_pool         12288 B           (retained canonical bodies)
-\   +159888  recs[16]         16 * 840   = 13440 (+0 name[32] +32 kid +40 nt +48 nr
-\                                                 +56 nf +64 shape +72 fields[16*48])
-\   +173328  rec_heap           2048 B           (standalone runtime record slab)
-\   +175376  srcbuf             2048 B           (captured : ... ; definition)
-\   +181520  linebuf             512 B           (U: / RECORD / { scratch)
-\   +182032  namebuf             256 B           (name scratch)
-\   +182288  tempbuf             256 B           (UROKO-KIND / decimal scratch)
-\   +182544  in_names            256 B           (8 * 32 input span names)
-\   +182800  inbuf               192 B           (8 * 24 popped call inputs)
-\   +182992  ctl_meta            192 B           (8 * 24: kind, depth, extra)
-\   +183184  val_tmp              96 B           (4 * 24 temp abstract values)
-\   +183280  quot_list           512 B           (16 * 32: start, end, wid, flags)
-\   +183792  in_kinds            256 B           (4 * 8 cells: inferred input kinds)
-\   +184048  state              1024 B           (128 checker state cells)
-\   +177424  emitbuf            4096 B           (rewritten Forth emitted to EVALUATE)
-\   +185072  sa_handles[128]  128*32     =  4096 (standalone handle table)
-\   +189168  rewrites[64]      64*40     =  2560 (auto-insertion rewrite entries)
-\   +191728  sp_buf              512 B           (OBJ-SHAPE s8 descriptor scratch)
-\   +192240  hwrap_tmp           512 B           (/H wrapper name scratch)
-\   +192752  rt_astack           256 B           (32-cell runtime arg stash)
-\   +193008  rt_hstack           256 B           (32-cell runtime handle spill stack)
+\ Arena layout (219,504 bytes allocated once via ALLOCATE -> XMEM):
+1488 CONSTANT _U-SNAP-SZ    \ 48 + 48*24 + 12*24 = 1488 B per snapshot
+1616 CONSTANT _U-QF-SZ      \ 1488 (cur_snap) + 128 (saved state cells)
+
+     0 CONSTANT _UA-KINDS   \ kinds[128]      128 * 48    =   6144
+  6144 CONSTANT _UA-WORDS   \ words[384]      384 * 240   =  92160
+ 98304 CONSTANT _UA-CUR     \ cur_snap          1 * 1488  =   1488
+ 99792 CONSTANT _UA-CTL     \ ctl_snaps[16]    16 * 1488  =  23808
+123600 CONSTANT _UA-EX      \ exit_snaps[12]   12 * 1488  =  17856
+141456 CONSTANT _UA-SWAP    \ swap_snap         1 * 1488  =   1488
+142944 CONSTANT _UA-QF      \ qframes[3]        3 * 1616  =   4848
+147792 CONSTANT _UA-BODY    \ body_pool                      12288
+160080 CONSTANT _UA-RECS    \ recs[32]         32 * 840   =  26880
+186960 CONSTANT _UA-RHEAP   \ rec_heap                        2048
+189008 CONSTANT _UA-SRC     \ srcbuf                          4096
+193104 CONSTANT _UA-EMIT    \ emitbuf                         4096
+197200 CONSTANT _UA-LINE    \ linebuf                         1024
+198224 CONSTANT _UA-NAME    \ namebuf                          256
+198480 CONSTANT _UA-TEMP    \ tempbuf                          256
+198736 CONSTANT _UA-INAM    \ in_names          8 * 32    =    256
+198992 CONSTANT _UA-INBUF   \ inbuf             8 * 24    =    192
+199184 CONSTANT _UA-CM      \ ctl_meta         16 * 24    =    384
+199568 CONSTANT _UA-VTMP    \ val_tmp           4 * 24    =     96
+199664 CONSTANT _UA-QL      \ quot_list[32]    32 * 32    =   1024
+200688 CONSTANT _UA-INK     \ in_kinds          4 * 64    =    256
+200944 CONSTANT _UA-STATE   \ state           160 * 8     =   1280
+202224 CONSTANT _UA-SAH     \ sa_handles[128] 128 * 32    =   4096
+206320 CONSTANT _UA-RW      \ rewrites[256]   256 * 40    =  10240
+216560 CONSTANT _UA-SP      \ sp_buf                           512
+217072 CONSTANT _UA-HWTMP   \ hwrap_tmp                        512
+217584 CONSTANT _UA-AS      \ rt_astack        64 * 8     =    512
+218096 CONSTANT _UA-HS      \ rt_hstack        64 * 16    =   1024
+219120 CONSTANT _UA-FS      \ rt_fstack        16 * 24    =    384
+219504 CONSTANT _UA-SIZE
 
 VARIABLE _UA  0 _UA !
 
-\ State cell indices inside _UA + 184048:
+\ State cell indices inside _UA + _UA-STATE (160 cells):
 \   0 kind_cnt   1 base_kinds  2 eff_cnt     3 base_effs
 \   4 find_cnt   5 last_err    6 strict      7 next_id
 \   8 next_span  9 do_compile 10 start_err  11 cur_eff
@@ -117,8 +118,10 @@ VARIABLE _UA  0 _UA !
 \ 112 rw_cnt    113 cur_open_rw 114 auto_in_win
 \ 115 tok_start 116 tok_end   117 cur_has_exp_win 118 cur_is_ref_abi
 \ 119 cur_mvar  120..125 slice3 scratch 126 rt_asp 127 rt_hsp
+\ 128 ctl_base  129 exit_base 130 emit_ovf  131 src_ovf
+\ 132 rt_wdep   133 rt_fsp    134 def_semi  135 def_needs_safe
 
-: _US   ( i -- a )     CELLS _UA @ 184048 + + ;
+: _US   ( i -- a )     CELLS _UA @ _UA-STATE + + ;
 : _US@  ( i -- v )     _US @ ;
 : _US!  ( v i -- )     _US ! ;
 : _US+  ( n i -- )     _US +! ;
@@ -143,8 +146,8 @@ VARIABLE _UA  0 _UA !
     LOOP ;
 
 : _U-CSTR=  ( cbuf a u -- flag )
+    2 PICK C@ OVER <> IF DROP 2DROP 0 EXIT THEN
     54 _US! 53 _US! 52 _US!
-    52 _US@ C@ 54 _US@ <> IF 0 EXIT THEN
     54 _US@ 0 ?DO
         52 _US@ 1 + I + C@
         53 _US@ I + C@ _U-UPPER
@@ -162,33 +165,44 @@ VARIABLE _UA  0 _UA !
 
 \ Read next space-delimited word from (a u) starting at pos -> ( wa wu next-pos )
 : _U-NEXT-WS  ( a u pos -- wa wu next-pos )
-    54 _US! 53 _US! 52 _US!
-    BEGIN 54 _US@ 53 _US@ < WHILE
-        52 _US@ 54 _US@ + C@ 32 <= IF 1 54 _US+ ELSE
-            54 _US@ 55 _US!
-            BEGIN 54 _US@ 53 _US@ < WHILE
-                52 _US@ 54 _US@ + C@ 32 <= IF
-                    52 _US@ 55 _US@ +  54 _US@ 55 _US@ -  54 _US@ EXIT
+    >R OVER 52 _US! OVER + SWAP R> +
+    BEGIN 2DUP > WHILE
+        DUP C@ 32 <= IF 1 + ELSE
+            DUP
+            BEGIN 2 PICK OVER > WHILE
+                DUP C@ 32 <= IF
+                    ROT DROP DUP ROT TUCK -
+                    ROT 52 _US@ - EXIT
                 THEN
-                1 54 _US+
+                1 +
             REPEAT
-            52 _US@ 55 _US@ +  54 _US@ 55 _US@ -  54 _US@ EXIT
+            ROT DROP DUP ROT TUCK -
+            ROT 52 _US@ - EXIT
         THEN
     REPEAT
-    52 _US@ 0 54 _US@ ;
+    NIP 52 _US@ SWAP OVER - 0 SWAP ;
 
-\ Find 0-based index of token (a u) in space-separated list (la lu), or -1
+\ Find 0-based index of token (a u) in uppercase space-separated list (la lu), or -1
 : _U-LIST-IDX  ( a u la lu -- idx )
-    59 _US! 58 _US! 57 _US! 56 _US!
-    0 0
-    BEGIN
-        >R >R 58 _US@ 59 _US@ R> _U-NEXT-WS
-        R> SWAP >R
-        OVER 0<> WHILE
-        >R 56 _US@ 57 _US@ _U-STR= IF R> R> DROP EXIT THEN
-        R> 1 + R> SWAP
+    OVER + >R  ROT 56 _US!  SWAP 57 _US!
+    57 _US@ 0= IF DROP R> DROP -1 EXIT THEN
+    56 _US@ C@ _U-UPPER 55 _US!
+    0 SWAP
+    BEGIN DUP R@ < WHILE
+        DUP C@ 32 <= IF 1 + ELSE
+            DUP
+            BEGIN DUP R@ < DUP IF DROP DUP C@ 32 > THEN WHILE 1 + REPEAT
+            2DUP SWAP - 57 _US@ = IF
+                OVER C@ 55 _US@ = IF
+                    OVER 57 _US@ 56 _US@ 57 _US@ _U-STR= IF
+                        2DROP R> DROP EXIT
+                    THEN
+                THEN
+            THEN
+            NIP SWAP 1 + SWAP
+        THEN
     REPEAT
-    DROP 2DROP R> DROP -1 ;
+    2DROP R> DROP -1 ;
 
 : _U-HEX-DIG  ( c -- d ok )
     _U-UPPER
@@ -222,22 +236,24 @@ VARIABLE _UA  0 _UA !
     52 _US!  DUP 0= IF DROP [CHAR] 0 52 _US@ C! 1 EXIT THEN
     0 53 _US!
     BEGIN DUP 0> WHILE
-        DUP 10 MOD [CHAR] 0 +  182288 _UB 192 + 53 _US@ + C!
+        DUP 10 MOD [CHAR] 0 +  _UA-TEMP _UB 192 + 53 _US@ + C!
         1 53 _US+  10 /
     REPEAT DROP
     53 _US@ 0 ?DO
-        182288 _UB 192 + 53 _US@ 1 - I - + C@
+        _UA-TEMP _UB 192 + 53 _US@ 1 - I - + C@
         52 _US@ I + C!
     LOOP 53 _US@ ;
 
-: _UEB-RST  ( -- )      0 74 _US! ;
+: _UEB-RST  ( -- )      0 74 _US!  0 130 _US! ;
+: _UEB-OVF  ( -- )
+    130 _US@ 0= IF -1 130 _US!  UERR-LIMIT _U-FINDING!  -1 13 _US! THEN ;
 : _UEB-C    ( c -- )
-    74 _US@ 4095 < IF 177424 _UB 74 _US@ + C! 1 74 _US+ ELSE DROP THEN ;
+    74 _US@ 4095 < IF _UA-EMIT _UB 74 _US@ + C! 1 74 _US+ ELSE DROP _UEB-OVF THEN ;
 : _UEB-S    ( a u -- )
-    DUP 74 _US@ + 4095 > IF 2DROP EXIT THEN
-    DUP >R 177424 _UB 74 _US@ + SWAP MOVE R> 74 _US+ ;
+    DUP 74 _US@ + 4095 > IF 2DROP _UEB-OVF EXIT THEN
+    DUP >R _UA-EMIT _UB 74 _US@ + SWAP MOVE R> 74 _US+ ;
 : _UEB-U    ( u -- )
-    182288 _UB 128 + _U-U>STR 182288 _UB 128 + SWAP _UEB-S ;
+    _UA-TEMP _UB 128 + _U-U>STR _UA-TEMP _UB 128 + SWAP _UEB-S ;
 
 \ Evaluate arbitrarily long Forth strings in <= 240-byte token-safe chunks
 \ so BIOS's 255-byte TIB limit is never crossed.
@@ -305,7 +321,7 @@ VARIABLE _UA  0 _UA !
     LOOP -1 0 ;
 
 : _UK-ADD  ( a u parent aux -- id )
-    0 _US@ 128 >= IF 2DROP 2DROP -1 EXIT THEN
+    0 _US@ 128 >= IF 2DROP 2DROP UERR-LIMIT _U-FINDING! -1 13 _US! -1 EXIT THEN
     0 _US@ >R
     R@ _UK-ENTRY 40 + !
     R@ _UK-ENTRY 32 + !
@@ -328,7 +344,7 @@ VARIABLE _UA  0 _UA !
     DUP 1 SWAP _UK-FIND-PARAM IF NIP UERR-NONE EXIT THEN DROP
     DUP >R _UK-ENTRY 32 + @ DUP 0< IF DROP UK-LIST ELSE RECURSE DROP THEN
     R> 8 LSHIFT 1 OR  S" list(?)" 2SWAP _UK-ADD
-    DUP 0< IF UERR-DECL ELSE UERR-NONE THEN ;
+    DUP 0< IF UERR-LIMIT ELSE UERR-NONE THEN ;
 
 : _UK-MAKE-HANDLE  ( inner -- id err )
     DUP UK-SPAN = IF DROP -1 UERR-DECL EXIT THEN
@@ -339,7 +355,7 @@ VARIABLE _UA  0 _UA !
         DUP _UK-IS-REF? IF RECURSE DROP ELSE DROP UK-HANDLE THEN
     THEN
     R> 8 LSHIFT 2 OR  S" handle(?)" 2SWAP _UK-ADD
-    DUP 0< IF UERR-DECL ELSE UERR-NONE THEN ;
+    DUP 0< IF UERR-LIMIT ELSE UERR-NONE THEN ;
 
 \ Rule 7-strict kind compatibility:
 \ - Upward refinement (val refines param) is always allowed.
@@ -348,6 +364,8 @@ VARIABLE _UA  0 _UA !
 \ - UK-LIT fits plain kinds (not managed tagged/ref/handle).
 \ - Managed kinds (tagged -> ref, ref -> record, handle -> handle(k)) never
 \   narrow implicitly: they require OBJ>REF, OBJ>INT, >record, or typed slots.
+\ - UK-XT (raw Forth XT) and UK-WORD (portable Uroko word-id) are strictly
+\   distinct root kinds (UERR-KIND).
 : _UK-COMPAT  ( val-k param-k -- err )
     57 _US! 56 _US!
     57 _US@ UK-CELL = 57 _US@ UK-LIT = OR
@@ -368,6 +386,7 @@ VARIABLE _UA  0 _UA !
     58 _US@ UK-HANDLE = 59 _US@ UK-HANDLE = OR IF UERR-HANDLE EXIT THEN
     58 _US@ UK-TAGGED = 59 _US@ UK-TAGGED = OR IF UERR-MANAGED-MIX EXIT THEN
     58 _US@ UK-XT = 59 _US@ UK-XT = OR IF UERR-KIND EXIT THEN
+    58 _US@ UK-WORD = 59 _US@ UK-WORD = OR IF UERR-KIND EXIT THEN
     58 _US@ UK-TASK = 59 _US@ UK-TASK = OR IF UERR-KIND EXIT THEN
     58 _US@ _UK-PNUM? 58 _US@ UK-FLAG = OR
     59 _US@ _UK-PNUM? 59 _US@ UK-FLAG = OR AND IF UERR-NONE EXIT THEN
@@ -385,7 +404,7 @@ VARIABLE _UA  0 _UA !
 
 : _UK-INIT-BUILTINS  ( -- )
     0 0 _US!
-    S" cell lit n u flag char addr xt task struct tagged ref record string vector bytes list handle"
+    S" cell lit n u flag char addr xt task struct tagged ref record string vector bytes list handle word"
     57 _US! 56 _US!  0 58 _US!
     BEGIN
         56 _US@ 57 _US@ 58 _US@ _U-NEXT-WS 58 _US!
@@ -408,7 +427,7 @@ VARIABLE _UA  0 _UA !
 \  4. Word Registry (v0.1.0 Descriptor ABI) & Body Pool
 \ =====================================================================
 
-: _UE-ENTRY  ( id -- a )      240 * 6144 _UB + ;
+: _UE-ENTRY  ( id -- a )      240 * _UA-WORDS _UB + ;
 : _UE-FL@    ( id -- f )      _UE-ENTRY 32 + @ ;
 : _UE-FL!    ( f id -- )      _UE-ENTRY 32 + ! ;
 : _UE-NIN    ( id -- n )      _UE-FL@ 8 RSHIFT 0xFF AND ;
@@ -442,7 +461,7 @@ VARIABLE _UA  0 _UA !
     REPEAT DROP -1 0 ;
 
 : _UE-ALLOC  ( -- id )
-    2 _US@ 384 >= IF -1 EXIT THEN
+    2 _US@ 384 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! -1 EXIT THEN
     2 _US@  DUP _UE-ENTRY 240 0 FILL  1 2 _US+ ;
 
 : _UE-SET-CNT  ( id nin nout1 nout2 extra -- )
@@ -456,9 +475,9 @@ VARIABLE _UA  0 _UA !
         52 _US@ C@ 32 <= IF 1 52 _US+  -1 53 _US+ ELSE
             BEGIN 53 _US@ 0> WHILE
                 52 _US@ 53 _US@ 1 - + C@ 32 <= IF -1 53 _US+ ELSE
-                    53 _US@ 63 _US@ + 12288 > IF 0 0 EXIT THEN
+                    53 _US@ 63 _US@ + 12288 > IF UERR-LIMIT _U-FINDING! -1 13 _US! 0 0 EXIT THEN
                     63 _US@ 54 _US!
-                    52 _US@ 147600 _UB 54 _US@ + 53 _US@ MOVE
+                    52 _US@ _UA-BODY _UB 54 _US@ + 53 _US@ MOVE
                     53 _US@ 63 _US+
                     54 _US@ 53 _US@ EXIT
                 THEN
@@ -554,6 +573,9 @@ VARIABLE _UA  0 _UA !
         DUP _UK-ENTRY 40 + @ DUP 0xFF AND 3 = IF
             8 RSHIFT 0xFFFF AND NIP UK-XT SWAP UERR-NONE EXIT
         THEN
+        DUP 0xFF AND 4 = IF
+            8 RSHIFT 0xFFFF AND NIP UK-WORD SWAP UERR-NONE EXIT
+        THEN
         DROP 0 UERR-NONE EXIT
     THEN
     DROP UK-CELL 0 UERR-DECL ;
@@ -598,7 +620,7 @@ VARIABLE _UA  0 _UA !
 : _U-PARSE-EFF-FLAT  ( a u -- eff-id err )
     16 _US@ >R 17 _US@ >R 18 _US@ >R
     17 _US! 16 _US! 0 18 _US!
-    _UE-ALLOC DUP 0< IF DROP R> 18 _US! R> 17 _US! R> 16 _US! -1 UERR-DECL EXIT THEN
+    _UE-ALLOC DUP 0< IF DROP R> 18 _US! R> 17 _US! R> 16 _US! -1 UERR-LIMIT EXIT THEN
     46 _US!  0 47 _US! 0 48 _US! 0 49 _US! 0 50 _US! 0 51 _US!
     BEGIN _UP-NEXT DUP 0<> WHILE
         2DUP S" --" _U-STR= IF 2DROP 1 47 _US!
@@ -611,20 +633,20 @@ VARIABLE _UA  0 _UA !
                     DROP 51 _US@ 256 + 51 _US!
                     51 _US@ 8 RSHIFT 12 LSHIFT
                     DUP UK-ADDR OR 0x100 OR
-                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP THEN
-                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP THEN THEN
+                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN
+                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN THEN
                     UK-U OR 0x200 OR
-                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP THEN
-                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP THEN THEN
+                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN
+                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN THEN
                 ELSE
-                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP THEN
-                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP THEN THEN
+                    47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN
+                    ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN THEN
                 THEN
             THEN
         ELSE
             2DROP UK-CELL
-            47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP THEN
-            ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP THEN THEN
+            47 _US@ 0= IF 48 _US@ 8 < IF 48 _US@ 46 _US@ _UE-IN! 1 48 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN
+            ELSE 49 _US@ 8 < IF 49 _US@ 46 _US@ _UE-OUT1! 1 49 _US+ ELSE DROP UERR-LIMIT 50 _US! THEN THEN
         THEN THEN THEN THEN
     REPEAT 2DROP
     46 _US@ 48 _US@ 49 _US@ 0 51 _US@ 1 AND IF 2 ELSE 0 THEN _UE-SET-CNT
@@ -637,15 +659,19 @@ VARIABLE _UA  0 _UA !
         2DROP _UP-BALANCED 0= IF 2DROP UK-CELL 0 UERR-DECL EXIT THEN
         _U-PARSE-EFF-FLAT >R 1 + R> UK-XT -ROT EXIT
     THEN
+    2DUP S" word(" _U-STR= IF
+        2DROP _UP-BALANCED 0= IF 2DROP UK-CELL 0 UERR-DECL EXIT THEN
+        _U-PARSE-EFF-FLAT >R 1 + R> UK-WORD -ROT EXIT
+    THEN
     DUP NEGATE 18 _US+ 2DROP _U-PARSE-KIND-NOXT ;
 
 : _UPEF-PUSH  ( slot -- )
     31 _US@ 0= IF
-        32 _US@ 8 < IF 32 _US@ 30 _US@ _UE-IN! 1 32 _US+ ELSE DROP THEN
+        32 _US@ 8 < IF 32 _US@ 30 _US@ _UE-IN! 1 32 _US+ ELSE DROP UERR-LIMIT 39 _US! THEN
     ELSE 35 _US@ 0= IF
-        33 _US@ 8 < IF 33 _US@ 30 _US@ _UE-OUT1! 1 33 _US+ ELSE DROP THEN
+        33 _US@ 8 < IF 33 _US@ 30 _US@ _UE-OUT1! 1 33 _US+ ELSE DROP UERR-LIMIT 39 _US! THEN
     ELSE
-        34 _US@ 4 < IF 34 _US@ 30 _US@ _UE-OUT2! 1 34 _US+ ELSE DROP THEN
+        34 _US@ 4 < IF 34 _US@ 30 _US@ _UE-OUT2! 1 34 _US+ ELSE DROP UERR-LIMIT 39 _US! THEN
     THEN THEN ;
 
 : _U-FIND-SPAN-SRC  ( a u -- part-of )
@@ -653,17 +679,17 @@ VARIABLE _UA  0 _UA !
     BEGIN 57 _US@ 1 > WHILE
         56 _US@ 57 _US@ 1 - + C@ [CHAR] ' = IF -1 57 _US+ ELSE
             32 _US@ 0 ?DO
-                I 32 * 182544 _UB + 56 _US@ 57 _US@ _U-CSTR= IF I 1 + UNLOOP EXIT THEN
+                I 32 * _UA-INAM _UB + 56 _US@ 57 _US@ _U-CSTR= IF I 1 + UNLOOP EXIT THEN
             LOOP 0 EXIT
         THEN
     REPEAT 0 ;
 
 : _U-PARSE-EFFECT  ( a u -- eff-id err )
     17 _US! 16 _US! 0 18 _US!
-    _UE-ALLOC DUP 0< IF DROP -1 UERR-DECL EXIT THEN
+    _UE-ALLOC DUP 0< IF DROP -1 UERR-LIMIT EXIT THEN
     30 _US!  0 31 _US! 0 32 _US! 0 33 _US! 0 34 _US!
     0 35 _US! 0 36 _US! 0 37 _US! 0 38 _US! 0 39 _US!
-    8 0 ?DO 0 I 32 * 182544 _UB + C! LOOP
+    8 0 ?DO 0 I 32 * _UA-INAM _UB + C! LOOP
     BEGIN _UP-NEXT DUP 0<> WHILE
         2DUP S" --" _U-STR= IF 2DROP 1 31 _US! -1 38 _US!
         ELSE 2DUP S" |" _U-STR= IF 2DROP 31 _US@ IF -1 35 _US! ELSE -1 36 _US! THEN
@@ -681,7 +707,7 @@ VARIABLE _UA  0 _UA !
                 ELSE 42 _US@ UK-SPAN = IF
                     1 37 _US+  0 45 _US!
                     31 _US@ 0= IF
-                        32 _US@ 8 < IF 40 _US@ 41 _US@ 1 - 32 _US@ 32 * 182544 _UB + _U-COPY-UP31 THEN
+                        32 _US@ 8 < IF 40 _US@ 41 _US@ 1 - 32 _US@ 32 * _UA-INAM _UB + _U-COPY-UP31 THEN
                     ELSE
                         40 _US@ 41 _US@ 1 - 2DUP + 1 - C@ [CHAR] ' = IF
                             _U-FIND-SPAN-SRC 45 _US!
@@ -725,24 +751,25 @@ VARIABLE _UA  0 _UA !
     45 _US@ UERR-NONE <> IF -1 45 _US@ EXIT THEN
     _UP-NEXT NIP 0<> IF -1 UERR-DECL EXIT THEN
     42 _US@ UK-SPAN = IF -1 UERR-DECL EXIT THEN
-    42 _US@ UK-XT = 43 _US@ 0<> AND IF
+    42 _US@ DUP UK-XT = SWAP UK-WORD = OR 43 _US@ 0<> AND IF
         43 _US@ 1 - _UE-FL@ 2 AND 0<> IF -1 UERR-DECL EXIT THEN
+        42 _US@ UK-WORD = IF 4 ELSE 3 THEN 44 _US!
         40 _US@ 41 _US@ _UK-FIND IF
-            _UK-ENTRY 40 + @ DUP 0xFF AND 3 <> IF DROP -1 UERR-DECL EXIT THEN
+            _UK-ENTRY 40 + @ DUP 0xFF AND 44 _US@ <> IF DROP -1 UERR-DECL EXIT THEN
             8 RSHIFT 0xFFFF AND 43 _US@ <> IF -1 UERR-DECL EXIT THEN
             -1 UERR-NONE EXIT
         ELSE DROP THEN
-        40 _US@ 41 _US@ UK-XT 43 _US@ 8 LSHIFT 3 OR _UK-ADD
-        0< IF -1 UERR-DECL ELSE -1 UERR-NONE THEN EXIT
+        40 _US@ 41 _US@ 42 _US@ 43 _US@ 8 LSHIFT 44 _US@ OR _UK-ADD
+        0< IF -1 UERR-LIMIT ELSE -1 UERR-NONE THEN EXIT
     THEN
-    42 _US@ UK-CELL = 42 _US@ UK-XT = OR IF -1 UERR-DECL EXIT THEN
+    42 _US@ UK-CELL = 42 _US@ UK-XT = OR 42 _US@ UK-WORD = OR IF -1 UERR-DECL EXIT THEN
     40 _US@ 41 _US@ _UK-FIND IF
-        DUP _UK-ENTRY 40 + @ 0xFF AND 3 = IF DROP -1 UERR-DECL EXIT THEN
+        DUP _UK-ENTRY 40 + @ 0xFF AND DUP 3 = SWAP 4 = OR IF DROP -1 UERR-DECL EXIT THEN
         _UK-ENTRY 32 + @ 42 _US@ <> IF -1 UERR-DECL EXIT THEN
         -1 UERR-NONE EXIT
     ELSE DROP THEN
     40 _US@ 41 _US@ 42 _US@ 0x10000 _UK-ADD
-    0< IF -1 UERR-DECL ELSE -1 UERR-NONE THEN ;
+    0< IF -1 UERR-LIMIT ELSE -1 UERR-NONE THEN ;
 
 \ =====================================================================
 \  6. Seed Managed-Data Words (managed-data.md s14), Wait Words, & Init
@@ -843,13 +870,13 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 ' _U-NO-HOLD  IS _U-CJ-HOLD@
 
 : _U-BIND-ONE  ( na nu defer-xt -- )
-    >R 182288 _UB _U-COPY-UP31
-    182288 _UB FIND IF R> >BODY ! ELSE DROP R> DROP THEN ;
+    >R _UA-TEMP _UB _U-COPY-UP31
+    _UA-TEMP _UB FIND IF R> >BODY ! ELSE DROP R> DROP THEN ;
 
 : _U-TRY-BIND-CHIP  ( -- )
     108 _US@ IF EXIT THEN
-    S" OBJ-READY?" 182288 _UB _U-COPY-UP31
-    182288 _UB FIND 0= IF DROP EXIT THEN
+    S" OBJ-READY?" _UA-TEMP _UB _U-COPY-UP31
+    _UA-TEMP _UB FIND 0= IF DROP EXIT THEN
     ['] _U-CJ-READY? >BODY !
     S" OBJ-OPEN"   ['] _U-CJ-OPEN   _U-BIND-ONE
     S" OBJ-CLOSE"  ['] _U-CJ-CLOSE  _U-BIND-ONE
@@ -865,8 +892,8 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 : _U-CHIP-READY?  ( -- flag )
     _U-TRY-BIND-CHIP  108 _US@ IF _U-CJ-READY? ELSE 0 THEN ;
 
-\ Standalone handle table (+185072: 128 * 32 B) & runtime spill stacks
-: _U-SA-SLOT  ( idx -- a )        32 * 185072 _UB + ;
+\ Standalone handle table (_UA-SAH: 128 * 32 B) & runtime spill/frame stacks
+: _U-SA-SLOT  ( idx -- a )        32 * _UA-SAH _UB + ;
 : _U-SA-PACK  ( id gen -- o )     0xFFFFFFFF AND SWAP 32 LSHIFT OR ;
 : _U-SA-OPEN  ( -- ior )          1 109 _US+  0 ;
 : _U-SA-CLOSE ( -- )              109 _US@ 0> IF -1 109 _US+ THEN ;
@@ -910,24 +937,38 @@ DEFER _U-CJ-HOLD@   ( -- hold )
     0 OVER !  0 OVER 16 + !
     DUP 8 + @ 1 + SWAP 8 + !  0 ;
 
+: _U-WDEP@  ( -- n )              132 _US@ ;
+: _U-ASP@   ( -- n )              126 _US@ ;
+: _U-ASP!   ( n -- )              126 _US! ;
+: _U-HSP@   ( -- n )              127 _US@ ;
+
 : _U-APUSH  ( x -- )
-    126 _US@ DUP 32 >= IF DROP DROP -1104 THROW THEN
-    DUP 1 + 126 _US!  CELLS 192752 _UB + ! ;
+    126 _US@ DUP 64 >= IF DROP DROP -1104 THROW THEN
+    DUP 1 + 126 _US!  CELLS _UA-AS _UB + ! ;
 : _U-APOP   ( -- x )
     126 _US@ DUP 0= IF DROP -1103 THROW THEN
-    1 - DUP 126 _US!  CELLS 192752 _UB + @ ;
+    1 - DUP 126 _US!  CELLS _UA-AS _UB + @ ;
 : _U-ADROP  ( n -- )
     126 _US@ SWAP - 0 MAX 126 _US! ;
 
-: _U-HPUSH  ( x -- )
-    127 _US@ DUP 32 >= IF DROP DROP -1104 THROW THEN
-    DUP 1 + 127 _US!  CELLS 193008 _UB + ! ;
-: _U-HPOP   ( -- x )
+: _U-HPUSH2  ( x is_temp -- )
+    127 _US@ DUP 64 >= IF DROP 2DROP -1104 THROW THEN
+    DUP 1 + 127 _US!
+    16 * _UA-HS _UB +  DUP 8 + ROT SWAP !  ! ;
+: _U-HPUSH   ( x -- )             0 _U-HPUSH2 ;
+: _U-HPUSH-H ( h -- )            -1 _U-HPUSH2 ;
+: _U-HPOP2   ( -- x is_temp )
     127 _US@ DUP 0= IF DROP -1103 THROW THEN
-    1 - DUP 127 _US!  CELLS 193008 _UB + @ ;
+    1 - DUP 127 _US!
+    16 * _UA-HS _UB +  DUP @ SWAP 8 + @ ;
+: _U-HPOP    ( -- x )             _U-HPOP2 DROP ;
 
-: _U-WIN-OPEN   ( -- ior )    _U-CHIP-READY? IF _U-CJ-OPEN ELSE _U-SA-OPEN THEN ;
-: _U-WIN-CLOSE  ( -- )        _U-CHIP-READY? IF _U-CJ-CLOSE ELSE _U-SA-CLOSE THEN ;
+: _U-WIN-OPEN   ( -- ior )
+    _U-CHIP-READY? IF _U-CJ-OPEN ELSE _U-SA-OPEN THEN
+    DUP 0= IF 1 132 _US+ THEN ;
+: _U-WIN-CLOSE  ( -- )
+    132 _US@ 0> IF -1 132 _US+ THEN
+    _U-CHIP-READY? IF _U-CJ-CLOSE ELSE _U-SA-CLOSE THEN ;
 : _U-WIN-RUN    ( i*x xt -- j*x )
     _U-WIN-OPEN ?DUP IF NIP THROW THEN
     CATCH _U-WIN-CLOSE THROW ;
@@ -945,6 +986,33 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 : _U-POLL-WAIT? ( -- flag )
     _U-CHIP-READY? IF _U-CJ-HOLD@ 1 AND 0<> ELSE 111 _US@ 0<> THEN ;
 
+: _U-FPUSH  ( -- )
+    133 _US@ DUP 16 >= IF DROP -1104 THROW THEN
+    DUP 1 + 133 _US!
+    3 * CELLS _UA-FS _UB +
+    132 _US@ OVER !
+    126 _US@ OVER 8 + !
+    127 _US@ SWAP 16 + ! ;
+
+: _U-FPOP-OK  ( -- )
+    133 _US@ 0> IF -1 133 _US+ THEN ;
+
+: _U-FPOP-ERR  ( -- )
+    133 _US@ DUP 0= IF DROP EXIT THEN
+    1 - DUP 133 _US!
+    3 * CELLS _UA-FS _UB + >R
+    BEGIN 127 _US@ R@ 16 + @ > WHILE
+        _U-HPOP2 IF _U-HDROP DROP ELSE DROP THEN
+    REPEAT
+    R@ 8 + @ 126 _US!
+    BEGIN 132 _US@ R@ @ > WHILE
+        _U-WIN-CLOSE
+    REPEAT
+    R> DROP ;
+
+: _U-SAFE-RUN  ( i*x xt -- j*x )
+    _U-FPUSH CATCH ?DUP IF _U-FPOP-ERR THROW THEN _U-FPOP-OK ;
+
 : _U-MVAR!  ( r var -- ior )
     DUP @ DUP 0<> IF
         2 PICK SWAP _U-HSET 0= IF 2DROP 0 EXIT THEN
@@ -954,26 +1022,26 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 
 : _U-SPILL-REF  ( r -- )
     _U-CHIP-READY? IF
-        DUP 5 = IF DROP 0 _U-HPUSH EXIT THEN
+        DUP 5 = IF DROP 0 0 _U-HPUSH2 EXIT THEN
     THEN
-    _U-HMAKE THROW _U-HPUSH ;
+    _U-HMAKE THROW -1 _U-HPUSH2 ;
 
 : _U-UNSPILL-REF  ( -- r )
-    _U-HPOP
-    _U-CHIP-READY? IF
-        DUP 0= IF DROP 5 EXIT THEN
-    THEN
-    DUP _U-HGET THROW SWAP _U-HDROP DROP ;
+    _U-HPOP2 0= IF DROP 5 EXIT THEN
+    DUP _U-HGET ?DUP IF NIP SWAP _U-HDROP DROP THROW THEN
+    SWAP _U-HDROP DROP ;
 
 : _U-INIT-DEFAULTS  ( -- )
     1 101 _US!  1 102 _US!  -1 103 _US!
     0 104 _US!  0 105 _US!  0 106 _US!  0 107 _US!
-    0 109 _US!  0 110 _US!  0 111 _US!  0 126 _US!  0 127 _US! ;
+    0 109 _US!  0 110 _US!  0 111 _US!  0 126 _US!  0 127 _US!
+    0 128 _US!  0 129 _US!  0 130 _US!  0 131 _US!
+    0 132 _US!  0 133 _US!  0 134 _US!  0 135 _US! ;
 
 : _U-INIT  ( -- )
     _UA @ 0<> IF EXIT THEN
-    193264 ALLOCATE ABORT" uroko: arena allocate failed"
-    DUP _UA !  193264 0 FILL
+    _UA-SIZE ALLOCATE ABORT" uroko: arena allocate failed"
+    DUP _UA !  _UA-SIZE 0 FILL
     1 7 _US!  1 8 _US!
     _U-INIT-DEFAULTS
     _UK-INIT-BUILTINS
@@ -1000,13 +1068,13 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 : EFFECT  ( "name" -- )
     _U-INIT
     BL WORD COUNT DUP 0= IF 2DROP EXIT THEN
-    31 MIN 48 _US!  182032 _UB 48 _US@ MOVE
+    31 MIN 48 _US!  _UA-NAME _UB 48 _US@ MOVE
     10 WORD COUNT 49 _US! 47 _US!  0
     BEGIN DUP 49 _US@ < WHILE
         47 _US@ OVER + C@ [CHAR] ( = IF
             47 _US@ 49 _US@ ROT _U-SCAN-PAREN
             0= IF 2DROP DROP UERR-DECL _U-FINDING! EXIT THEN
-            DROP 182032 _UB 48 _US@ 2SWAP _U-REG-EFFECT DROP EXIT
+            DROP _UA-NAME _UB 48 _US@ 2SWAP _U-REG-EFFECT DROP EXIT
         THEN
         1 +
     REPEAT DROP UERR-DECL _U-FINDING! ;
@@ -1014,14 +1082,14 @@ DEFER _U-CJ-HOLD@   ( -- hold )
 : UROKO-KIND  ( "name" "base" -- )
     _U-INIT
     BL WORD COUNT DUP 0= IF 2DROP UERR-DECL _U-FINDING! EXIT THEN
-    31 MIN 48 _US!  182032 _UB 48 _US@ MOVE
+    31 MIN 48 _US!  _UA-NAME _UB 48 _US@ MOVE
     10 WORD COUNT 180 MIN 49 _US!
-    182288 _UB 256 0 FILL
-    S" kind: " 182288 _UB SWAP MOVE
-    182032 _UB 182288 _UB 6 + 48 _US@ MOVE
-    32 182288 _UB 6 + 48 _US@ + C!
-    182288 _UB 7 + 48 _US@ + 49 _US@ MOVE
-    182288 _UB 7 48 _US@ + 49 _US@ + _U-PARSE-KIND-DECL NIP _U-FINDING! ;
+    _UA-TEMP _UB 256 0 FILL
+    S" kind: " _UA-TEMP _UB SWAP MOVE
+    _UA-NAME _UB _UA-TEMP _UB 6 + 48 _US@ MOVE
+    32 _UA-TEMP _UB 6 + 48 _US@ + C!
+    _UA-TEMP _UB 7 + 48 _US@ + 49 _US@ MOVE
+    _UA-TEMP _UB 7 48 _US@ + 49 _US@ + _U-PARSE-KIND-DECL NIP _U-FINDING! ;
 
 EFFECT HERE      ( -- a: addr )
 EFFECT ALLOT     ( n: n -- )
@@ -1089,13 +1157,13 @@ _U-MARK-BASE
 \  8. RECORD Declarations & Standalone/Chiplet Runtime Support
 \ =====================================================================
 
-: _UR-ENTRY  ( idx -- a )   840 * 159888 _UB + ;
+: _UR-ENTRY  ( idx -- a )   840 * _UA-RECS _UB + ;
 : _UR-FLD    ( fi rid -- a ) _UR-ENTRY 72 + SWAP 48 * + ;
 
 \ Standalone record slab runtime helpers (used when chiplet.f is absent)
 : _UR-NEW  ( shape nt nr -- r ior )
     + 1 + CELLS  DUP 66 _US@ + 2048 > IF 2DROP 0 -1 EXIT THEN
-    173328 _UB 66 _US@ +  SWAP 66 _US+
+    _UA-RHEAP _UB 66 _US@ +  SWAP 66 _US+
     DUP ROT SWAP !  0 ;
 : _UR-T@  ( r i -- v )       1 + CELLS + @ ;
 : _UR-T!  ( v r i -- ior )   1 + CELLS + ! 0 ;
@@ -1114,15 +1182,15 @@ _U-MARK-BASE
     87 _US! 86 _US!  85 _US! 84 _US!  83 _US! 82 _US!
     0 88 _US!
     83 _US@ 31 88 _US@ - MIN DUP 0> IF
-        82 _US@ 182032 _UB 88 _US@ + ROT DUP 88 _US+ MOVE
+        82 _US@ _UA-NAME _UB 88 _US@ + ROT DUP 88 _US+ MOVE
     ELSE DROP THEN
     85 _US@ 31 88 _US@ - MIN DUP 0> IF
-        84 _US@ 182032 _UB 88 _US@ + ROT DUP 88 _US+ MOVE
+        84 _US@ _UA-NAME _UB 88 _US@ + ROT DUP 88 _US+ MOVE
     ELSE DROP THEN
     87 _US@ 31 88 _US@ - MIN DUP 0> IF
-        86 _US@ 182032 _UB 88 _US@ + ROT DUP 88 _US+ MOVE
+        86 _US@ _UA-NAME _UB 88 _US@ + ROT DUP 88 _US+ MOVE
     ELSE DROP THEN
-    182032 _UB 88 _US@ ;
+    _UA-NAME _UB 88 _US@ ;
 
 : _UR-ADD-OP  ( na nu -- id )
     _UE-ALLOC DUP 0< IF NIP NIP EXIT THEN
@@ -1131,8 +1199,8 @@ _U-MARK-BASE
     R> ;
 
 : _UR-COMPILE-OP  ( id -- )
-    81 _US@ 0= IF DROP EXIT THEN
-    177424 _UB 74 _US@ _U-EVAL-LONG
+    81 _US@ 0= 130 _US@ 0<> OR IF DROP EXIT THEN
+    _UA-EMIT _UB 74 _US@ _U-EVAL-LONG
     _U-BIND-XT ;
 
 : _UR-FIND-BY-KID  ( kid -- shape )
@@ -1163,34 +1231,34 @@ _U-MARK-BASE
     DUP UK-N = IF DROP 17 EXIT THEN
     UK-U = IF 18 ELSE 16 THEN ;
 
-\ Build managed-data.md s8 binary shape descriptor in sp_buf (+191728) and call OBJ-SHAPE
+\ Build managed-data.md s8 binary shape descriptor in sp_buf (_UA-SP) and call OBJ-SHAPE
 : _UR-REG-SHAPE  ( -- shape ok )
-    191728 _UB 512 0 FILL
-    77 _US@ 191728 _UB !
-    78 _US@ 191728 _UB 8 + !
+    _UA-SP _UB 512 0 FILL
+    77 _US@ _UA-SP _UB !
+    78 _US@ _UA-SP _UB 8 + !
     75 _US@ _UR-ENTRY C@ 120 _US!
-    120 _US@ 191728 _UB 16 + !
+    120 _US@ _UA-SP _UB 16 + !
     79 _US@ 0 ?DO
         I 75 _US@ _UR-FLD 121 _US!
         121 _US@ 32 + @ 122 _US!
         121 _US@ 40 + @ DUP 1 AND IF
             8 RSHIFT 0xFF AND 123 _US!
             122 _US@ UK-SPAN = IF
-                16  191728 _UB 24 + 77 _US@ 123 _US@ + CELLS + !
-                18  191728 _UB 24 + 77 _US@ 123 _US@ + 1 + CELLS + !
+                16  _UA-SP _UB 24 + 77 _US@ 123 _US@ + CELLS + !
+                18  _UA-SP _UB 24 + 77 _US@ 123 _US@ + 1 + CELLS + !
             ELSE
                 122 _US@ _UR-RAW-KIND
-                191728 _UB 24 + 77 _US@ 123 _US@ + CELLS + !
+                _UA-SP _UB 24 + 77 _US@ 123 _US@ + CELLS + !
             THEN
         ELSE
             8 RSHIFT 0xFF AND 123 _US!
             122 _US@ _UR-TAG-KIND
-            191728 _UB 24 + 123 _US@ CELLS + !
+            _UA-SP _UB 24 + 123 _US@ CELLS + !
         THEN
     LOOP
     77 _US@ 78 _US@ + CELLS 24 + 124 _US!
-    75 _US@ _UR-ENTRY 1 +  191728 _UB 124 _US@ +  120 _US@  MOVE
-    191728 _UB  124 _US@ 120 _US@ +  _U-CJ-SHAPE
+    75 _US@ _UR-ENTRY 1 +  _UA-SP _UB 124 _US@ +  120 _US@  MOVE
+    _UA-SP _UB  124 _US@ 120 _US@ +  _U-CJ-SHAPE
     IF DROP UERR-DECL _U-FINDING! 0 0 EXIT THEN
     DUP 75 _US@ _UR-ENTRY 64 + !  -1 ;
 
@@ -1361,14 +1429,14 @@ _U-MARK-BASE
     _U-INIT 81 _US!  17 _US! 16 _US! 0 18 _US!  83 _US! 82 _US!
     83 _US@ 0= IF UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
     82 _US@ 83 _US@ S" span" _U-STR= IF UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
-    65 _US@ 16 >= IF UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
+    65 _US@ 32 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! UERR-LIMIT EXIT THEN
     \ Register kind refining UK-RECORD first so fields may self-reference!
     82 _US@ 83 _US@ _UK-FIND IF
         DUP 1 _US@ < IF DROP UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
         DUP _UK-ENTRY 32 + @ UK-RECORD <> IF DROP UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
     ELSE
         DROP 82 _US@ 83 _US@ UK-RECORD 0x10000 _UK-ADD
-        DUP 0< IF DROP UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
+        DUP 0< IF DROP UERR-LIMIT EXIT THEN
     THEN 76 _US!
     65 _US@ 75 _US!  75 _US@ _UR-ENTRY 840 0 FILL
     82 _US@ 83 _US@ 75 _US@ _UR-ENTRY _U-COPY-UP31
@@ -1381,7 +1449,7 @@ _U-MARK-BASE
         1 - 85 _US! 84 _US!
         _U-PARSE-KIND DUP UERR-NONE <> IF NIP NIP _U-FINDING! 5 _US@ EXIT THEN
         DROP 43 _US! 42 _US!
-        79 _US@ 16 >= IF UERR-DECL _U-FINDING! UERR-DECL EXIT THEN
+        79 _US@ 16 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! UERR-LIMIT EXIT THEN
         79 _US@ 75 _US@ _UR-FLD 46 _US!
         84 _US@ 85 _US@ 46 _US@ _U-COPY-UP31
         42 _US@ 46 _US@ 32 + !
@@ -1416,13 +1484,13 @@ _U-MARK-BASE
 : RECORD  ( "name" -- )
     _U-INIT
     BL WORD COUNT DUP 0= IF 2DROP UERR-DECL _U-FINDING! EXIT THEN
-    31 MIN 48 _US!  181520 _UB 48 _US@ MOVE
+    31 MIN 48 _US!  _UA-LINE _UB 48 _US@ MOVE
     10 WORD COUNT 49 _US! 47 _US!  0
     BEGIN DUP 49 _US@ < WHILE
         47 _US@ OVER + C@ [CHAR] ( = IF
             47 _US@ 49 _US@ ROT _U-SCAN-PAREN
             0= IF 2DROP DROP UERR-DECL _U-FINDING! EXIT THEN
-            DROP 181520 _UB 48 _US@ 2SWAP -1 _U-PARSE-RECORD DROP EXIT
+            DROP _UA-LINE _UB 48 _US@ 2SWAP -1 _U-PARSE-RECORD DROP EXIT
         THEN
         1 +
     REPEAT DROP UERR-DECL _U-FINDING! ;
@@ -1431,18 +1499,18 @@ _U-MARK-BASE
 \  9. Abstract Interpreter State, Managed-Data Rules 1-8, & Primitives
 \ =====================================================================
 
-: _USN-CUR   ( -- a )       98304 _UB ;
-: _USN-CTL   ( i -- a )     912 * 99216 _UB + ;
-: _USN-EX    ( i -- a )     912 * 106512 _UB + ;
+: _USN-CUR   ( -- a )       _UA-CUR _UB ;
+: _USN-CTL   ( i -- a )     128 _US@ + _U-SNAP-SZ * _UA-CTL _UB + ;
+: _USN-EX    ( i -- a )     129 _US@ + _U-SNAP-SZ * _UA-EX _UB + ;
 : _USN-DEP   ( sn -- d )    DUP @ SWAP 8 + @ - ;
 : _USN-IT    ( i sn -- a )  48 + SWAP 24 * + ;
-: _USN-RIT   ( i sn -- a )  624 + SWAP 24 * + ;
-: _UT-BUF    ( i -- a )     24 * 183184 _UB + ;
+: _USN-RIT   ( i sn -- a )  1200 + SWAP 24 * + ;
+: _UT-BUF    ( i -- a )     24 * _UA-VTMP _UB + ;
 : _UV-ST     ( m id sp b -- )  >R R@ 16 + ! R@ 8 + ! R> ! ;
 : _UV-LD     ( b -- m id sp )  >R R@ @ R@ 8 + @ R> 16 + @ ;
 : _U-NID     ( -- id )      7 _US@ DUP 1 + 7 _US! ;
 : _U-NSP     ( -- s )       8 _US@ DUP 1 + 8 _US! ;
-: _U-IN-K    ( idx -- a )   69 _US@ 8 * + CELLS 183792 _UB + ;
+: _U-IN-K    ( idx -- a )   69 _US@ 8 * + CELLS _UA-INK _UB + ;
 
 : _U-WIN@    ( -- n )       _USN-CUR 24 + @ ;
 : _U-WIN!    ( n -- )       _USN-CUR 24 + ! ;
@@ -1452,7 +1520,7 @@ _U-MARK-BASE
 : _U-SFL!    ( f -- )       _USN-CUR 40 + ! ;
 : _U-EFF-WIN? ( -- f )      _U-WIN@ 0> _U-SFL@ 1 AND 0<> OR ;
 : _U-NO-LM1  ( -- )         67 _US@ UWF-LM1-OK INVERT AND 67 _US! ;
-: _U-CM      ( i off -- a ) SWAP 24 * + 182992 _UB + ;
+: _U-CM      ( i off -- a ) SWAP 128 _US@ + 24 * + _UA-CM _UB + ;
 
 : _U-IS-REF-M? ( m -- f )
     DUP 0xFF AND _UK-IS-REF? SWAP 56 RSHIFT 16 AND 0<> OR ;
@@ -1465,14 +1533,15 @@ _U-MARK-BASE
         DROP UERR-REF-DEAD _U-FINDING! -1 EXIT
     THEN DROP 0 ;
 
-\ Rewrite table at +189168: 64 entries * 40 bytes (+0 start +8 end +16 kind +24 arg1 +32 arg2)
+\ Rewrite table at _UA-RW: 256 entries * 40 bytes (+0 start +8 end +16 kind +24 arg1 +32 arg2)
 \ kind low byte: 1=mvar-get 2=mvar-set 3=win-open 4=win-close 5=wait-pre 6=wait-post
-\                7=poll-loop 8=poll-pre 9=poll-post; bits 15..8 = qdepth
-: _U-RW-ENTRY  ( i -- a )   40 * 189168 _UB + ;
+\                7=poll-loop 8=poll-pre 9=poll-post 10=w-tick; bits 15..8 = qdepth
+: _U-RW-ENTRY  ( i -- a )   40 * _UA-RW _UB + ;
 : _U-RW-ADD    ( start end kind arg1 arg2 -- idx )
-    112 _US@ 64 >= IF DROP 2DROP 2DROP -1 EXIT THEN
+    112 _US@ 256 >= IF DROP 2DROP 2DROP UERR-LIMIT _U-FINDING! -1 13 _US! -1 EXIT THEN
     112 _US@ DUP >R _U-RW-ENTRY 120 _US!
     120 _US@ 32 + !  120 _US@ 24 + !
+    DUP 0xFF AND DUP 1 >= SWAP 9 <= AND IF -1 135 _US! THEN
     69 _US@ 8 LSHIFT OR 120 _US@ 16 + !
     120 _US@ 8 + !  120 _US@ !
     1 112 _US+  R> ;
@@ -1553,7 +1622,7 @@ _U-MARK-BASE
     REPEAT DROP ;
 
 : _U-PUSH  ( m id sp -- )
-    _USN-CUR @ DUP 24 >= IF DROP 2DROP DROP -1 13 _US! EXIT THEN
+    _USN-CUR @ DUP 48 >= IF DROP 2DROP DROP UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
     DUP 1 + _USN-CUR !  _USN-CUR _USN-IT _UV-ST ;
 
 : _U-MAKE-INPUT  ( -- m id sp )
@@ -1643,7 +1712,7 @@ _U-MARK-BASE
 
 : _U-INBUF-HAS-REF?  ( nin -- flag )
     0 ?DO
-        I 24 * 182800 _UB + @ _U-IS-REF-M? IF -1 UNLOOP EXIT THEN
+        I 24 * _UA-INBUF _UB + @ _U-IS-REF-M? IF -1 UNLOOP EXIT THEN
     LOOP 0 ;
 
 : _U-AUTO-WAIT-SPLIT  ( nin nout -- )
@@ -1651,14 +1720,14 @@ _U-MARK-BASE
     _U-SCAN-STACK-REFS  123 _US! 122 _US! 121 _US!
     115 _US@ DUP 5
     121 _US@ 8 LSHIFT 124 _US@ OR _U-TAKE-BRACK OR
-    122 _US@ _U-RW-ADD DROP
+    122 _US@ _U-RW-ADD 0< IF EXIT THEN
     _U-WIN@ 0> IF _U-WIN@ 1 - _U-WIN! THEN
     0 114 _US!  -1 113 _US!
     _U-EP@ DUP 1 + _U-EP!
     121 _US@ 0> IF
         116 _US@ DUP 6
         121 _US@ 8 LSHIFT 125 _US@ OR
-        122 _US@ _U-RW-ADD 113 _US!
+        122 _US@ _U-RW-ADD DUP 113 _US! 0< IF DROP EXIT THEN
         -1 114 _US!  _U-WIN@ 1 + _U-WIN!
         1 104 _US+  123 _US@ 106 _US+
         _U-REFRESH-REFS
@@ -1668,8 +1737,8 @@ _U-MARK-BASE
     >R 125 _US! 124 _US!
     _U-SCAN-STACK-REFS  123 _US! 122 _US! 121 _US!
     121 _US@ 0> IF
-        115 _US@ DUP 8  121 _US@ 8 LSHIFT 124 _US@ OR  122 _US@ _U-RW-ADD DROP
-        116 _US@ DUP 9  121 _US@ 8 LSHIFT 125 _US@ OR  122 _US@ _U-RW-ADD DROP
+        115 _US@ DUP 8  121 _US@ 8 LSHIFT 124 _US@ OR  122 _US@ _U-RW-ADD 0< IF R> DROP EXIT THEN
+        116 _US@ DUP 9  121 _US@ 8 LSHIFT 125 _US@ OR  122 _US@ _U-RW-ADD 0< IF R> DROP EXIT THEN
         123 _US@ 106 _US+
         R> _U-REFRESH-REFS
     ELSE R> DROP THEN ;
@@ -1682,11 +1751,11 @@ _U-MARK-BASE
     \ Propagate LM1 eligibility
     93 _US@ UWF-LM1-OK AND 0= IF _U-NO-LM1 THEN
     46 _US@ _UE-NIN 47 _US!  46 _US@ _UE-NOUT1 48 _US!
-    47 _US@ 0 ?DO _U-POP  47 _US@ 1 - I - 24 * 182800 _UB + _UV-ST LOOP
+    47 _US@ 0 ?DO _U-POP  47 _US@ 1 - I - 24 * _UA-INBUF _UB + _UV-ST LOOP
     \ Check argument liveness first so a dead ref reports UERR-REF-DEAD cleanly
     0 94 _US!
     47 _US@ 0 ?DO
-        I 24 * 182800 _UB + DUP @ SWAP 8 + @ _U-CHK-LIVE IF -1 94 _US! THEN
+        I 24 * _UA-INBUF _UB + DUP @ SWAP 8 + @ _U-CHK-LIVE IF -1 94 _US! THEN
     LOOP
     \ Window & waiting rules (Rules 1, 2, 5 + automatic split around waits)
     93 _US@ UWF-OUTSIDE-WIN UWF-MAY-WAIT OR AND 0<>
@@ -1718,9 +1787,9 @@ _U-MARK-BASE
     \ Type-check inputs
     47 _US@ 0 ?DO
         I 46 _US@ _UE-IN@ 49 _US!
-        I 24 * 182800 _UB +
+        I 24 * _UA-INBUF _UB +
         49 _US@ 8 RSHIFT 0xF AND DUP 1 = IF
-            DROP I 1 + 47 _US@ < IF DUP I 1 + 24 * 182800 _UB + _U-CHK-SPAN THEN DROP
+            DROP I 1 + 47 _US@ < IF DUP I 1 + 24 * _UA-INBUF _UB + _U-CHK-SPAN THEN DROP
         ELSE 2 = IF DROP ELSE
             DUP @ OVER 8 + @ 49 _US@ 0xFF AND _U-CHK-K-ITEM
             49 _US@ 34 RSHIFT 0xFFFF AND DUP 0<> IF
@@ -1745,7 +1814,7 @@ _U-MARK-BASE
         _U-NID
         OVER 0xFF AND _UK-IS-REF? IF _U-EP@ 32 LSHIFT OR THEN
         49 _US@ 26 RSHIFT 0xFF AND DUP 0<> IF
-            1 - 24 * 182800 _UB + 16 + @ 0xFFFFFFFF AND
+            1 - 24 * _UA-INBUF _UB + 16 + @ 0xFFFFFFFF AND
         ELSE DROP 49 _US@ 12 RSHIFT 0xF AND DUP 0<> IF
             50 _US@ + DUP 8 _US@ >= IF DUP 1 + 8 _US! THEN
         THEN THEN
@@ -1766,9 +1835,9 @@ _U-MARK-BASE
         UK-ADDR 16 56 LSHIFT OR  1 _UT-BUF 8 + @  0 _U-PUSH EXIT
     THEN
     90 _US@ _UK-ROOT
-    DUP UK-TAGGED = OVER UK-HANDLE = OR OVER UK-XT = OR SWAP UK-TASK = OR
+    DUP UK-TAGGED = OVER UK-HANDLE = OR OVER UK-XT = OR OVER UK-WORD = OR SWAP UK-TASK = OR
     91 _US@ _UK-ROOT
-    DUP UK-TAGGED = OVER UK-HANDLE = OR OVER UK-XT = OR SWAP UK-TASK = OR OR IF
+    DUP UK-TAGGED = OVER UK-HANDLE = OR OVER UK-XT = OR OVER UK-WORD = OR SWAP UK-TASK = OR OR IF
         UERR-MANAGED-MIX _U-FINDING! UK-CELL _U-NID 0 _U-PUSH EXIT
     THEN
     90 _US@ UK-ADDR UROKO-REFINES? IF
@@ -2031,14 +2100,27 @@ _U-MARK-BASE
     THEN
     1 - _U-APPLY ;
 
+: _U-P-CALL  ( -- )
+    _U-POP 0 _UT-BUF _UV-ST
+    0 _UT-BUF @ 0xFF AND UK-WORD _UK-COMPAT DUP UERR-NONE <> IF _U-FINDING! -1 13 _US! EXIT THEN DROP
+    0 _UT-BUF @ 40 RSHIFT 0xFFFF AND DUP 0= IF
+        DROP _U-EFF-WIN? IF UERR-UNBOUNDED-WIN ELSE UERR-XT-UNKNOWN THEN
+        _U-FINDING! -1 13 _US! EXIT
+    THEN
+    1 - _U-APPLY ;
+
 \ =====================================================================
 \  10. Control Flow, Return-Stack (incl. UERR-R-IN-DO), & Snapshot Join
 \ =====================================================================
 
 : _U-CTL-PUSH  ( kind depth -- )
-    14 _US@ DUP 8 >= IF 2DROP DROP UERR-BRANCH _U-FINDING! -1 13 _US! EXIT THEN
-    DUP >R  8 _U-CM !  R@ 0 _U-CM !  0 R@ 16 _U-CM !
-    _USN-CUR R@ _USN-CTL 912 MOVE  R> 1 + 14 _US! ;
+    128 _US@ 14 _US@ + 16 >= IF 2DROP UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
+    14 _US@ DUP >R  8 _U-CM !  R@ 0 _U-CM !  0 R@ 16 _U-CM !
+    _USN-CUR R@ _USN-CTL _U-SNAP-SZ MOVE  R> 1 + 14 _US! ;
+
+: _U-EX-PUSH  ( -- )
+    129 _US@ 15 _US@ + 12 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
+    _USN-CUR 15 _US@ _USN-EX _U-SNAP-SZ MOVE  1 15 _US+ ;
 
 \ Join snapshot `snap` into `cur_snap` with exact window-depth & epoch lattice
 : _U-JOIN-ITEMS  ( snap new-ep cnt is-r -- )
@@ -2113,9 +2195,9 @@ _U-MARK-BASE
             60 _US@ 0= IF DUP _U-SYNC-BRANCH-WIN THEN
             >R
             60 _US@ R@ 16 _U-CM !  0 60 _US!
-            _USN-CUR 110160 _UB 912 MOVE
-            R@ _USN-CTL _USN-CUR 912 MOVE
-            110160 _UB R@ _USN-CTL 912 MOVE  2 R> 0 _U-CM !
+            _USN-CUR _UA-SWAP _UB _U-SNAP-SZ MOVE
+            R@ _USN-CTL _USN-CUR _U-SNAP-SZ MOVE
+            _UA-SWAP _UB R@ _USN-CTL _U-SNAP-SZ MOVE  2 R> 0 _U-CM !
             _U-AUTO? 117 _US@ 0= AND 118 _US@ 0= AND 69 _US@ 0= AND IF
                 _U-WIN@ 0> 114 _US!
             THEN
@@ -2127,7 +2209,7 @@ _U-MARK-BASE
             DUP 16 _U-CM @
             60 _US@ IF
                 IF DROP ELSE
-                    _USN-CTL _USN-CUR 912 MOVE  0 60 _US!
+                    _USN-CTL _USN-CUR _U-SNAP-SZ MOVE  0 60 _US!
                     _U-AUTO? 117 _US@ 0= AND 118 _US@ 0= AND 69 _US@ 0= AND IF
                         _U-WIN@ 0> 114 _US!
                     THEN
@@ -2208,14 +2290,14 @@ _U-MARK-BASE
                 113 _US@ DUP 0 >= IF
                     _U-RW-ENTRY 24 + DUP @ 0x10000 INVERT AND SWAP !
                 ELSE DROP THEN
-                115 _US@ DUP 4 0 0 _U-RW-ADD DROP
+                115 _US@ DUP 4 0 0 _U-RW-ADD 0< IF EXIT THEN
                 0 _U-WIN!
-                15 _US@ 4 < IF _USN-CUR 15 _US@ _USN-EX 912 MOVE  1 15 _US+ THEN
+                _U-EX-PUSH
                 1 _U-WIN!
                 -1 60 _US! EXIT
             THEN
             _U-WIN@ 0<> IF UERR-WIN-PAIR _U-FINDING! -1 13 _US! EXIT THEN
-            15 _US@ 4 < IF _USN-CUR 15 _US@ _USN-EX 912 MOVE  1 15 _US+ THEN
+            _U-EX-PUSH
             -1 60 _US!
         ENDOF
         14 OF 6 _USN-CUR _USN-DEP _U-CTL-PUSH ENDOF                               \ CASE
@@ -2227,8 +2309,8 @@ _U-MARK-BASE
         16 OF                                                                     \ ENDOF
             14 _US@ 0= IF UERR-BRANCH _U-FINDING! -1 13 _US! EXIT THEN
             14 _US@ 1 - DUP 14 _US! DUP 0 _U-CM @ 7 <> IF DROP UERR-BRANCH _U-FINDING! -1 13 _US! EXIT THEN
-            15 _US@ 4 < IF _USN-CUR 15 _US@ _USN-EX 912 MOVE  1 15 _US+ THEN
-            _USN-CTL _USN-CUR 912 MOVE
+            _U-EX-PUSH  13 _US@ IF DROP EXIT THEN
+            _USN-CTL _USN-CUR _U-SNAP-SZ MOVE
         ENDOF
         17 OF                                                                     \ ENDCASE
             _U-POP 0 _UT-BUF _UV-ST
@@ -2310,44 +2392,41 @@ _U-MARK-BASE
     ENDCASE ;
 
 \ Saved checker frame helpers for nested { ... } / [: ... ;] checking
-: _U-QF-BASE  ( d -- a )  12176 * 111072 _UB + ;
+: _U-QF-BASE  ( d -- a )  _U-QF-SZ * _UA-QF _UB + ;
 
 : _U-QF-PUSH  ( -- )
     69 _US@ _U-QF-BASE 82 _US!
-    _USN-CUR      82 _US@          912 MOVE
-    0 _USN-CTL    82 _US@ 912 +   7296 MOVE
-    0 _USN-EX     82 _US@ 8208 +  3648 MOVE
-    182992 _UB    82 _US@ 11856 +  192 MOVE
-    82 _US@ 12048 + 83 _US!
+    _USN-CUR 82 _US@ _U-SNAP-SZ MOVE
+    82 _US@ _U-SNAP-SZ + 83 _US!
     11 _US@ 83 _US@       !   12 _US@ 83 _US@  8 + !
     13 _US@ 83 _US@ 16 +  !   14 _US@ 83 _US@ 24 + !
     15 _US@ 83 _US@ 32 +  !   19 _US@ 83 _US@ 40 + !
     20 _US@ 83 _US@ 48 +  !   21 _US@ 83 _US@ 56 + !
     60 _US@ 83 _US@ 64 +  !   61 _US@ 83 _US@ 72 + !
     62 _US@ 83 _US@ 80 +  !   67 _US@ 83 _US@ 88 + !
-    68 _US@ 83 _US@ 96 +  !
+    68 _US@ 83 _US@ 96 +  !  128 _US@ 83 _US@ 104 + !
+   129 _US@ 83 _US@ 112 + !
+    14 _US@ 128 _US+  15 _US@ 129 _US+
     1 69 _US+ ;
 
 : _U-QF-POP  ( -- )
     -1 69 _US+
     69 _US@ _U-QF-BASE 82 _US!
-    82 _US@         _USN-CUR   912 MOVE
-    82 _US@ 912 +   0 _USN-CTL 7296 MOVE
-    82 _US@ 8208 +  0 _USN-EX  3648 MOVE
-    82 _US@ 11856 + 182992 _UB  192 MOVE
-    82 _US@ 12048 + 83 _US!
+    82 _US@ _USN-CUR _U-SNAP-SZ MOVE
+    82 _US@ _U-SNAP-SZ + 83 _US!
     83 _US@       @ 11 _US!   83 _US@  8 + @ 12 _US!
     83 _US@ 16 +  @ 13 _US!   83 _US@ 24 + @ 14 _US!
     83 _US@ 32 +  @ 15 _US!   83 _US@ 40 + @ 19 _US!
     83 _US@ 48 +  @ 20 _US!   83 _US@ 56 + @ 21 _US!
     83 _US@ 64 +  @ 60 _US!   83 _US@ 72 + @ 61 _US!
     83 _US@ 80 +  @ 62 _US!   83 _US@ 88 + @ 67 _US!
-    83 _US@ 96 +  @ 68 _US! ;
+    83 _US@ 96 +  @ 68 _US!   83 _US@ 104 + @ 128 _US!
+    83 _US@ 112 + @ 129 _US! ;
 
-: _U-QL-ENTRY  ( i -- a )  32 * 183280 _UB + ;
+: _U-QL-ENTRY  ( i -- a )  32 * _UA-QL _UB + ;
 
 : _U-QL-ADD  ( start end wid flags -- )
-    70 _US@ 16 >= IF 2DROP 2DROP EXIT THEN
+    70 _US@ 32 >= IF 2DROP 2DROP UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
     70 _US@ _U-QL-ENTRY >R
     R@ 24 + !  R@ 16 + !  R@ 8 + !  R> !
     1 70 _US+ ;
@@ -2407,7 +2486,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
     \ Peek next token to see if immediately followed by OBJ-WITHIN
     19 _US@ 20 _US@ 21 _US@ _U-NEXT-WS DROP S" OBJ-WITHIN" _U-STR=  ( is-within? )
     _UE-ALLOC DUP 0< IF
-        2DROP R> R> R> R> R> 2DROP 2DROP DROP UERR-DECL _U-FINDING! -1 13 _US! EXIT
+        2DROP R> R> R> R> R> 2DROP 2DROP DROP EXIT
     THEN
     ( is-within? qid  R: is-brack after bend bstart qstart )
     >R  \ R: is-brack after bend bstart qstart qid
@@ -2416,15 +2495,17 @@ DEFER _U-STEP-DEFER  ( a u -- )
     >R
     19 _US@ 87 _US@ +  88 _US@ 87 _US@ -  _U-STORE-BODY
     89 _US@ _UW-BLEN!  89 _US@ _UW-BOFF!
+    13 _US@ IF R> DROP EXIT THEN
     UWF-QUOT 89 _US@ _UW-WFL!
     \ Record in quot_list for compilation lowering if { ... } (not [: ... ;])
     84 _US@ 0= 96 _US@ 0<> AND IF
         86 _US@ 85 _US@ 89 _US@ 1 +
         R@ IF 1 ELSE 0 THEN  69 _US@ 4 LSHIFT OR  _U-QL-ADD
+        13 _US@ IF R> DROP EXIT THEN
     THEN
     R@ IF
-        \ Deferred to OBJ-WITHIN: stash raw bstart/bend in mp_xt_h/out2? Better:
-        \ store bstart in out2[0] and bend in out2[1], and flag bit 6 (64) in flags!
+        \ Deferred to OBJ-WITHIN: compiler lowers { ... } -> <wid> UROKO-WORD-XT
+        \ so runtime delivers UK-XT in both { ... } OBJ-WITHIN and [: ... ;] OBJ-WITHIN.
         87 _US@ 0 89 _US@ _UE-OUT2!
         88 _US@ 1 89 _US@ _UE-OUT2!
         65 89 _US@ _UE-FL!
@@ -2432,11 +2513,11 @@ DEFER _U-STEP-DEFER  ( a u -- )
         UK-XT 89 _US@ 1 + 40 LSHIFT OR _U-NID 0 _U-PUSH EXIT
     THEN
     R> DROP
-    \ Standalone { ... }: check body on clean sub-snapshot to infer exact signature & wflags
-    69 _US@ 3 >= IF UERR-DECL _U-FINDING! -1 13 _US! EXIT THEN
-    89 _US@ >R  87 _US@ >R  88 _US@ >R
+    \ Standalone { ... } (UK-WORD) or [: ... ;] (UK-XT): check on clean sub-snapshot
+    69 _US@ 3 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
+    84 _US@ >R  89 _US@ >R  87 _US@ >R  88 _US@ >R
     _U-QF-PUSH
-    _USN-CUR 912 0 FILL  1 _U-EP!
+    _USN-CUR _U-SNAP-SZ 0 FILL  1 _U-EP!
     0 14 _US! 0 15 _US! 0 13 _US! 0 60 _US!
     0 12 _US! -1 11 _US!  UWF-LM1-OK 67 _US!  0 68 _US!
     8 0 ?DO UK-CELL I _U-IN-K ! LOOP
@@ -2450,20 +2531,28 @@ DEFER _U-STEP-DEFER  ( a u -- )
         _U-WIN@ 0<> IF UERR-WIN-PAIR _U-FINDING! THEN
         _USN-CUR _U-CHK-OUT-REFS
         _USN-CUR 8 + @ 46 _US!  _USN-CUR @ 47 _US!
-        89 _US@ 46 _US@ 8 MIN 47 _US@ 8 MIN 0 4 _UE-SET-CNT
-        46 _US@ 8 MIN 0 ?DO
-            46 _US@ 1 - I - _U-IN-K @ I 89 _US@ _UE-IN!
-        LOOP
-        47 _US@ 8 MIN 0 ?DO
-            I _USN-CUR _USN-IT @ DUP 0xFF AND
-            OVER 16 RSHIFT 0xFF AND 18 LSHIFT OR
-            SWAP 24 RSHIFT 0xFFFF AND 34 LSHIFT OR
-            I 89 _US@ _UE-OUT1!
-        LOOP
-        67 _US@ UWF-QUOT OR 89 _US@ _UW-WFL!
+        46 _US@ 8 > 47 _US@ 8 > OR IF
+            UERR-LIMIT _U-FINDING! -1 13 _US!
+        ELSE
+            89 _US@ 46 _US@ 47 _US@ 0 4 _UE-SET-CNT
+            46 _US@ 0 ?DO
+                46 _US@ 1 - I - _U-IN-K @ I 89 _US@ _UE-IN!
+            LOOP
+            47 _US@ 0 ?DO
+                I _USN-CUR _USN-IT @ 52 _US!
+                52 _US@ 0xFF AND
+                52 _US@ 16 RSHIFT 0xFF AND DUP 18 LSHIFT ROT OR SWAP
+                0<> IF 52 _US@ 24 RSHIFT ELSE 52 _US@ 40 RSHIFT THEN
+                0xFFFF AND 34 LSHIFT OR
+                I 89 _US@ _UE-OUT1!
+            LOOP
+            67 _US@ UWF-QUOT OR 89 _US@ _UW-WFL!
+        THEN
     THEN
+    13 _US@ >R
     _U-QF-POP
-    R> 1 + UK-XT SWAP 40 LSHIFT OR _U-NID 0 _U-PUSH ;
+    R> IF R> DROP R> DROP -1 13 _US! EXIT THEN
+    R> 1 +  R> IF UK-XT ELSE UK-WORD THEN  SWAP 40 LSHIFT OR _U-NID 0 _U-PUSH ;
 
 \ OBJ-WITHIN: run quotation/xt one window deeper and forbid escaped refs on outermost close
 : _U-P-OBJ-WITHIN  ( -- )
@@ -2478,6 +2567,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
     _U-SFL@ 2 OR _U-SFL!
     _USN-CUR @ 91 _US!   \ pre-OBJ-WITHIN stack height
     90 _US@ _UE-FL@ 64 AND 0<> IF
+        69 _US@ 3 >= IF UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
         \ Deferred { ... } / [: ... ;] body: step directly on live caller stack inside window!
         14 _US@ >R  _U-WIN@ >R  91 _US@ >R  69 _US@ >R  90 _US@ >R
         1 69 _US+
@@ -2507,12 +2597,21 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : _U-P-WORD-XT  ( -- )
     _U-NO-LM1
     _U-POP 0 _UT-BUF _UV-ST
-    0 _UT-BUF @ 0xFF AND UK-XT _UK-COMPAT DUP UERR-NONE <> IF _U-FINDING! ELSE DROP THEN
-    0 _UT-BUF _UV-LD _U-PUSH ;
+    0 _UT-BUF @ 0xFF AND UK-WORD _UK-COMPAT DUP UERR-NONE <> IF _U-FINDING! ELSE DROP THEN
+    0 _UT-BUF @ 0xFF INVERT AND UK-XT OR
+    _U-NID 0 _U-PUSH ;
+
+: _U-P-WTICK  ( -- )
+    _UB-NEXT DUP 0= IF 2DROP UERR-DECL _U-FINDING! -1 13 _US! EXIT THEN
+    _UE-FIND 0= IF DROP UERR-UNDEF _U-FINDING! -1 13 _US! EXIT THEN
+    6 _US@ IF DUP _UE-FL@ 36 AND 0= IF DROP UERR-UNDEF _U-FINDING! -1 13 _US! EXIT THEN THEN
+    1 +
+    96 _US@ IF 115 _US@ 21 _US@ 10 3 PICK 0 _U-RW-ADD 0< IF DROP EXIT THEN THEN
+    UK-WORD SWAP 40 LSHIFT OR _U-NID 0 _U-PUSH ;
 
 : _U-DO-SPECIAL2  ( idx -- )
     CASE
-         0 OF _U-P-EXEC ENDOF            \ CALL
+         0 OF _U-P-CALL ENDOF            \ CALL
          1 OF _U-P-2FETCH ENDOF          \ 2@
          2 OF _U-P-2STORE ENDOF          \ 2!
          3 OF _U-P-COMMA ENDOF           \ ,
@@ -2535,6 +2634,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
         20 OF _U-P-OBJ-CONS ENDOF        \ OBJ-CONS
         21 OF _U-P-OBJ-CAR ENDOF         \ OBJ-CAR
         22 OF _U-P-OBJ-CDR ENDOF         \ OBJ-CDR
+        23 OF _U-P-WTICK ENDOF           \ W'
     ENDCASE ;
 
 : _U-DO-SPECIAL  ( idx -- )
@@ -2586,6 +2686,12 @@ DEFER _U-STEP-DEFER  ( a u -- )
             _UB-SKIP-Q _U-NO-LM1 _U-POP 0 _UT-BUF _UV-ST EXIT
         THEN
     THEN
+    48 _US@ C@ DUP [CHAR] 0 >= OVER [CHAR] 9 <= AND SWAP [CHAR] - = OR IF
+        48 _US@ 49 _US@ _U-PARSE-NUM IF
+            UK-LIT SWAP 0= IF 1 ELSE 2 THEN 12 LSHIFT OR  1 56 LSHIFT OR
+            _U-NID 0 _U-PUSH EXIT
+        THEN DROP
+    THEN
     48 _US@ 49 _US@
     S" DUP DROP SWAP OVER NIP TUCK ROT -ROT 2DUP 2DROP 2SWAP 2OVER >R R> R@ 2>R 2R> 2R@"
     _U-LIST-IDX DUP 0 >= IF _U-DO-SHUFFLE EXIT THEN DROP
@@ -2593,15 +2699,11 @@ DEFER _U-STEP-DEFER  ( a u -- )
     S" IF ELSE THEN BEGIN WHILE UNTIL AGAIN REPEAT DO ?DO LOOP +LOOP I J UNLOOP LEAVE EXIT CASE OF ENDOF ENDCASE RECURSE [CHAR] CHAR ['] + - MIN CELL+ @ C@ W@ L@ ! C! W! L! +! EXECUTE 1+ 1-"
     _U-LIST-IDX DUP 0 >= IF _U-DO-SPECIAL EXIT THEN DROP
     48 _US@ 49 _US@
-    S" CALL 2@ 2! , MOVE CMOVE CMOVE> FILL ERASE TO OBJ-OPEN OBJ-CLOSE OBJ-POLL OBJ-GET OBJ-HANDLE OBJ-WITHIN UROKO-WORD-XT { [: OBJ-NIL OBJ-CONS OBJ-CAR OBJ-CDR"
+    S" CALL 2@ 2! , MOVE CMOVE CMOVE> FILL ERASE TO OBJ-OPEN OBJ-CLOSE OBJ-POLL OBJ-GET OBJ-HANDLE OBJ-WITHIN UROKO-WORD-XT { [: OBJ-NIL OBJ-CONS OBJ-CAR OBJ-CDR W'"
     _U-LIST-IDX DUP 0 >= IF _U-DO-SPECIAL2 EXIT THEN DROP
     48 _US@ 49 _US@ _UE-FIND IF
         6 _US@ IF DUP _UE-FL@ 36 AND 0= IF DROP UERR-UNDEF _U-FINDING! -1 13 _US! EXIT THEN THEN
         _U-APPLY EXIT
-    THEN DROP
-    48 _US@ 49 _US@ _U-PARSE-NUM IF
-        UK-LIT SWAP 0= IF 1 ELSE 2 THEN 12 LSHIFT OR  1 56 LSHIFT OR
-        _U-NID 0 _U-PUSH EXIT
     THEN DROP
     UERR-UNDEF _U-FINDING! -1 13 _US! ;
 
@@ -2612,7 +2714,10 @@ DEFER _U-STEP-DEFER  ( a u -- )
 \ =====================================================================
 
 : _U-FINISH-DEF  ( -- )
-    13 _US@ IF EXIT THEN
+    13 _US@ IF
+        4 _US@ 97 _US@ = IF UERR-LIMIT _U-FINDING! THEN
+        EXIT
+    THEN
     14 _US@ 0<> IF UERR-BRANCH _U-FINDING! EXIT THEN
     _USN-CUR 16 + @ 0<> IF UERR-RSTACK _U-FINDING! EXIT THEN
     _U-WIN@ 0<> IF UERR-WIN-PAIR _U-FINDING! EXIT THEN
@@ -2629,16 +2734,25 @@ DEFER _U-STEP-DEFER  ( a u -- )
             48 _US@ 0< IF UERR-MISMATCH _U-FINDING! EXIT THEN
             47 _US@ 48 _US@ + 11 _US@ _UE-NOUT1 <> IF UERR-MISMATCH _U-FINDING! EXIT THEN
             47 _US@ 0 ?DO
-                I _USN-CUR _USN-IT @  I 48 _US@ + 11 _US@ _UE-OUT1@ 0xFF AND  _U-CHK-K
+                I 48 _US@ + 11 _US@ _UE-OUT1@ 49 _US!
+                I _USN-CUR _USN-IT @ DUP 49 _US@ 0xFF AND _U-CHK-K
+                49 _US@ 34 RSHIFT 0xFFFF AND DUP 0<> IF
+                    SWAP 40 RSHIFT 0xFFFF AND DUP 0<> IF
+                        SWAP _U-EFF-EQ? 0= IF UERR-XT-EFFECT _U-FINDING! THEN
+                    ELSE 2DROP THEN
+                ELSE 2DROP THEN
             LOOP
         THEN
+    ELSE
+        46 _US@ 8 > 47 _US@ 8 > OR IF UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
     THEN
-    4 _US@ 97 _US@ <> IF EXIT THEN
+    4 _US@ 97 _US@ <> 13 _US@ 0<> OR IF EXIT THEN
     _UE-ALLOC DUP 0< IF DROP EXIT THEN 49 _US!
     61 _US@ 62 _US@ 49 _US@ _UE-ENTRY _U-COPY-UP31
     67 _US@ 49 _US@ _UW-WFL!
     19 _US@ 71 _US@ +  72 _US@ 71 _US@ -  _U-STORE-BODY
     49 _US@ _UW-BLEN!  49 _US@ _UW-BOFF!
+    13 _US@ IF EXIT THEN
     12 _US@ IF
         11 _US@ _UE-FL@ 4 OR 49 _US@ _UE-FL!
         8 0 ?DO I 11 _US@ _UE-IN@ I 49 _US@ _UE-IN! LOOP
@@ -2651,14 +2765,16 @@ DEFER _U-STEP-DEFER  ( a u -- )
             ELSE DROP THEN
         THEN
     ELSE
-        49 _US@ 46 _US@ 8 MIN 47 _US@ 8 MIN 0 4 _UE-SET-CNT
-        46 _US@ 8 MIN 0 ?DO
+        49 _US@ 46 _US@ 47 _US@ 0 4 _UE-SET-CNT
+        46 _US@ 0 ?DO
             46 _US@ 1 - I - _U-IN-K @ I 49 _US@ _UE-IN!
         LOOP
-        47 _US@ 8 MIN 0 ?DO
-            I _USN-CUR _USN-IT @ DUP 0xFF AND
-            OVER 16 RSHIFT 0xFF AND 18 LSHIFT OR
-            SWAP 24 RSHIFT 0xFFFF AND 34 LSHIFT OR
+        47 _US@ 0 ?DO
+            I _USN-CUR _USN-IT @ 52 _US!
+            52 _US@ 0xFF AND
+            52 _US@ 16 RSHIFT 0xFF AND DUP 18 LSHIFT ROT OR SWAP
+            0<> IF 52 _US@ 24 RSHIFT ELSE 52 _US@ 40 RSHIFT THEN
+            0xFFFF AND 34 LSHIFT OR
             I 49 _US@ _UE-OUT1!
         LOOP
     THEN
@@ -2681,11 +2797,12 @@ DEFER _U-STEP-DEFER  ( a u -- )
 
 : _U-CHECK-COLON  ( a u start-pos -- )
     21 _US! 20 _US! 19 _US!
-    _USN-CUR 912 0 FILL  1 _U-EP!
+    _USN-CUR _U-SNAP-SZ 0 FILL  1 _U-EP!
     0 14 _US! 0 15 _US! 0 13 _US! 0 60 _US!
     0 12 _US! -1 11 _US!  UWF-LM1-OK 67 _US!  0 68 _US!
     0 69 _US! 0 70 _US! 0 73 _US!  4 _US@ 97 _US!  -1 96 _US!
     0 112 _US!  -1 113 _US!  0 114 _US!  0 117 _US!  0 118 _US!
+    0 128 _US!  0 129 _US!  0 134 _US!  0 135 _US!
     8 0 ?DO UK-CELL I _U-IN-K ! LOOP
     _UB-NEXT DUP 0= IF 2DROP 0 96 _US! UERR-DECL _U-FINDING! EXIT THEN
     62 _US! 61 _US!  -1 100 _US!  21 _US@ 71 _US!
@@ -2693,7 +2810,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
         21 _US@ 72 _US!
         _UB-NEXT DUP 0<> WHILE
         2DUP S" ;" _U-STR= IF
-            DROP 19 _US@ - 115 _US!  115 _US@ 1 + 116 _US!
+            DROP 19 _US@ - DUP 115 _US! DUP 134 _US!  1 + 116 _US!
             114 _US@ IF 115 _US@ _U-CLOSE-AUTO-WIN THEN
             _U-FINISH-DEF 0 96 _US! EXIT
         THEN
@@ -2707,7 +2824,10 @@ DEFER _U-STEP-DEFER  ( a u -- )
                 THEN
             ELSE 0 100 _US!  72 _US@ 71 _US!  _U-STEP THEN
         ELSE _U-STEP THEN
-        13 _US@ IF 0 96 _US! EXIT THEN
+        13 _US@ IF
+            4 _US@ 97 _US@ = IF UERR-LIMIT _U-FINDING! THEN
+            0 96 _US! EXIT
+        THEN
     REPEAT 2DROP 0 96 _US! UERR-DECL _U-FINDING! ;
 
 : _U-EMIT-N-STR  ( a u n -- )
@@ -2797,6 +2917,9 @@ DEFER _U-STEP-DEFER  ( a u -- )
             8 RSHIFT 0xFF AND 122 _US@ 32 + @ _U-EMIT-UNSPILL-UP
             S" _U-APOP " R> _U-EMIT-N-STR
         ENDOF
+        10 OF
+            122 _US@ 24 + @ _UEB-U
+        ENDOF
     ENDCASE ;
 
 : _U-EMIT-INSERTS  ( pos tdep -- )
@@ -2833,7 +2956,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
                 R@ 24 + @ 1 AND IF S"  UROKO-WORD-XT" _UEB-S THEN
                 R> 8 + @ 82 _US!
             ELSE
-                175376 _UB 82 _US@ + C@ _UEB-C
+                _UA-SRC _UB 82 _US@ + C@ _UEB-C
                 1 82 _US+
             THEN
         THEN
@@ -2853,7 +2976,8 @@ DEFER _U-STEP-DEFER  ( a u -- )
                 _UEB-RST S" :NONAME " _UEB-S
                 I _U-QL-ENTRY DUP @ 1 + SWAP 8 + @ 1 - 95 _US@ 1 + _U-EMIT-RANGE
                 S"  ;" _UEB-S
-                177424 _UB 74 _US@ _U-EVAL-NONAME
+                130 _US@ IF UNLOOP EXIT THEN
+                _UA-EMIT _UB 74 _US@ _U-EVAL-NONAME
                 I _U-QL-ENTRY 16 + @ 1 - _UW-XT!
             THEN
         LOOP
@@ -2884,9 +3008,9 @@ DEFER _U-STEP-DEFER  ( a u -- )
     LOOP
     49 _US@ 0= 51 _US@ 0= AND IF EXIT THEN
     _UE-ALLOC DUP 0< IF DROP EXIT THEN 121 _US!  \ hwid
-    120 _US@ _UE-ENTRY COUNT DUP >R 192240 _UB SWAP MOVE
-    [CHAR] / 192240 _UB R@ + C!  [CHAR] H 192240 _UB R@ + 1 + C!
-    192240 _UB R> 2 + 121 _US@ _UE-ENTRY _U-COPY-UP31
+    120 _US@ _UE-ENTRY COUNT DUP >R _UA-HWTMP _UB SWAP MOVE
+    [CHAR] / _UA-HWTMP _UB R@ + C!  [CHAR] H _UA-HWTMP _UB R@ + 1 + C!
+    _UA-HWTMP _UB R> 2 + 121 _US@ _UE-ENTRY _U-COPY-UP31
     120 _US@ _UE-FL@ 121 _US@ _UE-FL!
     120 _US@ _UW-WFL@ UWF-NEEDS-WIN UWF-LM1-OK OR INVERT AND 121 _US@ _UW-WFL!
     46 _US@ 0 ?DO
@@ -2899,54 +3023,67 @@ DEFER _U-STEP-DEFER  ( a u -- )
             0xFF AND _UK-MAKE-HANDLE DROP
         THEN I 121 _US@ _UE-OUT1!
     LOOP
-    _UEB-RST S" : " _UEB-S  121 _US@ _UE-ENTRY COUNT _UEB-S
-    S"  _U-WIN-OPEN THROW " _UEB-S
+    _UEB-RST S" :NONAME _U-WIN-OPEN THROW " _UEB-S
     49 _US@ 0> IF
         49 _US@ 1 = 48 _US@ 46 _US@ 1 - = AND IF
-            S" _U-HGET ?DUP IF NIP _U-WIN-CLOSE THROW THEN " _UEB-S
+            S" _U-HGET THROW " _UEB-S
         ELSE
             S" _U-APUSH " 46 _US@ 48 _US@ - _U-EMIT-N-STR
             46 _US@ 48 _US@ ?DO
                 I 120 _US@ _UE-IN@ 0xFF AND _UK-IS-REF? IF
-                    S" _U-APOP _U-HGET ?DUP IF NIP " _UEB-S
-                    46 _US@ 1 - I - DUP 0> IF _UEB-U S"  _U-ADROP " _UEB-S ELSE DROP THEN
-                    S" _U-WIN-CLOSE THROW THEN " _UEB-S
+                    S" _U-APOP _U-HGET THROW " _UEB-S
                 ELSE
                     S" _U-APOP " _UEB-S
                 THEN
             LOOP
         THEN
     THEN
-    S" ['] " _UEB-S  120 _US@ _UE-ENTRY COUNT _UEB-S
-    51 _US@ 0= IF
-        S"  CATCH _U-WIN-CLOSE THROW ;" _UEB-S
-    ELSE
-        S"  CATCH ?DUP IF _U-WIN-CLOSE THROW THEN " _UEB-S
+    120 _US@ _UE-ENTRY COUNT _UEB-S  32 _UEB-C
+    51 _US@ 0> IF
         51 _US@ 1 = 50 _US@ 47 _US@ 1 - = AND IF
-            S" _U-HMAKE ?DUP IF NIP _U-WIN-CLOSE THROW THEN _U-WIN-CLOSE ;" _UEB-S
+            S" _U-HMAKE THROW " _UEB-S
         ELSE
             S" _U-APUSH " 47 _US@ 50 _US@ - _U-EMIT-N-STR
             47 _US@ 50 _US@ ?DO
                 I 120 _US@ _UE-OUT1@ 0xFF AND _UK-IS-REF? IF
-                    S" _U-APOP _U-HMAKE ?DUP IF NIP " _UEB-S
-                    47 _US@ 1 - I - DUP 0> IF _UEB-U S"  _U-ADROP " _UEB-S ELSE DROP THEN
-                    S" _U-WIN-CLOSE THROW THEN " _UEB-S
+                    S" _U-APOP _U-HMAKE THROW _U-HPUSH-H " _UEB-S
                 ELSE
-                    S" _U-APOP " _UEB-S
+                    S" _U-APOP _U-HPUSH " _UEB-S
                 THEN
             LOOP
-            S" _U-WIN-CLOSE ;" _UEB-S
+            S" _U-HPOP _U-APUSH " 47 _US@ 50 _US@ - _U-EMIT-N-STR
+            S" _U-APOP " 47 _US@ 50 _US@ - _U-EMIT-N-STR
         THEN
     THEN
-    177424 _UB 74 _US@ _U-EVAL-LONG
+    S" _U-WIN-CLOSE ;" _UEB-S
+    130 _US@ IF EXIT THEN
+    _UA-EMIT _UB 74 _US@ _U-EVAL-NONAME
+    _UEB-RST S" : " _UEB-S  121 _US@ _UE-ENTRY COUNT _UEB-S  32 _UEB-C
+    _UEB-U S"  _U-SAFE-RUN ;" _UEB-S
+    130 _US@ IF EXIT THEN
+    _UA-EMIT _UB 74 _US@ _U-EVAL-LONG
     121 _US@ _U-BIND-XT
     121 _US@ _UW-XT@ 120 _US@ _UW-XTH!
     1 107 _US+ ;
 
 : _U-COMPILE-DEF  ( -- )
     _U-COMPILE-QUOTS
-    _UEB-RST  0 26 _US@ 0 _U-EMIT-RANGE
-    177424 _UB 74 _US@ _U-EVAL-LONG
+    130 _US@ 13 _US@ OR IF EXIT THEN
+    135 _US@ IF
+        _UEB-RST S" :NONAME " _UEB-S
+        71 _US@ 134 _US@ 0 _U-EMIT-RANGE
+        S"  ;" _UEB-S
+        130 _US@ IF EXIT THEN
+        _UA-EMIT _UB 74 _US@ _U-EVAL-NONAME
+        _UEB-RST S" : " _UEB-S  61 _US@ 62 _US@ _UEB-S  32 _UEB-C
+        _UEB-U S"  _U-SAFE-RUN ;" _UEB-S
+        130 _US@ IF EXIT THEN
+        _UA-EMIT _UB 74 _US@ _U-EVAL-LONG
+    ELSE
+        _UEB-RST  0 26 _US@ 0 _U-EMIT-RANGE
+        130 _US@ IF EXIT THEN
+        _UA-EMIT _UB 74 _US@ _U-EVAL-LONG
+    THEN
     73 _US@ DUP 0> IF
         1 - DUP _U-BIND-XT _U-GEN-HWRAP
     ELSE DROP THEN ;
@@ -2981,10 +3118,12 @@ DEFER _U-STEP-DEFER  ( a u -- )
     REPEAT
     BEGIN 53 _US@ 0> WHILE
         52 _US@ 53 _US@ 1 - + C@ 32 <= IF -1 53 _US+ ELSE
-            53 _US@ 26 _US@ + 1 + 2047 > IF EXIT THEN
-            52 _US@ 175376 _UB 26 _US@ + 53 _US@ MOVE
+            53 _US@ 26 _US@ + 1 + 4095 > IF
+                131 _US@ 0= IF -1 131 _US! UERR-LIMIT _U-FINDING! -1 13 _US! THEN EXIT
+            THEN
+            52 _US@ _UA-SRC _UB 26 _US@ + 53 _US@ MOVE
             53 _US@ 26 _US+
-            32 175376 _UB 26 _US@ + C!  1 26 _US+ EXIT
+            32 _UA-SRC _UB 26 _US@ + C!  1 26 _US+ EXIT
         THEN
     REPEAT ;
 
@@ -3008,14 +3147,19 @@ DEFER _U-STEP-DEFER  ( a u -- )
     THEN
     61 _US@ 62 _US@ R> 0 0 _U-REG-DATA ;
 
+: _U-FINISH-COLON-LINE  ( -- )
+    131 _US@ IF 0 131 _US! EXIT THEN
+    4 _US@ 10 _US!
+    _UA-SRC _UB 26 _US@ 2 _U-CHECK-COLON
+    13 _US@ 0<> 4 _US@ 10 _US@ = AND IF UERR-LIMIT _U-FINDING! THEN
+    9 _US@ 13 _US@ 0= AND 4 _US@ 10 _US@ = AND IF _U-COMPILE-DEF THEN ;
+
 : _U-PROC-LINE  ( a u -- )
     28 _US! 27 _US! 0 29 _US!
     25 _US@ IF
         27 _US@ 28 _US@ _U-APPEND-DEF
         27 _US@ 28 _US@ _U-HAS-SEMI? IF
-            0 25 _US!  4 _US@ 10 _US!
-            175376 _UB 26 _US@ 2 _U-CHECK-COLON
-            9 _US@ 4 _US@ 10 _US@ = AND IF _U-COMPILE-DEF THEN
+            0 25 _US!  _U-FINISH-COLON-LINE
         THEN EXIT
     THEN
     27 _US@ 28 _US@ 29 _US@ _U-NEXT-WS 29 _US! DUP 0= IF 2DROP EXIT THEN
@@ -3028,11 +3172,10 @@ DEFER _U-STEP-DEFER  ( a u -- )
             DROP _U-PARSE-KIND-DECL DUP UERR-NONE <> IF _U-FINDING! DROP EXIT THEN 2DROP EXIT
         ENDOF
         1 OF
-            0 26 _US!
+            0 26 _US!  0 131 _US!
             27 _US@ 29 _US@ 1 - + 28 _US@ 29 _US@ 1 - - _U-APPEND-DEF
             27 _US@ 28 _US@ _U-HAS-SEMI? IF
-                4 _US@ 10 _US!  175376 _UB 26 _US@ 2 _U-CHECK-COLON
-                9 _US@ 4 _US@ 10 _US@ = AND IF _U-COMPILE-DEF THEN
+                _U-FINISH-COLON-LINE
             ELSE -1 25 _US! THEN EXIT
         ENDOF
         2 OF
@@ -3050,7 +3193,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
                 27 _US@ 28 _US@ _U-EVAL-LONG
                 119 _US@ IF
                     _UEB-RST S" 0 " _UEB-S 61 _US@ 62 _US@ _UEB-S S"  !" _UEB-S
-                    177424 _UB 74 _US@ _U-EVAL-LONG
+                    130 _US@ 0= IF _UA-EMIT _UB 74 _US@ _U-EVAL-LONG THEN
                 THEN
             THEN EXIT
         ENDOF
@@ -3105,10 +3248,11 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : U:  ( -- )
     _U-INIT
     10 WORD COUNT DUP 0= IF 2DROP UERR-DECL _U-FINDING! EXIT THEN
-    500 MIN 52 _US!
-    [CHAR] : 181520 _UB C!  32 181520 _UB 1 + C!
-    181520 _UB 2 + 52 _US@ MOVE
-    181520 _UB 52 _US@ 2 + UROKO-EVAL DROP ;
+    DUP 1020 > IF 2DROP UERR-LIMIT _U-FINDING! -1 13 _US! EXIT THEN
+    52 _US!
+    [CHAR] : _UA-LINE _UB C!  32 _UA-LINE _UB 1 + C!
+    _UA-LINE _UB 2 + 52 _US@ MOVE
+    _UA-LINE _UB 52 _US@ 2 + UROKO-EVAL DROP ;
 
 : UROKO-OWNER!         ( id: u gen: u -- )    _U-INIT 102 _US! 101 _US! ;
 : UROKO-OWNER@         ( -- id: u gen: u )    _U-INIT 101 _US@ 102 _US@ ;
@@ -3123,7 +3267,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : UROKO-RESET  ( -- )
     _U-INIT  1 _US@ 0 _US!  3 _US@ 2 _US!  64 _US@ 63 _US!
     0 65 _US!  0 66 _US!  _U-INIT-DEFAULTS
-    185072 _UB 4096 0 FILL
+    _UA-SAH _UB 4096 0 FILL
     UROKO-CLEAR-FINDINGS ;
 
 : UROKO-FINDINGS   ( -- n )   4 _US@ ;
@@ -3151,7 +3295,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : UROKO-WORD-BODY  ( wid -- a u )
     _U-INIT DUP 1 < OVER 2 _US@ > OR IF DROP 0 0 EXIT THEN
     1 - DUP _UW-BLEN@ DUP 0= IF 2DROP 0 0 EXIT THEN
-    SWAP _UW-BOFF@ 147600 _UB + SWAP ;
+    SWAP _UW-BOFF@ _UA-BODY _UB + SWAP ;
 
 : UROKO-RECORD?    ( a u -- rid found )
     _U-INIT _UR-FIND ;
@@ -3167,29 +3311,40 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : CALL  ( i*x wid -- j*x )
     UROKO-WORD-XT DUP 0= IF -13 THROW THEN EXECUTE ;
 
+: W'  ( "name" -- wid )
+    _U-INIT
+    BL WORD COUNT DUP 0= IF 2DROP -13 THROW THEN
+    UROKO-WORD? 0= IF DROP -13 THROW THEN ;
+
 \ Interpretive { ... } quotation literal (returns canonical 1-based word-id)
 : {  ( -- wid )
-    _U-INIT  0 26 _US!  1 82 _US!
-    [CHAR] { 175376 _UB C!  32 175376 _UB 1 + C!  2 26 _US!
+    _U-INIT  0 26 _US!  0 131 _US!  1 82 _US!
+    [CHAR] { _UA-SRC _UB C!  32 _UA-SRC _UB 1 + C!  2 26 _US!
     BEGIN
         BL WORD COUNT DUP 0<> WHILE
         2DUP S" {" _U-STR= IF 1 82 _US+ THEN
         2DUP S" }" _U-STR= IF -1 82 _US+ THEN
-        DUP 26 _US@ + 1 + 2047 <= IF
-            DUP >R 175376 _UB 26 _US@ + SWAP MOVE
-            R> 26 _US+  32 175376 _UB 26 _US@ + C!  1 26 _US+
-        ELSE 2DROP THEN
+        DUP 26 _US@ + 1 + 4095 <= IF
+            DUP >R _UA-SRC _UB 26 _US@ + SWAP MOVE
+            R> 26 _US+  32 _UA-SRC _UB 26 _US@ + C!  1 26 _US+
+        ELSE
+            2DROP 131 _US@ 0= IF -1 131 _US! UERR-LIMIT _U-FINDING! -1 13 _US! THEN
+        THEN
         82 _US@ 0= IF
-            _USN-CUR 912 0 FILL  1 _U-EP!
+            131 _US@ IF 0 131 _US! 0 EXIT THEN
+            _USN-CUR _U-SNAP-SZ 0 FILL  1 _U-EP!
             0 14 _US! 0 15 _US! 0 13 _US! 0 60 _US!
             0 12 _US! -1 11 _US!  UWF-LM1-OK 67 _US!  0 68 _US!
             0 69 _US! 0 70 _US!  -1 96 _US!  -1 9 _US!
             0 112 _US!  -1 113 _US!  0 114 _US!  0 117 _US!  0 118 _US!
-            175376 _UB 19 _US!  26 _US@ 20 _US!  1 21 _US!
+            0 128 _US!  0 129 _US!  0 135 _US!
+            _UA-SRC _UB 19 _US!  26 _US@ 20 _US!  1 21 _US!
             4 _US@ 10 _US!
             0 _U-CHECK-QUOT  0 96 _US!
+            13 _US@ 0<> 4 _US@ 10 _US@ = AND IF UERR-LIMIT _U-FINDING! THEN
             4 _US@ 10 _US@ <> 13 _US@ 0<> OR IF 0 EXIT THEN
             _U-COMPILE-QUOTS
+            130 _US@ IF 0 EXIT THEN
             _U-POP 2DROP 40 RSHIFT 0xFFFF AND EXIT
         THEN
     REPEAT 2DROP UERR-DECL _U-FINDING! 0 ;

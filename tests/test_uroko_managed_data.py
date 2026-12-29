@@ -311,3 +311,45 @@ def test_uroko_auto_poll_re_roots_live_list_under_live_lm1_hold() -> None:
     assert machine.lm1.md(lm1_chiplet.MD_MOVED) > moved_before
     assert rel_ior == 0
     assert live_handles == 0
+
+
+def test_uroko_stale_handle_exception_closes_auto_window_and_allows_gc() -> None:
+    """When an auto-windowed Uroko word (including branched / wait-split forms)
+    throws OBJ-E-STALE (-1103) inside an auto-window, _U-SAFE-RUN closes the
+    LM-1 managed-data window and drops any temp spill handles before re-throwing,
+    so an immediate live 2 OBJ-COLLECT completes cleanly instead of wedging."""
+    machine = LiveLM1Machine()
+    assert machine.run(["9 1 UROKO-OWNER!"]) == []
+    extra_words = (
+        STUDY_CONCEPT_MAP
+        + "\n: BRANCH-SEEN ( f: flag -- n: u )\n"
+        + "    IF shown @ concept.seen ELSE 0 THEN ;\n"
+    )
+    assert machine.eval_uroko(extra_words) == [0, 0]
+
+    # Create a concept, point `shown` at it, drop the user handle and then
+    # explicitly drop `shown`'s own handle so `shown` holds a stale handle!
+    res = machine.run([
+        "VARIABLE H-TMP",
+        'S" Live" NEW-CONCEPT/H DUP SET-SHOWN H-TMP !',
+        "H-TMP @ OBJ-DROP THROW",
+        "shown @ OBJ-DROP THROW",
+        # 1) Branched auto-window word hits OBJ-E-STALE (-1103) inside IF branch
+        "TRUE ' BRANCH-SEEN CATCH REPORT DROP _U-WDEP@ REPORT _U-HSP@ REPORT",
+        # 2) SHOW-TITLE hits OBJ-E-STALE (-1103) inside straight auto-window
+        "_UBUF 64 ' SHOW-TITLE CATCH REPORT 2DROP _U-WDEP@ REPORT _U-HSP@ REPORT",
+        # 3) Wait-split word COLLECT-MID hits OBJ-E-STALE (-1103) on stale handle arg
+        "shown @ ' COLLECT-MID CATCH REPORT DROP _U-WDEP@ REPORT _U-HSP@ REPORT",
+        # Immediately run a live LM-1 moving collection: MUST succeed (ior=0), not wedge!
+        "2 OBJ-COLLECT REPORT",
+        "9 1 OBJ-OWNER-RELEASE REPORT",
+        "_OBJ-LIVE @ REPORT",
+    ])
+    assert res == [
+        -1103, 0, 0,   # BRANCH-SEEN threw OBJ-E-STALE, auto-window & hsp closed
+        -1103, 0, 0,   # SHOW-TITLE threw OBJ-E-STALE, auto-window & hsp closed
+        -1103, 0, 0,   # COLLECT-MID threw OBJ-E-STALE, auto-window & hsp closed
+        0,             # 2 OBJ-COLLECT succeeded cleanly (window not wedged!)
+        0,             # owner release clean
+        0,             # zero leaked LM-1 handles
+    ]

@@ -114,6 +114,26 @@ class TestUrokoModule(_KDOSTestBase):
             "41 NEW-C/H SET-SH PAUSE-SH 18000 + . READ-SH 18100 + .",
             'S" NEW-C" UROKO-WORD? DROP UROKO-WORD-XTH 0<> 19000 + .',
             "UROKO-METRICS 20000 + . 20100 + . 20200 + . 20300 + .",
+            # Corrective pass on real BIOS:
+            # 1) W' portable word-id & strict xt vs word separation
+            "UROKO-CLEAR-FINDINGS",
+            "40 W' ADD2 CALL 21000 + .",
+            "U: BIOS-W ( n: n -- n: n ) W' ADD2 CALL ;",
+            "U: BIOS-WXT ( n: n -- n: n ) W' ADD2 UROKO-WORD-XT EXECUTE ;",
+            "40 BIOS-W 21100 + . 40 BIOS-WXT 21200 + .",
+            "U: BAD-XTCALL ( n: n -- n: n ) ['] ADD2 CALL ;",
+            "UROKO-LAST-ERR 22000 + . [DEFINED] BAD-XTCALL 22100 + .",
+            "UROKO-CLEAR-FINDINGS",
+            "U: BAD-WEXEC ( n: n -- n: n ) { 1+ } EXECUTE ;",
+            "UROKO-LAST-ERR 22200 + .",
+            # 2) UERR-LIMIT (21) fail-closed on >48-item stack overflow (NOT compiled!)
+            "UROKO-CLEAR-FINDINGS UROKO-STRICT-ON",
+            "U: OV50 ( -- ) " + ("1 " * 50) + ";",
+            "UROKO-LAST-ERR 23000 + . [DEFINED] OV50 23100 + .",
+            "UROKO-STRICT-OFF",
+            # 3) Exception-safe _U-SAFE-RUN closes auto-window on stale-handle THROW on real BIOS
+            "shown @ _U-HDROP THROW",
+            "' READ-SH CATCH 25000 + . _U-WDEP@ 25100 + . _U-HSP@ 25200 + .",
         ]
         output = self._run_volume(lines)
         for printed in (
@@ -138,5 +158,10 @@ class TestUrokoModule(_KDOSTestBase):
             "20102",         # auto_handles = 2 (shown ! + PAUSE-SH wait spill)
             "20200",         # auto_polls = 0
             "20304",         # auto_wins = 4 (SET-SH:1, READ-SH:1, PAUSE-SH:2)
+            "21042", "21142", "21242",  # W' ADD2 CALL & UROKO-WORD-XT EXECUTE on BIOS
+            "22008", "22100",           # ['] ADD2 CALL rejected (UERR-KIND=8), not compiled
+            "22208",                    # { 1+ } EXECUTE rejected (UERR-KIND=8)
+            "23021", "23100",           # OV50 rejected (UERR-LIMIT=21), not compiled
+            "23897", "25100", "25200",  # -1103+25000=23897, _U-WDEP@=0, _U-HSP@=0
         ):
             self.assertRegex(output, rf"(?<![\d-]){printed}(?!\d)")
