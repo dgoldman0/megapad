@@ -100,6 +100,20 @@ class TestUrokoModule(_KDOSTestBase):
             "UROKO-CLEAR-FINDINGS",
             "U: BAD-ESC ( h: handle -- r: ref ) OBJ-OPEN DROP OBJ-GET DROP OBJ-CLOSE ;",
             "UROKO-LAST-ERR 16000 + .",
+            # Slice 3: dual-ABI /H wrapper, handle-backed VARIABLE, auto-window & wait split on BIOS
+            "UROKO-CLEAR-FINDINGS UROKO-CLEAR-METRICS",
+            ": MOCK-STR 11 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;",
+            "EFFECT MOCK-STR ( -- s: string )",
+            "UROKO-OWNER@ + 17000 + .",
+            'S" VARIABLE shown ( holds: concept )" UROKO-EVAL DROP',
+            "U: NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;",
+            "U: BUMP-C ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;",
+            "U: SET-SH ( h: handle( concept ) -- ) OBJ-GET THROW shown ! ;",
+            "U: READ-SH ( -- n: u ) shown @ concept.seen ;",
+            "U: PAUSE-SH ( -- n: u ) shown @ DUP BUMP-C YIELD concept.seen ;",
+            "41 NEW-C/H SET-SH PAUSE-SH 18000 + . READ-SH 18100 + .",
+            'S" NEW-C" UROKO-WORD? DROP UROKO-WORD-XTH 0<> 19000 + .',
+            "UROKO-METRICS 20000 + . 20100 + . 20200 + . 20300 + .",
         ]
         output = self._run_volume(lines)
         for printed in (
@@ -117,5 +131,12 @@ class TestUrokoModule(_KDOSTestBase):
             "14042", "14199",  # concept.seen initial 42, updated 99
             "15020",         # UERR-R-IN-DO = 20
             "16017",         # UERR-REF-DEAD = 17
+            "17002",         # default owner 1 + 1 = 2
+            "18042", "18142",  # 41 bumped across YIELD to 42, persisted in shown
+            "18999",         # UROKO-WORD-XTH != 0 (-1 + 19000 = 18999)
+            "20002",         # auto_wrappers = 2 (NEW-C/H, BUMP-C/H)
+            "20102",         # auto_handles = 2 (shown ! + PAUSE-SH wait spill)
+            "20200",         # auto_polls = 0
+            "20304",         # auto_wins = 4 (SET-SH:1, READ-SH:1, PAUSE-SH:2)
         ):
             self.assertRegex(output, rf"(?<![\d-]){printed}(?!\d)")

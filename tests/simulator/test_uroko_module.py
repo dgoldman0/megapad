@@ -587,3 +587,276 @@ def test_record_declarations_and_study_concept_map_sketch() -> None:
         "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
         ": BAD-WRITE ( s: string  c: concept -- ior: n ) concept.links! ;\n"
     ) == [1, 9]  # UERR-MANAGED-MIX
+
+
+def test_owner_context_auto_toggle_and_metrics_api() -> None:
+    output = _run([
+        "REQUIRE uroko.f",
+        "UROKO-OWNER@ . .",
+        "UROKO-AUTO? .",
+        "UROKO-METRICS . . . .",
+        "7 3 UROKO-OWNER!",
+        "UROKO-OWNER@ . .",
+        "UROKO-AUTO-OFF UROKO-AUTO? .",
+        "UROKO-AUTO-ON UROKO-AUTO? .",
+        "UROKO-RESET",
+        "UROKO-OWNER@ . .",
+        "UROKO-AUTO? .",
+        "UROKO-METRICS . . . .",
+    ])
+    assert " ".join(output.split()) == (
+        "1 1 "          # default owner (gen=1, id=1)
+        "-1 "           # default auto ON
+        "0 0 0 0 "      # initial metrics
+        "3 7 "          # updated owner (gen=3, id=7)
+        "0 -1 "         # toggle OFF then ON
+        "1 1 -1 0 0 0 0"
+    )
+
+    # With UROKO-AUTO-OFF, U: enforces strict managed-data rules (no auto-poll/no auto-var)
+    strict_src = (
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        ": BAD-STORE ( c: concept -- ) shown ! ;\n"
+    )
+    assert _check_source(
+        strict_src,
+        eval_mode=True,
+        extra=[],
+    ) == [0, 0]  # auto ON compiles cleanly!
+    output2 = _run([
+        "REQUIRE uroko.f",
+        "UROKO-AUTO-OFF",
+        "RECORD concept ( name: string  links: list( concept )  seen: u )",
+        'S" VARIABLE shown ( holds: concept )" UROKO-EVAL DROP',
+        "U: BAD-ST ( c: concept -- ) shown ! ;",
+        "UROKO-LAST-ERR .",
+        "UROKO-CLEAR-FINDINGS",
+        "U: BAD-LP ( c: concept  n: u -- ) BEGIN DUP WHILE 1- REPEAT 2DROP ;",
+        "UROKO-LAST-ERR .",
+    ])
+    assert " ".join(output2.split()) == "12 19"  # UERR-STORE-REF, UERR-UNBOUNDED-WIN
+
+
+def test_dual_abi_handle_wrappers_and_exception_safety() -> None:
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(b": MOCK-STR 111 ; : OBJ-NIL 0 ;\n", source_name="mock")
+    src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": BUMP-SEEN ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;\n"
+        ": GET-SEEN ( c: concept -- n: u ) concept.seen ;\n"
+        ": LINK-TWO ( a: concept  b: concept -- ) OVER concept.seen SWAP concept.seen! THROW DROP ;\n"
+        ": MIXED-ARGS ( x: u  c: concept  y: u -- sum: u ) SWAP concept.seen + + ;\n"
+        ": FAIL-C ( c: concept -- ) DROP -42 THROW ;\n"
+        ": PLAIN-SQ ( n: n -- n: n ) DUP * ;\n"
+    )
+    out = _check_source(
+        src,
+        eval_mode=True,
+        extra=[
+            "UROKO-METRICS . . . .",
+            'S" NEW-C" UROKO-WORD? DROP UROKO-WORD-XTH S" NEW-C/H" UROKO-WORD? DROP UROKO-WORD-XT = .',
+            'S" BUMP-SEEN/H" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" PLAIN-SQ" UROKO-WORD? DROP UROKO-WORD-XTH .',
+            # Execute /H wrappers outside any window
+            "42 NEW-C/H DUP BUMP-SEEN/H DUP GET-SEEN/H .",
+            "10 NEW-C/H TUCK LINK-TWO/H DUP GET-SEEN/H .",
+            # Mixed non-TOS handle argument order preserved
+            "100 SWAP 7 MIXED-ARGS/H .",
+            # Exception inside ref-ABI word closes wrapper window before re-throwing
+            "5 NEW-C/H ' FAIL-C/H CATCH . DROP 109 _US@ .",
+            # Stale handle (0) fails cleanly and closes window
+            "0 ' BUMP-SEEN/H CATCH . DROP 109 _US@ .",
+        ],
+    )
+    # findings=0, last_err=0, metrics: wrappers=6 handles=0 polls=0 wins=0
+    assert out == [
+        0, 0,
+        6, 0, 0, 0,   # TOS-first: auto_wrappers=6, auto_handles=0, auto_polls=0, auto_wins=0
+        -1,           # UROKO-WORD-XTH(NEW-C) == UROKO-WORD-XT(NEW-C/H)
+        0,            # BUMP-SEEN/H flags: UWF-NEEDS-WIN=0, UWF-LM1-OK=0
+        0,            # PLAIN-SQ has no /H wrapper
+        43,           # 42 bumped to 43
+        43,           # LINK-TWO copied 43 into second concept's seen
+        150,          # 100 + 43 + 7
+        -42, 0,       # FAIL-C/H threw -42 and closed window (sa_wdep == 0)
+        -1103, 0,     # stale handle threw -1103 and closed window (sa_wdep == 0)
+    ]
+
+
+def test_managed_variable_auto_window_and_wait_splitting() -> None:
+    runtime, _ = _shared_checker_runtime()
+    # Mock MS also asserts that standalone window depth (109 _US@) is strictly 0 during wait!
+    runtime.evaluate(
+        b": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;\n"
+        b": MS DROP 109 _US@ 0<> IF -99 THROW THEN ;\n",
+        source_name="mock",
+    )
+    src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        "VARIABLE plainbox\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": BUMP-SEEN ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;\n"
+        ": SET-SHOWN ( h: handle( concept ) -- ) OBJ-GET THROW shown ! ;\n"
+        ": READ-SHOWN ( -- n: u ) shown @ concept.seen ;\n"
+        ": SHOW-AND-PAUSE ( -- n1: u  n2: u ) shown @ concept.seen YIELD shown @ concept.seen ;\n"
+        ": KEEP-REF-WAIT ( h: handle( concept ) -- n: u )\n"
+        "  OBJ-GET THROW DUP BUMP-SEEN 1 MS concept.seen ;\n"
+        ": MAYBE-READ ( f: flag -- n: u ) IF shown @ concept.seen ELSE 0 THEN ;\n"
+    )
+    out = _check_source(
+        src,
+        eval_mode=True,
+        extra=[
+            "UROKO-METRICS . . . .",
+            'S" SET-SHOWN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" READ-SHOWN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" KEEP-REF-WAIT" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            "20 NEW-C/H DUP SET-SHOWN READ-SHOWN .",
+            # Re-pointing shown reuses its existing handle slot without error
+            "30 NEW-C/H DUP SET-SHOWN READ-SHOWN .",
+            "SHOW-AND-PAUSE . .",
+            # Live ref survives 1 MS via temp handle spill/restore and closes window
+            "KEEP-REF-WAIT . 109 _US@ .",
+            # Branch-local auto-window
+            "TRUE MAYBE-READ . FALSE MAYBE-READ .",
+            # Drop first unused handle
+            "DROP",
+        ],
+    )
+    # Metrics:
+    # - NEW-C, BUMP-SEEN -> 2 /H wrappers
+    # - SET-SHOWN -> 1 win, 1 handle (shown !)
+    # - READ-SHOWN -> 1 win
+    # - SHOW-AND-PAUSE -> 2 wins
+    # - KEEP-REF-WAIT -> 2 wins, 1 handle (live ref spilled across 1 MS)
+    # - MAYBE-READ -> 1 win
+    # Totals: wins=7, polls=0, handles=2, wrappers=2
+    assert out == [
+        0, 0,
+        2, 2, 0, 7,   # TOS-first: wrappers, handles, polls, wins
+        0,            # SET-SHOWN owns its own window (UWF-NEEDS-WIN=0)
+        0,            # READ-SHOWN owns its own window
+        4,            # KEEP-REF-WAIT has UWF-MAY-WAIT (4), UWF-NEEDS-WIN=0
+        20, 30,       # READ-SHOWN before and after re-pointing
+        30, 30,       # SHOW-AND-PAUSE
+        31, 0,        # KEEP-REF-WAIT bumped 30->31 across 1 MS, window closed (0)
+        31, 0,        # MAYBE-READ true=31, false=0
+    ]
+
+    # Caller-window ref-ABI word waiting STILL reports UERR-WAIT-IN-WIN (18)
+    assert _check_source(
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": BAD-REF-WAIT ( c: concept -- ) YIELD DROP ;\n",
+        eval_mode=True,
+    ) == [1, 18]
+
+    # Ordinary VARIABLE (without holds: concept) STILL rejects storing a ref (UERR-STORE-REF = 12)
+    assert _check_source(
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE rawbox\n"
+        ": BAD-RAW-STORE ( c: concept -- ) rawbox ! ;\n",
+        eval_mode=True,
+    ) == [1, 12]
+
+
+def test_auto_poll_unbounded_loops_and_raw_check_strictness() -> None:
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(b": MOCK-STR 111 ; : OBJ-NIL 0 ;\n", source_name="mock")
+    src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": WALK-SUM ( c: concept  n: u -- sum: u )\n"
+        "  0 SWAP BEGIN DUP 0> WHILE\n"
+        "    >R OVER concept.seen + R> 1-\n"
+        "  REPEAT DROP NIP ;\n"
+        ": CALL-WALK ( c: concept  n: u -- a: u  b: u )\n"
+        "  OVER SWAP WALK-SUM SWAP concept.seen ;\n"
+    )
+    out = _check_source(
+        src,
+        eval_mode=True,
+        extra=[
+            "UROKO-METRICS . . . .",
+            'S" WALK-SUM" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            # Arm 2 simulated standalone poll reopens so the spill/poll/unspill path runs live!
+            "2 _U-SA-POLL!",
+            "7 NEW-C/H DUP 5 WALK-SUM/H .",
+            "1 _U-SA-POLL!",
+            "4 CALL-WALK/H . .",
+            "109 _US@ .",
+        ],
+    )
+    # Metrics:
+    # - wrappers: NEW-C/H, WALK-SUM/H, CALL-WALK/H = 3
+    # - polls: WALK-SUM loop = 1
+    # - handles: WALK-SUM loop live ref (1) + CALL-WALK spill across UWF-MAY-POLL callee (1) = 2
+    # - wins: 0 (all caller-window ref-ABI words + their /H wrappers)
+    assert out == [
+        0, 0,
+        3, 2, 1, 0,   # TOS-first: wrappers=3, handles=2, polls=1, wins=0
+        25,           # WALK-SUM: UWF-NEEDS-WIN(1)|UWF-MAY-POLL(8)|UWF-LM1-OK(16)
+        35,           # 7 * 5 = 35 with 2 live simulated polls
+        7, 28,        # CALL-WALK/H: b=7 (TOS), a=28 (NOS) with simulated poll
+        0,            # window cleanly closed
+    ]
+
+    # Raw UROKO-CHECK (auto OFF) STILL flags the unpolled loop as UERR-UNBOUNDED-WIN (19)
+    walk_only = (
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": WALK-SUM ( c: concept  n: u -- sum: u )\n"
+        "  0 SWAP BEGIN DUP 0> WHILE\n"
+        "    >R OVER concept.seen + R> 1-\n"
+        "  REPEAT DROP NIP ;\n"
+    )
+    assert _check_source(walk_only, eval_mode=False) == [1, 19]
+
+
+def test_study_concept_map_draft_and_metrics() -> None:
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(b": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;\n", source_name="mock")
+    # Full Study Concept Map draft compiled with ZERO manual windows/handles/polls!
+    draft = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        ": NEW-CONCEPT ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": BUMP-SEEN ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;\n"
+        ": WALK-COUNT ( c: concept  steps: u -- total: u )\n"
+        "  0 SWAP BEGIN DUP 0> WHILE >R OVER concept.seen + R> 1- REPEAT DROP NIP ;\n"
+        ": SET-SHOWN ( h: handle( concept ) -- ) OBJ-GET THROW shown ! ;\n"
+        ": SHOW-SEEN ( -- n: u ) shown @ concept.seen ;\n"
+        ": SHOW-AND-YIELD ( -- n: u ) shown @ DUP BUMP-SEEN YIELD concept.seen ;\n"
+    )
+    out = _check_source(
+        draft,
+        eval_mode=True,
+        extra=[
+            "UROKO-METRICS . . . .",
+            "10 NEW-CONCEPT/H DUP SET-SHOWN",
+            "SHOW-SEEN .",
+            "SHOW-AND-YIELD .",
+            "SHOW-SEEN .",
+            "3 WALK-COUNT/H .",
+            "109 _US@ .",
+        ],
+    )
+    # Study Concept Map draft metrics:
+    # - auto_wins = 4 (SET-SHOWN: 1, SHOW-SEEN: 1, SHOW-AND-YIELD: 2)
+    # - auto_polls = 1 (WALK-COUNT loop)
+    # - auto_handles = 3 (shown !: 1, WALK-COUNT loop ref: 1, SHOW-AND-YIELD wait spill: 1)
+    # - auto_wrappers = 3 (NEW-CONCEPT/H, BUMP-SEEN/H, WALK-COUNT/H)
+    assert out == [
+        0, 0,
+        3, 3, 1, 4,   # TOS-first: wrappers=3, handles=3, polls=1, wins=4
+        10,           # initial seen
+        11,           # SHOW-AND-YIELD bumped and survived YIELD
+        11,           # persisted in shown
+        33,           # 11 * 3
+        0,            # window closed
+    ]
