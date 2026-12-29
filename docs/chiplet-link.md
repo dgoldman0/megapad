@@ -7,8 +7,9 @@ Status: MegaPad's side is implemented in RTL and simulated, LM1's end
 emulator and the simulator model MegaPad's side (section 9), where LM1's
 chiplet module (`chiplet/` in the lm1 repository) plays LM1's end.
 MegaPad's writes into memory a chiplet lends (sections 3 and 4), accepted
-on 2026-11-19 for the tile engine's `TACC.STORE`, are built at both ends;
-the `LEND` entries of section 8 are not built yet. This is the
+on 2026-11-19 for the tile engine's `TACC.STORE`, are built at both ends,
+and `chiplet.f` implements the `LEND`, `ASK`, Class 3 task execution, and
+Class 4 borrowed tile work protocols of section 8. This is the
 specification of the link between MegaPad and one chiplet: the port's
 identity, its register window, the channels that cross the link, the
 sideband, and the queues in lent memory through which the two chips
@@ -431,18 +432,20 @@ to the control queues.
 |-----------|--------|---------|
 | `CANCEL` | 1 | Abandon the request that has this entry's tag. It has no reply of its own: the request's one reply confirms it, with `CANCELLED`, or with the ordinary result when the work had finished |
 | `OFFER` | 2 | On the control queue from the chiplet: a function the chiplet provides, and what it asks for |
-| `LEND` | 3 | On the control queue from the chiplet: a range of its own memory it lends to MegaPad, or withdraws. Proposed, below |
+| `LEND` | 3 | On the control queue from the chiplet: a range of its own memory it lends to MegaPad, or withdraws (below) |
+| `ASK` | 4 | On the control queue from the chiplet: a request for a function MegaPad serves (below) |
 
-### Offers and grants
+### Offers, asks, and grants
 
-A running chiplet states each function it provides in an `OFFER`. `ARG0`
-holds the function's class in bits 31:0 and its version in bits 63:32,
-`ARG1` holds in bits 31:0 the entries it asks for in each work queue, and
-`OUT_LEN` holds the bytes of working memory it asks for.
+A running chiplet states each function it provides in an `OFFER`, and asks
+for a function MegaPad provides in an `ASK`. Both carry the same request
+fields: `ARG0` holds the function's class in bits 31:0 and its version in
+bits 63:32, `ARG1` holds in bits 31:0 the entries requested in each work
+queue, and `OUT_LEN` holds the bytes of working memory requested.
 
 MegaPad replies on the control queue to the chiplet. A reply with `REFUSED`
-grants nothing. A reply with `OK` names in `IN_ADDR` a grant record, which
-MegaPad has written and lent:
+grants nothing. A reply with `OK` names in `IN_ADDR` a 64-byte grant record,
+which MegaPad has written and lent read-only (`IN_LEN = 64`):
 
 | Offset | Field | Contents |
 |--------|-------|----------|
@@ -452,25 +455,75 @@ MegaPad has written and lent:
 
 MegaPad may grant fewer entries or bytes than were asked, and the record
 states what it granted. A chiplet that later needs more sends another
-`OFFER` for the class, and each grant stands beside the earlier ones. KDOS
-registers a granted function under its class, and software asks for a class
-and is given whichever chiplet provides it. Class 0 is reserved, and class
-numbers are assigned in this section as functions are specified. Class 1 is
-managed data, the first function specified, whose operations and statuses
-are in [managed-data.md](managed-data.md).
+`OFFER` or `ASK` for the class, and each grant stands beside the earlier
+ones. KDOS registers `OFFER` handlers by class (`CHIP-CLASS!`) and `ASK`
+handlers by class (`CHIP-ASK!`), so software requests a class rather than a
+specific chiplet.
+
+Class 0 is reserved. Assigned function classes:
+
+| Class | Constant | Direction | Summary |
+|------:|----------|-----------|---------|
+| 1 | `OBJ-CLASS` | Chiplet `OFFER` | Managed data ([managed-data.md](managed-data.md)) |
+| 2 | `SANDBOX-CLASS` | Chiplet `OFFER` | Sandbox jobs (reserved) |
+| 3 | `TASK-CLASS` | Chiplet `OFFER` | Leviathan task execution, version 1: `LTASK-OP-EVAL-LISP` (`0x100`), `LTASK-OP-EXEC-CODE` (`0x101`), `LTASK-OP-PING` (`0x102`) |
+| 4 | `TILE-CLASS` | Chiplet `ASK` | Borrowed tile work, version 1 ([chiplet-interconnect-plan.md](chiplet-interconnect-plan.md) §7): `TILE-OP-RUN` (`0x100`), statuses `0x100` (`TILE-E-KERNEL`) through `0x103` (`TILE-E-STORE`) |
+
+#### Class 3 (`TASK-CLASS`, version 1)
+
+On `OFFER(class=3, version=1)`, MegaPad grants a work queue pair (default 8
+entries each way, clamped to requested power-of-two entries in `1..64`) and
+read-write working memory (default 16,384 bytes, clamped to `4096..65536`,
+64-byte aligned). Multiple requests may be in flight concurrently, tracked
+by `TAG`.
+
+- `0x100` (`LTASK-OP-EVAL-LISP`): `IN_ADDR`/`IN_LEN` hold ASCII Lisp source
+  in lent working memory; `ARG1` is `n-args` (`0..8`). For `n-args <= 1`,
+  `OUT_ADDR = 0`, `OUT_LEN = 0`, and `ARG0` holds the single tagged argument
+  (or 0 when `n-args = 0`). For `2 <= n-args <= 8`, `ARG0 = 0` and
+  `OUT_ADDR`/`OUT_LEN` hold `n-args` 64-bit tagged words (`8 * n-args`
+  bytes) in lent working memory. Reply carries `status` (`0` OK, `2`
+  CANCELLED, `3` FAILED), `ARG0` = tagged result word (or error code), and
+  `ARG1` = detail.
+- `0x101` (`LTASK-OP-EXEC-CODE`): `IN_ADDR`/`IN_LEN` hold assembled 32-bit
+  LM-1 instruction words in lent working memory; `ARG0`/`ARG1` hold initial
+  `r1`/`r2`. Reply carries `status`, `ARG0` = `r1` (or trap cause), and
+  `ARG1` = detail.
+- `0x102` (`LTASK-OP-PING`): `ARG0` = word `x`; reply carries `OK`,
+  `ARG0` = `x`, and `ARG1` = `0x4C4D3100`.
+
+#### Class 4 (`TILE-CLASS`, version 1)
+
+On `ASK(class=4, version=1)`, MegaPad grants a work queue pair and
+read-write candidate working memory (default 16,384 bytes, clamped to
+`4096..65536`). The chiplet lends result memory for Class 4 via `LEND`
+with write permission before issuing `TILE-OP-RUN` (`0x100`): `IN_ADDR`/
+`IN_LEN` name candidates in the granted working memory, `OUT_ADDR`/`OUT_LEN`
+name the 64-byte-aligned destination inside a write-lent Class 4 range,
+`ARG0` is the registered kernel ID, and `ARG1` is the candidate count.
+MegaPad runs the kernel group by group, stores each 256-byte image into
+`WINDOW + OUT_ADDR + 256 * g` via `TACC-RELAY`, and replies with `OUT_LEN =
+256 * images` and `ARG0 = images`, or with a class status (`0x100`
+`TILE-E-KERNEL`, `0x101` `TILE-E-INPUT`, `0x102` `TILE-E-OUTPUT`, `0x103`
+`TILE-E-STORE`).
 
 ### Ranges a chiplet lends
 
-Proposed and not built, with the ranges of section 3. A chiplet names each
-range it lends to MegaPad in a `LEND`: `IN_ADDR` holds the range's base in
-the chiplet's addresses, `IN_LEN` its length, and `ARG0` its rights in bits
-1:0, [0] read and [1] write, and in bits 63:32 the class of the function
-the range serves. MegaPad replies `OK` once it has recorded the range, and
-KDOS gives the range to software of that class at its address in the
-port's window. A `LEND` with rights of zero for a recorded base withdraws
-the range: MegaPad stops giving it out, replies once its own writes into
-the range have ended, and the chiplet takes the range out of its check
-after that reply.
+A chiplet names each range it lends to MegaPad in a `LEND` (`3`):
+`IN_ADDR` holds the range's 64-byte-aligned base in the chiplet's address
+space, `IN_LEN` its length (a non-zero multiple of 64 bytes when lending),
+and `ARG0` holds `(class << 32) | (rights & 3)` where bit 0 is read and
+bit 1 is write. MegaPad validates alignment, non-zero class, and non-wrap,
+records or updates the range in its per-port/per-class table, and replies
+`OK` (or `REFUSED` if invalid or out of memory). KDOS exposes the latest
+recorded range via `CHIP-LEND-RANGE@` and checks write-lent spans via
+`CHIP-LEND-CHECK?`, addressing the range at `CHIP-WINDOW@ + addr`.
+
+A `LEND` with `rights = 0` withdraws the recorded range matching `IN_ADDR`
+and `class`: MegaPad removes it and replies `OK` once its writes into the
+range have ended (or `REFUSED` if no matching range is recorded), and the
+chiplet removes the range from its check after that reply. Port reset
+clears all recorded lent ranges for that port.
 
 ### Bounded waiting
 
@@ -560,18 +613,17 @@ restores the port with LM1 behind it.
   chiplets, `chiplet.f`, whose general words
   ([chiplet-interconnect-plan.md](chiplet-interconnect-plan.md) §9) write
   the control block, lend memory from a pool of ranges for each port, make
-  queue pairs, serve offers by class, and send requests with a deadline, a
-  cancel when it passes, and a reset of the port when the cancel goes
-  unanswered or a queue breaks, which the port's functions hear of before
-  and after it. LM1's end is the stand-in for LM1's runtime
-  in LM1's chiplet module, which offers managed data and serves it
-  ([managed-data.md](managed-data.md)). The test chiplet built into the
-  extensions still takes its addresses from its boot image rather than
-  from the queues.
-- **Classes.** Each function's class number, operations and statuses are
-  assigned with the function, LM1's with LM1's layer. The managed-data part
-  of that layer is [managed-data.md](managed-data.md), class 1; sandbox
-  jobs and borrowed tile work are still to specify.
+  queue pairs, serve `OFFER`, `LEND`, and `ASK` by class, track chiplet-lent
+  ranges, and send requests with a deadline, a cancel when it passes, and a
+  reset of the port when the cancel goes unanswered or a queue breaks, with
+  chained reset/failure hooks across all active services. Above them,
+  `chiplet.f` implements Class 1 managed data ([managed-data.md](managed-data.md)),
+  Class 3 Leviathan task execution (`LTASK-*`), and Class 4 borrowed tile
+  work (`TILE-SVC-*`). The test chiplet built into the extensions still
+  takes its addresses from its boot image rather than from the queues.
+- **Classes.** Class 1 (managed data), Class 3 (Leviathan task execution),
+  and Class 4 (borrowed tile work) are specified and built in `chiplet.f`.
+  Class 2 (sandbox jobs) remains reserved for Part 9c.
 - **Taking a grant back.** How MegaPad withdraws a function's queues and
   memory from a running chiplet.
 - **A CSR path for small cores.** A port's signal reaches a small core as
@@ -589,11 +641,9 @@ restores the port with LM1 behind it.
   would remove the condition.
 - **IDs above 63.** The 64-bit pending mask covers IDs 0 to 63: the 16
   cores and 48 ports. A die with more ports needs a wider mask.
-- **The rest of MegaPad's writes into a chiplet.** Sections 3 and 4
-  specify them for the tile engine's `TACC.STORE`, and MegaPad's RTL, the
-  emulator and the simulator build them, as LM1's RTL and chiplet module
-  build LM1's end. The `LEND` entries of section 8 are still to build.
-  Reads of memory a chiplet lends, by the cores or the tile engine, are
-  still to specify.
+- **Reads of memory a chiplet lends.** Sections 3, 4, and 8 specify and
+  implement MegaPad's `TACC.STORE` writes into chiplet-lent memory along
+  with the `LEND` control queue entries. Reads of memory a chiplet lends,
+  by the cores or the tile engine, remain to specify.
 - **The physical layer.** The channels are logical; framing them onto UCIe's
   layers waits for the choice of where LM1's memory is placed.

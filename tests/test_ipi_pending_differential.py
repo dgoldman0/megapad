@@ -37,12 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTS = 16
 PORT = PORTS - 1
 PORT_ID = 1 + PORT              # the IDs of the ports follow the one core's
-EXT_SIZE = 0x4000
+EXT_SIZE = 1 << 20
 WINDOW = MMIO_START + 0xE00
 MBOX = MMIO_START + 0x500
-IMAGE = EXT_MEM_BASE
-COMMAND = EXT_MEM_BASE + 0x100
-REPLY = EXT_MEM_BASE + 0x1000
+IMAGE = EXT_MEM_BASE + 0x80000
+COMMAND = IMAGE + 0x100
+REPLY = IMAGE + 0x1000
 BOOT_MAGIC = int.from_bytes(b"TESTBOOT", "little")
 ENABLE, DOORBELL_EN, READY = 1 << 0, 1 << 3, 1 << 2
 EXECUTORS = ("native", "python")
@@ -123,6 +123,7 @@ class _Emulator:
         self.system.attach_test_chiplet(PORT)
         if kdos:
             self.type(_source_lines(ROOT / "kdos.f")
+                      + [b"ENTER-USERLAND"]
                       + _source_lines(ROOT / "chiplet.f"))
 
     def type(self, lines: list[bytes], *, step_limit: int = 600_000_000) -> bytes:
@@ -164,6 +165,7 @@ class _Simulator:
         self.runtime.chiplet_ports.attach_test_chiplet(PORT)
         if kdos:
             self.runtime.evaluate((ROOT / "kdos.f").read_bytes(), source_name="kdos.f")
+            self.runtime.evaluate(b"ENTER-USERLAND\n", source_name="userland")
             self.runtime.evaluate((ROOT / "chiplet.f").read_bytes(),
                                   source_name="chiplet.f")
         self.runtime.drain_uart_output()

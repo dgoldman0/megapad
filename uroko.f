@@ -906,32 +906,51 @@ VARIABLE _UA  0 _UA !
 : _U-NO-SET   ( r h -- ior )        2DROP -1 ;
 : _U-NO-DROP  ( h -- ior )          DROP -1 ;
 : _U-NO-SHAPE ( a u -- sh ior )     2DROP 0 -1 ;
-: _U-NO-HOLD  ( -- hold )           0 ;
-: _U-NO-ENG   ( -- eng cause )      0 0 ;
+: _U-NO-HOLD    ( -- hold )                 0 ;
+: _U-NO-ENG     ( -- eng cause )            0 0 ;
+: _U-NO-LTSUB   ( a u arg n -- tag ior )    2DROP 2DROP 0 -1 ;
+: _U-NO-LTPOLL  ( tag -- res st done? )     DROP 0 0 0 ;
+: _U-NO-LTAWAIT ( tag -- res st )           DROP 0 3 ;
+: _U-NO-DISC    ( tag -- )                  DROP ;
+: _U-NO-EMIT    ( wid -- a u err )          DROP 0 0 UERR-KIND ;
 
-DEFER _U-CJ-READY?  ( -- f: flag )
-DEFER _U-CJ-OPEN    ( -- ior: n )
-DEFER _U-CJ-CLOSE   ( -- )
-DEFER _U-CJ-GET     ( h -- r ior )
-DEFER _U-CJ-HANDLE  ( t id gen -- h ior )
-DEFER _U-CJ-SET     ( r h -- ior )
-DEFER _U-CJ-DROP    ( h -- ior )
-DEFER _U-CJ-POLL    ( -- f: flag )
-DEFER _U-CJ-SHAPE   ( a u -- sh ior )
-DEFER _U-CJ-HOLD@   ( -- hold )
-DEFER _U-CJ-ENGINE  ( -- eng cause )
+DEFER _U-CJ-READY?   ( -- f: flag )
+DEFER _U-CJ-OPEN     ( -- ior: n )
+DEFER _U-CJ-CLOSE    ( -- )
+DEFER _U-CJ-GET      ( h -- r ior )
+DEFER _U-CJ-HANDLE   ( t id gen -- h ior )
+DEFER _U-CJ-SET      ( r h -- ior )
+DEFER _U-CJ-DROP     ( h -- ior )
+DEFER _U-CJ-POLL     ( -- f: flag )
+DEFER _U-CJ-SHAPE    ( a u -- sh ior )
+DEFER _U-CJ-HOLD@    ( -- hold )
+DEFER _U-CJ-ENGINE   ( -- eng cause )
+DEFER _U-LT-READY?   ( -- f: flag )
+DEFER _U-LT-SUB      ( a u arg n -- tag ior )
+DEFER _U-LT-POLL     ( tag -- res st done? )
+DEFER _U-LT-AWAIT    ( tag -- res st )
+DEFER _U-LT-CANCEL   ( tag -- ior )
+DEFER _U-LT-DISC     ( tag -- )
+DEFER _U-EMIT-CLOS-D ( wid -- a u err )
 
-' _U-NO-F     IS _U-CJ-READY?
-' _U-NO-IOR   IS _U-CJ-OPEN
-' _U-NO-CLOSE IS _U-CJ-CLOSE
-' _U-NO-GET   IS _U-CJ-GET
-' _U-NO-HND   IS _U-CJ-HANDLE
-' _U-NO-SET   IS _U-CJ-SET
-' _U-NO-DROP  IS _U-CJ-DROP
-' _U-NO-F     IS _U-CJ-POLL
-' _U-NO-SHAPE IS _U-CJ-SHAPE
-' _U-NO-HOLD  IS _U-CJ-HOLD@
-' _U-NO-ENG   IS _U-CJ-ENGINE
+' _U-NO-F       IS _U-CJ-READY?
+' _U-NO-IOR     IS _U-CJ-OPEN
+' _U-NO-CLOSE   IS _U-CJ-CLOSE
+' _U-NO-GET     IS _U-CJ-GET
+' _U-NO-HND     IS _U-CJ-HANDLE
+' _U-NO-SET     IS _U-CJ-SET
+' _U-NO-DROP    IS _U-CJ-DROP
+' _U-NO-F       IS _U-CJ-POLL
+' _U-NO-SHAPE   IS _U-CJ-SHAPE
+' _U-NO-HOLD    IS _U-CJ-HOLD@
+' _U-NO-ENG     IS _U-CJ-ENGINE
+' _U-NO-F       IS _U-LT-READY?
+' _U-NO-LTSUB   IS _U-LT-SUB
+' _U-NO-LTPOLL  IS _U-LT-POLL
+' _U-NO-LTAWAIT IS _U-LT-AWAIT
+' _U-NO-DROP    IS _U-LT-CANCEL
+' _U-NO-DISC    IS _U-LT-DISC
+' _U-NO-EMIT    IS _U-EMIT-CLOS-D
 
 : _U-BIND-ONE  ( na nu defer-xt -- )
     >R _UA-TEMP _UB _U-COPY-UP31
@@ -954,8 +973,23 @@ DEFER _U-CJ-ENGINE  ( -- eng cause )
     S" OBJ-ENGINE" ['] _U-CJ-ENGINE _U-BIND-ONE
     -1 108 _US! ;
 
+: _U-TRY-BIND-LTASK  ( -- )
+    176 _US@ IF EXIT THEN
+    S" LTASK-READY?" _UA-TEMP _UB _U-COPY-UP31
+    _UA-TEMP _UB FIND 0= IF DROP EXIT THEN
+    ['] _U-LT-READY? >BODY !
+    S" LTASK-SUBMIT-LISP" ['] _U-LT-SUB    _U-BIND-ONE
+    S" LTASK-POLL"        ['] _U-LT-POLL   _U-BIND-ONE
+    S" LTASK-AWAIT"       ['] _U-LT-AWAIT  _U-BIND-ONE
+    S" LTASK-CANCEL"      ['] _U-LT-CANCEL _U-BIND-ONE
+    S" _LT-DISCARD"       ['] _U-LT-DISC   _U-BIND-ONE
+    -1 176 _US! ;
+
 : _U-CHIP-READY?  ( -- flag )
     _U-TRY-BIND-CHIP  108 _US@ IF _U-CJ-READY? ELSE 0 THEN ;
+
+: _U-LTASK-READY?  ( -- flag )
+    _U-TRY-BIND-LTASK  176 _US@ IF _U-LT-READY? 0<> ELSE 0 THEN ;
 
 \ Standalone handle table (_UA-SAH: 128 * 32 B) & runtime spill/frame stacks
 : _U-SA-SLOT  ( idx -- a )        32 * _UA-SAH _UB + ;
@@ -1130,7 +1164,8 @@ DEFER _U-CJ-ENGINE  ( -- eng cause )
     _U-SEED-MANAGED2
     _U-SEED-TILES
     _U-SEED-TASKS
-    _U-TRY-BIND-CHIP ;
+    _U-TRY-BIND-CHIP
+    _U-TRY-BIND-LTASK ;
 
 \ =====================================================================
 \  7. Public EFFECT & UROKO-KIND Words & Base BIOS/KDOS Declarations
@@ -3624,6 +3659,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
     _U-INIT
     136 _US@ IF 137 _US@ 138 _US@ EXIT THEN
     _U-CHIP-READY? IF _U-CJ-ENGINE DROP 1 = ELSE 0 THEN
+    _U-LTASK-READY? OR
     -1 ;
 
 : UROKO-PLACE  ( wid -- engine )
@@ -3646,6 +3682,65 @@ DEFER _U-STEP-DEFER  ( a u -- )
     16 0 ?DO I 1 + _U-TASK-SLOT @ 0= IF I 1 + UNLOOP EXIT THEN LOOP
     16 0 ?DO I 1 + _U-TASK-SLOT @ 1 <> IF I 1 + UNLOOP EXIT THEN LOOP
     UERR-LIMIT _U-FINDING!  0 ;
+
+: _U-REMOTE-UNTAG  ( raw-res slot -- res )
+    DUP 16 + @ 1 -  0 SWAP _UE-OUT1@ 0xFF AND
+    DUP UK-FLAG = IF
+        2DROP DUP 0= SWAP 5 = OR IF 0 ELSE -1 THEN EXIT
+    THEN
+    UK-TAGGED = IF DROP EXIT THEN
+    OVER 1 AND 0= IF DROP 2/ EXIT THEN
+    OVER 7 AND DUP 1 = SWAP 3 = OR IF
+        48 + @ 4 AND 0<> _U-CHIP-READY? AND IF
+            _U-WIN-OPEN 0= IF
+                DUP _U-HMAKE 0= IF NIP ELSE DROP THEN
+                _U-WIN-CLOSE
+            THEN
+        THEN EXIT
+    THEN
+    DROP ;
+
+: _U-REMOTE-FINISH  ( raw-res chip-st slot -- )
+    >R
+    R@ 48 + @ 1 AND 0<> IF
+        R@ 24 + @ _U-HDROP DROP
+        R@ 48 + @ 1 INVERT AND R@ 48 + !
+    THEN
+    DUP 0= IF
+        DROP R@ _U-REMOTE-UNTAG
+        R@ 32 + !  UTX-OK R@ 40 + !  2 R> ! EXIT
+    THEN
+    NIP
+    2 = IF
+        0 R@ 32 + !  UTX-CANCELLED R@ 40 + !  3 R> ! EXIT
+    THEN
+    0 R@ 32 + !  UTX-FAILED R@ 40 + !  2 R> ! ;
+
+: _U-TASK-TRY-LM1  ( slot -- status )
+    DUP 8 + @ UENG-LM1 <> IF DROP 0 EXIT THEN
+    _U-LTASK-READY? 0= IF DROP 0 EXIT THEN
+    DUP 16 + @ _U-EMIT-CLOS-D
+    0<> IF 2DROP DROP 0 EXIT THEN
+    DUP 0= IF 2DROP DROP 0 EXIT THEN
+    2 PICK >R
+    R@ 48 + @ 3 AND 0<> IF
+        _U-WIN-OPEN IF R> DROP 2DROP DROP -1 EXIT THEN
+        R@ 24 + @ _U-HGET
+        _U-WIN-CLOSE
+        IF DROP R> DROP 2DROP DROP -1 EXIT THEN
+    ELSE
+        0 R@ 16 + @ 1 - _UE-IN@ 0xFF AND UK-TAGGED = IF
+            R@ 24 + @
+        ELSE
+            R@ 24 + @ 1 LSHIFT
+        THEN
+    THEN
+    1 _U-LT-SUB
+    IF DROP R> DROP DROP -1 EXIT THEN
+    R@ 56 + !
+    R@ 48 + @ 16 OR R@ 48 + !
+    1 R> !
+    DROP 1 ;
 
 : _U-TASK-NEW  ( arg wid tflags -- tid )
     _U-INIT  >R
@@ -3671,6 +3766,12 @@ DEFER _U-STEP-DEFER  ( a u -- )
     R@ 16 + !
     R@ 24 + !
     0 R@ 32 + !  UTX-OK R@ 40 + !
+    R@ _U-TASK-TRY-LM1
+    DUP 1 = IF DROP R> DROP R> EXIT THEN
+    0< IF
+        R@ 48 + @ 1 AND 0<> IF R@ 24 + @ _U-HDROP DROP THEN
+        0 R> !  R> DROP  UTX-FAILED THROW
+    THEN
     140 _US@ 1 + DUP 140 _US! R@ 56 + !
     1 R> !  R> ;
 
@@ -3704,6 +3805,11 @@ DEFER _U-STEP-DEFER  ( a u -- )
     R@ @ 2 = IF DROP R@ 32 + @ R> 40 + @ EXIT THEN
     R@ @ 3 = IF DROP R> DROP 0 UTX-CANCELLED EXIT THEN
     R@ @ 1 <> IF DROP R> DROP 0 UTX-FAILED EXIT THEN
+    R@ 48 + @ 16 AND 0<> IF
+        DROP R@ 56 + @ _U-LT-AWAIT
+        R@ _U-REMOTE-FINISH
+        R@ 32 + @ R> 40 + @ EXIT
+    THEN
     139 _US@  R@ 56 + @ 139 _US!  >R
     _U-FPUSH
     ['] _U-TASK-RUN CATCH
@@ -3724,6 +3830,17 @@ DEFER _U-STEP-DEFER  ( a u -- )
     _U-INIT
     DUP _U-TASK-VALID? 0= IF DROP EXIT THEN
     _U-TASK-SLOT DUP @ 1 = IF
+        DUP 48 + @ 16 AND 0<> IF
+            DUP 56 + @ _U-LT-CANCEL DROP
+            DUP 48 + @ 1 AND 0<> IF
+                DUP 56 + @ _U-LT-AWAIT 2DROP
+                DUP 24 + @ _U-HDROP DROP
+            ELSE
+                DUP 56 + @ _U-LT-DISC
+            THEN
+            0 OVER 32 + !  UTX-CANCELLED OVER 40 + !  3 SWAP !
+            EXIT
+        THEN
         DUP 48 + @ 1 AND 0<> IF DUP 24 + @ _U-HDROP DROP THEN
         0 OVER 32 + !  UTX-CANCELLED OVER 40 + !  3 SWAP !
     ELSE DROP THEN ;
@@ -3731,7 +3848,14 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : TASK-DONE?  ( tid -- flag )
     _U-INIT
     DUP _U-TASK-VALID? 0= IF DROP -1 EXIT THEN
-    _U-TASK-SLOT @ 1 <> ;
+    _U-TASK-SLOT
+    DUP @ 1 <> IF DROP -1 EXIT THEN
+    DUP 48 + @ 16 AND 0<> IF
+        DUP 56 + @ _U-LT-POLL IF
+            ROT _U-REMOTE-FINISH -1 EXIT
+        THEN 2DROP
+    THEN
+    DROP 0 ;
 
 : UROKO-TASK-ENGINE  ( tid -- engine )
     _U-INIT
@@ -3895,7 +4019,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
     R@ 144 _US@ R> - ;
 
 : _UL-CALL-WORD  ( wid0 -- )
-    DUP _UW-WFL@ UWF-LM1-OK AND 0= IF DROP UERR-KIND _UL-FAIL EXIT THEN
+    DUP _UW-WFL@ UWF-LM1-OK AND 0= OVER _UW-BLEN@ 0= OR IF DROP UERR-KIND _UL-FAIL EXIT THEN
     DUP _UE-NOUT1 1 > IF DROP UERR-KIND _UL-FAIL EXIT THEN
     166 _US!
     166 _US@ _UE-NIN 167 _US!
@@ -4312,6 +4436,8 @@ DEFER _UL-STEP-SLICE-D  ( a u -- )
         153 _US@ IF UNLOOP 0 0 153 _US@ EXIT THEN
     LOOP
     _UA-LOUT _UB  145 _US@  UERR-NONE ;
+
+' UROKO-EMIT-CLOSURE IS _U-EMIT-CLOS-D
 
 : _U-BIND-LATE  ( -- )
     S" UROKO-OWNER!"      _UE-FIND IF _U-BIND-XT ELSE DROP THEN

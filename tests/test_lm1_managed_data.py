@@ -135,7 +135,7 @@ class Emulated(_Machine):
         self.lm1 = lm1_chiplet.attached_model(self.hook_id)
         assert self.lm1 is not None
         self._feed(_source_lines(KDOS))
-        self._feed(_source_lines(CHIPLET) + _DEFINITIONS)
+        self._feed(["ENTER-USERLAND"] + _source_lines(CHIPLET) + _DEFINITIONS)
 
     def _feed(self, lines: list[str], max_steps: int = 2_000_000_000) -> str:
         data = "".join(line + "\n" for line in lines).encode()
@@ -211,6 +211,7 @@ class Hosted(_Machine):
         runtime.rtc.bind_monotonic_clock(monotonic_ns)
         self.runtime = runtime
         runtime.evaluate(KDOS.encode(), source_name="kdos.f")
+        runtime.evaluate(b"ENTER-USERLAND\n", source_name="userland")
         runtime.evaluate(CHIPLET.encode(), source_name="chiplet.f")
         for line in _DEFINITIONS:
             runtime.evaluate(line.encode())
