@@ -1245,6 +1245,37 @@ def test_tasks_static_checking_read_only_and_window_rules() -> None:
     ]
 
 
+def test_task_snapshot_is_passive_and_identifies_each_use_of_a_slot() -> None:
+    out = _check_source(
+        ": IDENTITY ( n: n -- n: n ) ;\n"
+        ": FAILING ( n: n -- n: n ) DROP -77 THROW 0 ;\n",
+        eval_mode=True,
+        extra=[
+            "UROKO-TASK-CLOCK CONSTANT STAMP",
+            ": SNAP UROKO-TASK-INFO DUP IF STAMP - THEN . . . . . DROP ;",
+            "0 SNAP UROKO-TASK-CAPACITY 1+ SNAP",
+            # Placement permits LM-1, but without a chiplet the task is local.
+            "-1 -1 UROKO-MACHINE!",
+            "42 W' IDENTITY TASK DUP SNAP DUP SNAP DUP AWAIT . . SNAP",
+            "5 W' FAILING TASK DUP TASK-CANCEL SNAP",
+            "6 W' FAILING TASK DUP AWAIT 2DROP SNAP",
+            "W' IDENTITY CONSTANT ID-WORD",
+            ": FILL-REST UROKO-TASK-CAPACITY 3 DO I ID-WORD TASK DROP LOOP ;",
+            "FILL-REST 88 W' IDENTITY TASK DUP . SNAP",
+            "UROKO-RESET 1 SNAP UROKO-TASK-CLOCK STAMP - .",
+        ],
+    )
+    assert out == [
+        0, 0, *([0] * 10),
+        1, 0, 1, 0, 8, 1, 0, 1, 0, 8,
+        0, 42, 1, 0, 2, 0, 8,
+        2, -1, 3, 0, 7,
+        3, -1202, 2, 0, 7,
+        1, 17, 0, 1, 0, 8,
+        0, 0, 0, 0, 0, 17,
+    ]
+
+
 def test_one_engine_task_lifetime_escape_refusal_and_promotion() -> None:
     runtime, _ = _shared_checker_runtime()
     runtime.evaluate(

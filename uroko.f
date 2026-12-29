@@ -110,8 +110,11 @@ PROVIDED uroko.f
 179456 CONSTANT _UA-AS      \ rt_astack        64 * 8     =    512
 179968 CONSTANT _UA-HS      \ rt_hstack        64 * 16    =   1024
 180992 CONSTANT _UA-FS      \ rt_fstack        16 * 24    =    384
-181376 CONSTANT _UA-TASKS   \ tasks[16]        16 * 64    =   1024
-182400 CONSTANT _UA-SIZE
+181376 CONSTANT _UA-TASKS
+16 CONSTANT UROKO-TASK-CAPACITY
+72 CONSTANT _U-TASK-BYTES   \ state, engine, word, arg, result, status, flags, tag, serial
+UROKO-TASK-CAPACITY _U-TASK-BYTES * CONSTANT _U-TABLE-BYTES
+_UA-TASKS _U-TABLE-BYTES + CONSTANT _UA-SIZE
 
 VARIABLE _UA  0 _UA !
 
@@ -147,6 +150,7 @@ VARIABLE _UA  0 _UA !
 \ 148 lrstk_sp  149 lctl_sp   150 lsv_sp    151 lex_sp
 \ 152 ltmp_cnt  153 lerr      154 lwid0     155 ldep_cnt
 \ 156..175 lisp lowering scratch
+\ 180 submitted 181 LM-1 submissions 182 last engine 183 issue serial
 
 : _US   ( i -- a )     CELLS _UA @ _UA-STATE + + ;
 : _US@  ( i -- v )     _US @ ;
@@ -3567,7 +3571,7 @@ DEFER _U-STEP-DEFER  ( a u -- )
     0 65 _US!  0 66 _US!  _U-INIT-DEFAULTS
     _UA-SAH _UB 4096 0 FILL
     _UA-RHEAP _UB 4096 0 FILL
-    _UA-TASKS _UB 1024 0 FILL
+    _UA-TASKS _UB _U-TABLE-BYTES 0 FILL
     UROKO-CLEAR-FINDINGS ;
 
 : UROKO-FINDINGS   ( -- n )   4 _US@ ;
@@ -3676,12 +3680,12 @@ DEFER _U-STEP-DEFER  ( a u -- )
     DUP 1 < OVER 2 _US@ > OR IF DROP UERR-TASK-ARG _U-FINDING! UERR-TASK-ARG EXIT THEN
     1 - _U-CHECK-TASK-RO ;
 
-: _U-TASK-SLOT   ( tid -- a )     1 - 64 * _UA-TASKS _UB + ;
-: _U-TASK-VALID? ( tid -- flag )  DUP 1 >= SWAP 16 <= AND ;
+: _U-TASK-SLOT   ( tid -- a )     1 - _U-TASK-BYTES * _UA-TASKS _UB + ;
+: _U-TASK-VALID? ( tid -- flag )  DUP 1 >= SWAP UROKO-TASK-CAPACITY <= AND ;
 
 : _U-TASK-ALLOC  ( -- tid )
-    16 0 ?DO I 1 + _U-TASK-SLOT @ 0= IF I 1 + UNLOOP EXIT THEN LOOP
-    16 0 ?DO I 1 + _U-TASK-SLOT @ 1 <> IF I 1 + UNLOOP EXIT THEN LOOP
+    UROKO-TASK-CAPACITY 0 ?DO I 1 + _U-TASK-SLOT @ 0= IF I 1 + UNLOOP EXIT THEN LOOP
+    UROKO-TASK-CAPACITY 0 ?DO I 1 + _U-TASK-SLOT @ 1 <> IF I 1 + UNLOOP EXIT THEN LOOP
     UERR-LIMIT _U-FINDING!  0 ;
 
 : _U-REMOTE-UNTAG  ( raw-res slot -- res )
@@ -3762,6 +3766,9 @@ DEFER _U-STEP-DEFER  ( a u -- )
     THEN
     \ Stack: ( arg wid tflags tid )
     DUP >R _U-TASK-SLOT >R
+    \ A tag belongs to an engine. A selection needs an identity that also
+    \ survives a change of engine, slot reuse and UROKO-RESET.
+    1 183 _US+ 183 _US@ R@ 64 + !
     R@ 48 + !
     DUP UROKO-PLACE R@ 8 + !
     R@ 16 + !
@@ -3871,6 +3878,23 @@ DEFER _U-STEP-DEFER  ( a u -- )
 : UROKO-TASK-STATS  ( -- total lm1-count last-engine )
     _U-INIT
     180 _US@  181 _US@  182 _US@ ;
+
+\ Reading a snapshot never polls the chiplet or executes a deferred word.
+\ State 1 is pending, 2 returned (see status), 3 cancelled. Serial zero
+\ means absent. The engine reflects actual dispatch even on local fallback.
+\ Copy the borrowed name before the next interpreter operation.
+: UROKO-TASK-CLOCK  ( -- serial ) _U-INIT 183 _US@ ;
+
+: UROKO-TASK-INFO  ( tid -- name-a name-u engine state status serial )
+    _U-INIT
+    DUP _U-TASK-VALID? IF
+        _U-TASK-SLOT DUP @ IF
+            >R R@ 16 + @ 1 - _UE-ENTRY COUNT
+            R@ 48 + @ 16 AND IF UENG-LM1 ELSE UENG-MEGAPAD THEN
+            R@ @ R@ 40 + @ R> 64 + @ EXIT
+        THEN
+    THEN
+    DROP 0 0 0 0 0 0 ;
 
 \ =====================================================================
 \  15. On-Machine Stack-to-LM-1 Lisp S-Expression Lowering
