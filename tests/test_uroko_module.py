@@ -134,6 +134,22 @@ class TestUrokoModule(_KDOSTestBase):
             # 3) Exception-safe _U-SAFE-RUN closes auto-window on stale-handle THROW on real BIOS
             "shown @ _U-HDROP THROW",
             "' READ-SH CATCH 25000 + . _U-WDEP@ 25100 + . _U-HSP@ 25200 + .",
+            # Slice 4 on real BIOS: placement, TASK/AWAIT, UERR-TASK-RO, UTX-ESCAPE, & UROKO-EMIT-LISP
+            "UROKO-CLEAR-FINDINGS",
+            "U: B-TILE ( -- ) TDOTACC ;",
+            "-1 -1 UROKO-MACHINE!",
+            'S" BIOS-SQ" UROKO-WORD? DROP UROKO-PLACE 26000 + .',
+            'S" B-TILE" UROKO-WORD? DROP UROKO-PLACE 26100 + .',
+            "0 -1 UROKO-MACHINE!",
+            'S" BIOS-SQ" UROKO-WORD? DROP UROKO-PLACE 26200 + .',
+            "6 W' BIOS-SQ TASK DUP TASK-DONE? 26300 + . AWAIT 26400 + . 26500 + .",
+            "U: B-MUT ( c: concept -- n: u ) 5 OVER concept.seen! THROW concept.seen ;",
+            'S" B-MUT" UROKO-WORD? DROP UROKO-CHECK-TASK 26600 + .',
+            "10 NEW-C/H SET-SH",
+            "U: B-ESC ( n: u -- n: u ) NEW-C shown ! 1 ;",
+            "33 W' B-ESC TASK AWAIT 28000 + . 26700 + .",
+            "77 W' NEW-C TASK AWAIT 26800 + . DUP _UR-TASK@ 26900 + . concept.seen 27000 + .",
+            'S" BIOS-SQ" UROKO-WORD? DROP UROKO-EMIT-LISP 27100 + . ." <<" TYPE ." >>" CR',
         ]
         output = self._run_volume(lines)
         for printed in (
@@ -163,5 +179,12 @@ class TestUrokoModule(_KDOSTestBase):
             "22208",                    # { 1+ } EXECUTE rejected (UERR-KIND=8)
             "23021", "23100",           # OV50 rejected (UERR-LIMIT=21), not compiled
             "23897", "25100", "25200",  # -1103+25000=23897, _U-WDEP@=0, _U-HSP@=0
+            "26001", "26100", "26200",  # BIOS-SQ->LM1(1), B-TILE->MEGAPAD(0), 1-eng BIOS-SQ->MEGAPAD(0)
+            "26300", "26400", "26536",  # TASK pending(0), AWAIT status=0, res=36
+            "26622",                    # UROKO-CHECK-TASK on B-MUT = UERR-TASK-RO (22)
+            "26799", "26700",           # -1201+28000=26799 (UTX-ESCAPE), res=0
+            "26800", "26900", "27077",  # NEW-C task -> UTX-OK(0), promoted task_id=0, seen=77
+            "27100",                    # UROKO-EMIT-LISP err=0
         ):
             self.assertRegex(output, rf"(?<![\d-]){printed}(?!\d)")
+        self.assertIn("<<(defun bios-sq (p0) (* p0 p0))>>", output)

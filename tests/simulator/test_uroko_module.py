@@ -99,7 +99,7 @@ def _check_source(source: str, *, eval_mode: bool = False, extra: list[str] | No
     driver = "UROKO-EVAL" if eval_mode else "UROKO-CHECK"
     mark = len(runtime.uart_output)
     runtime.evaluate(
-        f"_TSRC {len(data)} {driver} . UROKO-LAST-ERR .\n".encode(),
+        f"_TSRC {len(data)} {driver} . UROKO-LAST-ERR . CR\n".encode(),
         source_name="case",
     )
     if extra:
@@ -332,12 +332,12 @@ def test_word_registry_flags_xt_and_body_inference() -> None:
         "256 "          # OBJ-CLOSE: UWF-CLOSES-WIN(256)
         "9 "            # OBJ-POLL: UWF-NEEDS-WIN(1)|UWF-MAY-POLL(8)
         "6 "            # OBJ-OWNER-RELEASE: UWF-OUTSIDE-WIN(2)|UWF-MAY-WAIT(4)
-        "17 "           # OBJ@: UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)
+        "2065 "         # OBJ@: UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)|UWF-USES-OBJ(2048)
         "-1 2 3 "       # OBJ>SPAN: 3 in (ref + span), 2 out (u + ior)
         "0 0 "          # NO-SUCH missing
         "0"             # zero findings
     )
-    # Bottom-up UWF-NEEDS-WIN and UWF-MAY-POLL inference (checker mode)
+    # Bottom-up UWF-NEEDS-WIN, UWF-MAY-POLL, and UWF-USES-OBJ inference (checker mode)
     assert _check_source(
         ": NEED-WIN ( r: ref -- n: u ) OBJ-LENGTH DROP ;\n"
         ": POLL-HELPER ( -- ) OBJ-POLL DROP ;\n"
@@ -347,7 +347,7 @@ def test_word_registry_flags_xt_and_body_inference() -> None:
             'S" POLL-HELPER" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
             'S" SELF-WIN" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
         ],
-    ) == [0, 0, 17, 9, 0]
+    ) == [0, 0, 2065, 9, 2048]
 
 
 def test_static_quotations_and_call() -> None:
@@ -546,7 +546,7 @@ def test_record_declarations_and_study_concept_map_sketch() -> None:
     assert " ".join(output.split()) == (
         "-1 1 2 "           # concept: found, 1 raw, 2 tagged
         "-1 3 1 "           # slice:   found, 3 raw (span=2 + off=1), 1 tagged
-        "81 "               # UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)|UWF-RECORD-OP(64)
+        "2129 "             # UWF-NEEDS-WIN(1)|UWF-LM1-OK(16)|UWF-RECORD-OP(64)|UWF-USES-OBJ(2048)
         "0 111 222 42 "     # MAKE-concept & readers
         "0 99 "             # concept.seen! & updated reader
         "0 -1 "             # >concept succeeds on concept
@@ -576,7 +576,7 @@ def test_record_declarations_and_study_concept_map_sketch() -> None:
             'S" TITLE-H" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
             'S" GET-LINKS" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
         ],
-    ) == [0, 0, 1, 0, 17]  # TITLE=NEEDS-WIN(1), TITLE-H=0, GET-LINKS=NEEDS-WIN|LM1-OK(17)
+    ) == [0, 0, 2049, 2048, 2065]  # TITLE=NEEDS-WIN|OBJ, TITLE-H=OBJ, GET-LINKS=NEEDS-WIN|LM1|OBJ
 
     # Rule 7 & field type mismatches on RECORD words
     assert _check_source(
@@ -676,7 +676,7 @@ def test_dual_abi_handle_wrappers_and_exception_safety() -> None:
         0, 0,
         6, 0, 0, 0,   # TOS-first: auto_wrappers=6, auto_handles=0, auto_polls=0, auto_wins=0
         -1,           # UROKO-WORD-XTH(NEW-C) == UROKO-WORD-XT(NEW-C/H)
-        0,            # BUMP-SEEN/H flags: UWF-NEEDS-WIN=0, UWF-LM1-OK=0
+        2048,         # BUMP-SEEN/H flags: UWF-USES-OBJ(2048), UWF-NEEDS-WIN=0, UWF-LM1-OK=0
         0,            # PLAIN-SQ has no /H wrapper
         43,           # 42 bumped to 43
         43,           # LINK-TWO copied 43 into second concept's seen
@@ -739,9 +739,9 @@ def test_managed_variable_auto_window_and_wait_splitting() -> None:
     assert out == [
         0, 0,
         2, 2, 0, 7,   # TOS-first: wrappers, handles, polls, wins
-        0,            # SET-SHOWN owns its own window (UWF-NEEDS-WIN=0)
-        0,            # READ-SHOWN owns its own window
-        4,            # KEEP-REF-WAIT has UWF-MAY-WAIT (4), UWF-NEEDS-WIN=0
+        2048,         # SET-SHOWN owns its own window (UWF-NEEDS-WIN=0, UWF-USES-OBJ=2048)
+        2048,         # READ-SHOWN owns its own window (UWF-USES-OBJ=2048)
+        2052,         # KEEP-REF-WAIT has UWF-MAY-WAIT(4)|UWF-USES-OBJ(2048), UWF-NEEDS-WIN=0
         20, 30,       # READ-SHOWN before and after re-pointing
         30, 30,       # SHOW-AND-PAUSE
         31, 0,        # KEEP-REF-WAIT bumped 30->31 across 1 MS, window closed (0)
@@ -800,7 +800,7 @@ def test_auto_poll_unbounded_loops_and_raw_check_strictness() -> None:
     assert out == [
         0, 0,
         3, 2, 1, 0,   # TOS-first: wrappers=3, handles=2, polls=1, wins=0
-        25,           # WALK-SUM: UWF-NEEDS-WIN(1)|UWF-MAY-POLL(8)|UWF-LM1-OK(16)
+        2073,         # WALK-SUM: UWF-NEEDS-WIN(1)|UWF-MAY-POLL(8)|UWF-LM1-OK(16)|UWF-USES-OBJ(2048)
         35,           # 7 * 5 = 35 with 2 live simulated polls
         7, 28,        # CALL-WALK/H: b=7 (TOS), a=28 (NOS) with simulated poll
         0,            # window cleanly closed
@@ -1029,3 +1029,345 @@ def test_xt_vs_word_strict_separation_and_wtick() -> None:
         ],
     )
     assert out == [0, 0, 42, 42, 12, 22, 15, 7, 10, 102, 102]
+
+
+def _check_source_raw(source: str, *, eval_mode: bool = False, extra: list[str] | None = None) -> str:
+    """Pass SOURCE into UROKO-CHECK or UROKO-EVAL and return raw UART text."""
+    data = source.encode("utf-8")
+    runtime, buf_addr = _shared_checker_runtime()
+    runtime.evaluate(b"UROKO-RESET UROKO-STRICT-OFF\n", source_name="reset")
+    runtime.memory.write_bytes(buf_addr, data)
+    driver = "UROKO-EVAL" if eval_mode else "UROKO-CHECK"
+    mark = len(runtime.uart_output)
+    runtime.evaluate(
+        f"_TSRC {len(data)} {driver} . UROKO-LAST-ERR . CR\n".encode(),
+        source_name="case",
+    )
+    if extra:
+        for line in extra:
+            runtime.evaluate((line + "\n").encode(), source_name="extra")
+    assert runtime.main_context.returns.snapshot() == ()
+    return bytes(runtime.uart_output[mark:]).decode("latin-1")
+
+
+def test_machine_description_tile_kind_and_placement() -> None:
+    # 1) Machine description defaults, overrides, and reset
+    out = _check_source(
+        "",
+        extra=[
+            "UROKO-MACHINE@ . .",
+            "-1 -1 UROKO-MACHINE! UROKO-MACHINE@ . .",
+            "0 0 UROKO-MACHINE! UROKO-MACHINE@ . .",
+            "UROKO-RESET UROKO-MACHINE@ . .",
+            'S" tiles" UROKO-KIND? . .',
+            "UK-TILES UK-ADDR UROKO-REFINES? .",
+        ],
+    )
+    assert out == [
+        0, 0,
+        -1, 0,    # default: has-tiles=-1 (TOS), has-lm1=0
+        -1, -1,   # override: both true
+        0, 0,     # override: both false
+        -1, 0,    # reset restores default
+        -1, 19,   # tiles found, UK-TILES = 19
+        -1,       # UK-TILES refines UK-ADDR
+    ]
+
+    # 2) `tiles` kind parses as 2-cell span subtype refining `span`
+    tile_src = (
+        ": USE-SPAN ( s: span -- ) 2DROP ;\n"
+        ": USE-TILES ( row: tiles -- ) USE-SPAN ;\n"
+        ": SCORE-TILES ( a: tiles  b: tiles -- acc: n ) TILE-DOT ;\n"
+        ": RAW-TDOT ( -- ) TDOTACC ;\n"
+    )
+    assert _check_source(
+        tile_src,
+        extra=[
+            'S" USE-TILES" UROKO-EFFECT? . . .',
+            'S" SCORE-TILES" UROKO-EFFECT? . . .',
+            'S" SCORE-TILES" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+            'S" RAW-TDOT" UROKO-WORD? DROP UROKO-WORD-FLAGS .',
+        ],
+    ) == [
+        0, 0,
+        -1, 0, 2,      # USE-TILES: 2 in (addr+len), 0 out
+        -1, 1, 4,      # SCORE-TILES: 4 in (2 tiles spans), 1 out
+        1024,          # UWF-USES-TILES (1024), UWF-LM1-OK cleared
+        1024,          # UWF-USES-TILES (1024), UWF-LM1-OK cleared
+    ]
+    # Passing plain `span` where `tiles` is required fails with UERR-KIND (8)
+    assert _check_source(
+        ": NEED-T ( row: tiles -- ) 2DROP ;\n"
+        ": BAD-SPAN ( s: span -- ) NEED-T ;\n"
+    ) == [1, 8]
+    # Splitting two `tiles` spans fails with UERR-SPAN (13)
+    assert _check_source(
+        ": NEED-T ( row: tiles -- ) 2DROP ;\n"
+        ": BAD-MIX ( a: tiles  b: tiles -- ) NIP NIP NEED-T ;\n"
+    ) == [1, 13]
+
+    # 3) Placement engine: 1-engine vs 2-engine placement rules
+    place_src = (
+        "RECORD concept ( name: string  seen: u )\n"
+        ": PURE-SQ ( n: n -- n: n ) DUP * ;\n"
+        ": REC-SEEN ( c: concept -- n: u ) concept.seen ;\n"
+        ": TILE-KERN ( a: tiles  b: tiles -- acc: n ) TILE-DOT ;\n"
+        ": IO-WORD ( n: n -- ) . ;\n"
+        ": WAIT-WORD ( -- ) YIELD ;\n"
+    )
+    out = _check_source(
+        place_src,
+        extra=[
+            # 1-engine default (has-lm1=0): EVERYTHING placed on UENG-MEGAPAD (0)
+            'S" PURE-SQ" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" REC-SEEN" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" TILE-KERN" UROKO-WORD? DROP UROKO-PLACE .',
+            # 2-engine machine (has-lm1=-1, has-tiles=-1):
+            "-1 -1 UROKO-MACHINE!",
+            'S" PURE-SQ" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" REC-SEEN" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" TILE-KERN" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" IO-WORD" UROKO-WORD? DROP UROKO-PLACE .',
+            'S" WAIT-WORD" UROKO-WORD? DROP UROKO-PLACE .',
+            "0 UROKO-PLACE .",
+        ],
+    )
+    assert out == [
+        0, 0,
+        0, 0, 0,             # 1-engine: all UENG-MEGAPAD
+        1, 1, 0, 0, 0, 0,    # 2-engine: PURE-SQ & REC-SEEN -> UENG-LM1(1), tile/IO/wait/invalid -> UENG-MEGAPAD(0)
+    ]
+
+
+def test_tasks_static_checking_read_only_and_window_rules() -> None:
+    # 1) Static argument and kind validation for TASK / AWAIT
+    base = (
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        ": SQ ( n: n -- n: n ) DUP * ;\n"
+        ": ADD2 ( a: n  b: n -- c: n ) + ;\n"
+        ": READ-C ( c: concept -- n: u ) concept.seen 1+ ;\n"
+        ": MUT-C ( c: concept -- n: u ) 99 OVER concept.seen! THROW concept.seen ;\n"
+        ": BUMP-HELPER ( c: concept -- ) DUP concept.seen 1+ SWAP concept.seen! THROW ;\n"
+        ": MUT-VIA-HELPER ( c: concept -- n: u ) DUP BUMP-HELPER concept.seen ;\n"
+        ": MUT-CHILD ( c: concept -- n: u )\n"
+        "  concept.links OBJ-CAR THROW >concept THROW\n"
+        "  77 OVER concept.seen! THROW concept.seen ;\n"
+        ": MUT-ADDR ( a: addr -- n: n ) 1 OVER ! DROP 0 ;\n"
+    )
+    # Reject raw ['] FOO, [: ... ;], non-word, wrong-arity word, and arg-kind mismatch -> UERR-TASK-ARG (23)
+    assert _check_source(
+        ": SQ ( n: n -- n: n ) DUP * ;\n: B1 ( n: n -- t: task ) ['] SQ TASK ;\n",
+        eval_mode=True,
+        extra=["[DEFINED] B1 ."],
+    ) == [1, 23, 0]
+    assert _check_source(base + ": B2 ( n: n -- t: task ) [: DUP * ;] TASK ;\n") == [1, 23]
+    assert _check_source(base + ": B3 ( n: n -- t: task ) 5 TASK ;\n") == [1, 23]
+    assert _check_source(base + ": B4 ( n: n -- t: task ) W' ADD2 TASK ;\n") == [1, 23]
+    assert _check_source(base + ": B5 ( a: addr -- t: task ) W' SQ TASK ;\n") == [1, 23]
+
+    # Raw UROKO-CHECK rejects passing a raw ref directly to TASK -> UERR-STORE-REF (12)
+    assert _check_source(base + ": B6 ( c: concept -- t: task ) W' READ-C TASK ;\n", eval_mode=False) == [1, 12]
+    # Passing a handle(concept) to TASK with a read-only concept word succeeds!
+    assert _check_source(base + ": OK-H ( h: handle( concept ) -- t: task ) W' READ-C TASK ;\n", eval_mode=False) == [0, 0]
+    # AWAIT inside a raw manual window -> UERR-WAIT-IN-WIN (18)
+    assert _check_source(
+        base + ": B7 ( t: task -- r st: n ) OBJ-OPEN DROP AWAIT OBJ-CLOSE ;\n",
+        eval_mode=False,
+    ) == [1, 18]
+
+    # Rule 2 static read-only input checks -> UERR-TASK-RO (22)
+    assert _check_source(base + ": R1 ( h: handle( concept ) -- t: task ) W' MUT-C TASK ;\n") == [1, 22]
+    assert _check_source(base + ": R2 ( h: handle( concept ) -- t: task ) W' MUT-VIA-HELPER TASK ;\n") == [1, 22]
+    assert _check_source(base + ": R3 ( h: handle( concept ) -- t: task ) W' MUT-CHILD TASK ;\n") == [1, 22]
+    assert _check_source(
+        base + ": R4 ( h: handle( concept ) -- t: task ) { DUP concept.seen 1+ SWAP concept.seen! DROP 0 } TASK ;\n"
+    ) == [1, 22]
+    assert _check_source(base + ": R5 ( a: addr -- t: task ) W' MUT-ADDR TASK ;\n") == [1, 22]
+    # Direct UROKO-CHECK-TASK API on read-only vs mutating words
+    assert _check_source(
+        base,
+        extra=[
+            'S" READ-C" UROKO-WORD? DROP UROKO-CHECK-TASK .',
+            'S" MUT-C" UROKO-WORD? DROP UROKO-CHECK-TASK .',
+            'S" MUT-CHILD" UROKO-WORD? DROP UROKO-CHECK-TASK .',
+            'S" MUT-VIA-HELPER" UROKO-WORD? DROP UROKO-CHECK-TASK .',
+            'S" MUT-ADDR" UROKO-WORD? DROP UROKO-CHECK-TASK .',
+        ],
+    ) == [0, 0, 0, 22, 22, 22, 22]
+
+    # 2) Runtime TASK / AWAIT / TASK-CANCEL / TASK-DONE? / UROKO-TASK-ENGINE + U: auto-window wait-split
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(b": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;\n", source_name="mock")
+    rt_src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  links: list( concept )  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        "VARIABLE near  ( holds: task )\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": SQ ( n: n -- n: n ) DUP * ;\n"
+        ": BOOM ( n: n -- n: n ) DROP -77 THROW 0 ;\n"
+        ": GET-SEEN ( c: concept -- n: u ) concept.seen ;\n"
+        ": ASK ( -- ) shown @ { GET-SEEN } TASK near ! ;\n"
+        ": READ-AND-AWAIT ( n: n -- a: u  b: n )\n"
+        "  shown @ SWAP W' SQ TASK AWAIT THROW SWAP concept.seen SWAP ;\n"
+    )
+    out = _check_source(
+        rt_src,
+        eval_mode=True,
+        extra=[
+            # 1-engine task execution, TASK-DONE?, UROKO-TASK-ENGINE
+            "7 W' SQ TASK DUP TASK-DONE? . DUP UROKO-TASK-ENGINE . DUP AWAIT . . TASK-DONE? .",
+            # 2-engine placement recorded on task
+            "-1 -1 UROKO-MACHINE!",
+            "9 W' SQ TASK DUP UROKO-TASK-ENGINE . AWAIT . .",
+            # Cancellation returns ( 0 UTX-CANCELLED ) without running body
+            "5 W' BOOM TASK DUP TASK-CANCEL DUP TASK-DONE? . AWAIT . .",
+            # Exception inside task returns ( 0 UTX-FAILED ) without throwing across AWAIT
+            "5 W' BOOM TASK AWAIT . .",
+            # Study Concept Map `shown @ { GET-SEEN } TASK near !` + `near @ AWAIT`
+            "0 -1 UROKO-MACHINE!",
+            "42 NEW-C/H _U-WIN-OPEN DROP _U-HGET THROW shown _U-MVAR! THROW _U-WIN-CLOSE",
+            "ASK near @ DUP TASK-DONE? . AWAIT . .",
+            # U: auto-windowed word wait-splits cleanly around AWAIT while holding live ref
+            "6 READ-AND-AWAIT . .",
+            "_U-WDEP@ . _U-HSP@ .",
+        ],
+    )
+    assert out == [
+        0, 0,
+        0, 0, 0, 49, -1,    # pending=0, eng=MEGAPAD(0), status=UTX-OK(0), res=49, done=-1
+        1, 0, 81,           # eng=LM1(1), status=0, res=81
+        -1, -1, 0,          # cancelled done=-1, status=UTX-CANCELLED(-1), res=0
+        -1202, 0,           # BOOM -> status=UTX-FAILED(-1202), res=0 (no throw!)
+        0, 0, 42,           # ASK -> pending=0, AWAIT status=0, res=42
+        36, 42,             # READ-AND-AWAIT: b=36 (TOS), a=42 (NOS)
+        0, 0,               # window depth & spill stack cleanly 0
+    ]
+
+
+def test_one_engine_task_lifetime_escape_refusal_and_promotion() -> None:
+    runtime, _ = _shared_checker_runtime()
+    runtime.evaluate(
+        b": MOCK-STR 111 ; : OBJ-NIL 0 ; : OBJ-GET _U-HGET ;\n"
+        b": _SA-COUNT ( -- n ) 0 128 0 DO I _U-SA-SLOT 16 + @ 0<> IF 1+ THEN LOOP ;\n",
+        source_name="mock",
+    )
+    src = (
+        "EFFECT MOCK-STR ( -- s: string )\n"
+        "RECORD concept ( name: string  peer: tagged  seen: u )\n"
+        "VARIABLE shown ( holds: concept )\n"
+        ": NEW-C ( n: u -- c: concept ) MOCK-STR OBJ-NIL ROT MAKE-concept THROW ;\n"
+        ": SET-SHOWN ( h: handle( concept ) -- ) OBJ-GET THROW shown ! ;\n"
+        ": SHOW-SEEN ( -- n: u ) shown @ concept.seen ;\n"
+        ": ESCAPE-VAR ( n: u -- n: u ) NEW-C shown ! 1 ;\n"
+        ": ESCAPE-OUTER ( n: u -- n: u )\n"
+        "  NEW-C shown @ concept.peer! THROW 1 ;\n"
+        ": MAKE-LOCAL ( n: u -- c: concept ) NEW-C ;\n"
+        ": LINK-LOCAL ( n: u -- c: concept )\n"
+        "  DUP 1+ NEW-C SWAP NEW-C TUCK concept.peer! THROW ;\n"
+        ": RUN-MAKE ( n: u -- v: u ) { MAKE-LOCAL } TASK AWAIT THROW concept.seen ;\n"
+    )
+    out = _check_source(
+        src,
+        eval_mode=True,
+        extra=[
+            "10 NEW-C/H SET-SHOWN",
+            "_SA-COUNT",
+            # 1) Task storing local concept into global `shown` -> UTX-ESCAPE (-1201), `shown` unchanged!
+            "55 W' ESCAPE-VAR TASK AWAIT . .",
+            "SHOW-SEEN .",
+            # 2) Task storing local concept into outer concept's field -> UTX-ESCAPE (-1201), outer peer unchanged!
+            "66 W' ESCAPE-OUTER TASK AWAIT . .",
+            "_U-WIN-OPEN DROP shown @ _U-HGET THROW concept.peer . _U-WIN-CLOSE",
+            # 3) Task returning its newly created concept promotes it to caller scope (task_id = 0, UTX-OK = 0)!
+            "77 W' MAKE-LOCAL TASK AWAIT . DUP _UR-TASK@ . concept.seen .",
+            # 4) Task linking two local concepts together succeeds and promotes returned root!
+            "88 W' LINK-LOCAL TASK AWAIT . DUP _UR-TASK@ . DUP concept.seen . concept.peer concept.seen .",
+            # 5) Auto-windowed caller using { MAKE-LOCAL } TASK AWAIT THROW concept.seen
+            "99 RUN-MAKE .",
+            # 6) Zero leaked handles or open windows across all task runs
+            "_SA-COUNT = . _U-WDEP@ . _U-HSP@ .",
+        ],
+    )
+    assert out == [
+        0, 0,
+        -1201, 0,           # ESCAPE-VAR -> UTX-ESCAPE(-1201), res=0
+        10,                 # shown still holds original concept (seen=10)
+        -1201, 0,           # ESCAPE-OUTER -> UTX-ESCAPE(-1201), res=0
+        0,                  # outer concept.links still OBJ-NIL (0)
+        0, 0, 77,           # MAKE-LOCAL -> UTX-OK(0), promoted task_id=0, seen=77
+        0, 0, 88, 89,       # LINK-LOCAL -> UTX-OK(0), promoted task_id=0, root seen=88, child seen=89
+        99,                 # RUN-MAKE auto-windowed AWAIT result
+        -1, 0, 0,           # 0 leaked standalone handles, window depth=0, spill stack=0
+    ]
+
+    # Fail-closed 16-entry task table: 17th concurrent pending task fails with UERR-LIMIT (21)
+    cap_out = _check_source(
+        ": ID ( n: n -- n: n ) ;\n"
+        ": FILL16 ( -- ) 16 0 DO I W' ID TASK DROP LOOP ;\n",
+        eval_mode=True,
+        extra=[
+            "FILL16",
+            "UROKO-CLEAR-FINDINGS",
+            "99 W' ID ' TASK CATCH . 2DROP UROKO-LAST-ERR .",
+            # Cancel task 1 -> slot becomes reclaimable and spawning succeeds again!
+            "1 TASK-CANCEL  100 W' ID TASK AWAIT . .",
+        ],
+    )
+    assert cap_out == [0, 0, -1202, 21, 0, 100]
+
+
+def test_uroko_emit_lisp_lowering() -> None:
+    src = (
+        ": SQ ( n: n -- n: n ) DUP * ;\n"
+        ": INC-SQ ( n: n -- n: n ) 1+ DUP * ;\n"
+        ": CLAMP-POS ( n: n -- n: n ) DUP 0< IF DROP 0 ELSE THEN ;\n"
+        ": ABS-NOELSE ( n: n -- n: n ) DUP 0< IF NEGATE THEN ;\n"
+        ": FACT ( n: n -- n: n ) DUP 1 <= IF DROP 1 ELSE DUP 1- RECURSE * THEN ;\n"
+        ": FACT-EXIT ( n: n -- n: n ) DUP 1 <= IF DROP 1 EXIT THEN DUP 1- RECURSE * ;\n"
+        ": FIB ( n: n -- n: n ) DUP 2 < IF ELSE DUP 1- RECURSE SWAP 2 - RECURSE + THEN ;\n"
+        ": SUM-PAIR ( a: n  b: n -- s: n )\n"
+        "  SWAP INT>OBJ THROW SWAP INT>OBJ THROW\n"
+        "  OBJ-CONS THROW\n"
+        "  DUP OBJ-CAR THROW OBJ>INT THROW\n"
+        "  SWAP OBJ-CDR THROW OBJ>INT THROW + ;\n"
+        ": COMPOSE-SQ ( n: n -- n: n ) W' SQ CALL ;\n"
+        ": QUOT-SQ ( n: n -- n: n ) { DUP * } CALL ;\n"
+        ": NOT-LM1 ( n: n -- ) . ;\n"
+        ": TILE-W ( a: tiles  b: tiles -- acc: n ) TILE-DOT ;\n"
+    )
+    raw = _check_source_raw(
+        src,
+        extra=[
+            'S" SQ" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" INC-SQ" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" CLAMP-POS" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" ABS-NOELSE" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" FACT" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" FACT-EXIT" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" FIB" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" SUM-PAIR" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" COMPOSE-SQ" UROKO-WORD? DROP UROKO-EMIT-CLOSURE . TYPE CR',
+            'S" QUOT-SQ" UROKO-WORD? DROP UROKO-EMIT-LISP . TYPE CR',
+            'S" NOT-LM1" UROKO-WORD? DROP UROKO-EMIT-LISP . . . CR',
+            'S" TILE-W" UROKO-WORD? DROP UROKO-EMIT-LISP . . . CR',
+            '0 UROKO-EMIT-LISP . . . CR',
+        ],
+    )
+    lines = [ln.strip() for ln in raw.strip().splitlines() if ln.strip()]
+    assert lines[0] == "0 0"
+    assert lines[1] == "0 (defun sq (p0) (* p0 p0))"
+    assert lines[2] == "0 (defun inc-sq (p0) (let* ((v0 (+ p0 1))) (* v0 v0)))"
+    assert lines[3] == "0 (defun clamp-pos (p0) (if (< p0 0) 0 p0))"
+    assert lines[4] == "0 (defun abs-noelse (p0) (if (< p0 0) (- 0 p0) p0))"
+    assert lines[5] == "0 (defun fact (p0) (if (<= p0 1) 1 (* p0 (fact (- p0 1)))))"
+    assert lines[6] == "0 (defun fact-exit (p0) (if (<= p0 1) 1 (* p0 (fact-exit (- p0 1)))))"
+    assert lines[7] == "0 (defun fib (p0) (if (< p0 2) p0 (+ (fib (- p0 1)) (fib (- p0 2)))))"
+    assert lines[8] == "0 (defun sum-pair (p0 p1) (let* ((v0 (cons p0 p1))) (+ (car v0) (cdr v0))))"
+    assert lines[9] == "0 (defun sq (p0) (* p0 p0))"
+    assert lines[10] == "(defun compose-sq (p0) (sq p0))"
+    assert lines[11] == "0 (defun quot-sq (p0) (* p0 p0))"
+    # Non-LM1 words & invalid wid rejected cleanly with UERR-KIND (8), len=0, addr=0
+    assert lines[12] == "8 0 0"
+    assert lines[13] == "8 0 0"
+    assert lines[14] == "8 0 0"
