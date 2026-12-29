@@ -871,7 +871,7 @@ VARIABLE _CHIP-ASKS   0 _CHIP-ASKS !
 
 \ A pair the core it names serves along with the port's control queues.
 : CHIP-SERVE-PAIR  ( pair -- ior )
-    16 _CHIP-PRIVATE ?DUP IF NIP EXIT THEN
+    16 _CHIP-PRIVATE ?DUP IF NIP NIP EXIT THEN
     TUCK 8 + !
     DUP 8 + @ P.PORT P@ PS.SERVED PS' DUP @ 2 PICK ! !
     0 ;
@@ -2501,10 +2501,378 @@ VARIABLE _SD
 : OBJ-MEMORY  ( -- u )   _OBJ-PORT @ 0< IF 0 EXIT THEN _OBJ-OWNER _OBJ-PORT @ CHIP-LENT-BYTES ;
 
 \ =====================================================================
-\  Leviathan task execution (class 3, version 1)
+\  Sandbox execution (class 2, version 1; docs/chiplet-link.md s8)
 \ =====================================================================
 
 2 CONSTANT SANDBOX-CLASS
+4 CONSTANT _SBOX-OWNER
+
+0x100 CONSTANT LSBOX-OP-RUN
+
+8 CONSTANT _LS-MAX
+10 CELLS CONSTANT _LS-SLOT-SZ
+0 CONSTANT LS.STATE     \ 0 free, 1 pending, 2 done, 3 cancelling
+1 CONSTANT LS.TAG
+2 CONSTANT LS.REQ-OFF
+3 CONSTANT LS.REQ-SZ
+4 CONSTANT LS.OUT-OFF
+5 CONSTANT LS.OUT-SZ
+6 CONSTANT LS.OUT-LEN
+7 CONSTANT LS.CLASS
+8 CONSTANT LS.DETAIL
+9 CONSTANT LS.STATUS
+
+VARIABLE _LS-READY      FALSE _LS-READY !
+VARIABLE _LS-PORT       -1 _LS-PORT !
+VARIABLE _LS-PAIR       0 _LS-PAIR !
+VARIABLE _LS-MEM        0 _LS-MEM !
+VARIABLE _LS-MEM-LEN    0 _LS-MEM-LEN !
+VARIABLE _LS-GRANT-REC  0 _LS-GRANT-REC !
+VARIABLE _LS-NEXT-TAG   0 _LS-NEXT-TAG !
+
+CREATE _LS-SLOTS  _LS-MAX _LS-SLOT-SZ * ALLOT
+_LS-SLOTS _LS-MAX _LS-SLOT-SZ * 0 FILL
+: _LS-SLOT  ( i -- addr )   _LS-SLOT-SZ * _LS-SLOTS + ;
+: LS@  ( slot field -- x )   CELLS + @ ;
+: LS!  ( x slot field -- )   CELLS + ! ;
+
+: LSBOX-READY?  ( -- flag )
+    _LS-READY @ 0<> DUP IF DROP _LS-PORT @ CHIP-UP? THEN ;
+
+: LSBOX-MEM  ( -- addr len )
+    LSBOX-READY? IF _LS-MEM @ _LS-MEM-LEN @ ELSE 0 0 THEN ;
+
+\ Find slot matching TAG (state != 0), or 0.  Caller holds CHIP-LOCK.
+: _LS-FIND  ( tag -- slot | 0 )
+    DUP 0= IF EXIT THEN
+    _LS-MAX 0 ?DO
+        I _LS-SLOT DUP LS.STATE LS@ IF
+            DUP LS.TAG LS@ 2 PICK = IF NIP UNLOOP EXIT THEN
+        THEN DROP
+    LOOP DROP 0 ;
+
+\ Whether [q0, q1) overlaps [s0, s0 + slen) when slen != 0.
+: _LS-SPAN-HIT?  ( q0 q1 s0 slen -- flag )
+    DUP 0= IF 2DROP 2DROP FALSE EXIT THEN
+    OVER +
+    3 PICK SWAP U< -ROT SWAP U< AND NIP ;
+
+\ Whether [q0, q1) overlaps either reserved slice of SLOT.
+: _LS-SLOT-MEETS?  ( q0 q1 slot -- flag )
+    DUP LS.STATE LS@ 0= IF DROP 2DROP FALSE EXIT THEN
+    >R
+    2DUP R@ LS.REQ-OFF LS@ R@ LS.REQ-SZ LS@ _LS-SPAN-HIT? IF
+        R> DROP 2DROP TRUE EXIT
+    THEN
+    R@ LS.OUT-OFF LS@ R> LS.OUT-SZ LS@ _LS-SPAN-HIT? ;
+
+\ Whether [off, off + need) overlaps any reserved req or out slice.
+\ Caller holds CHIP-LOCK.
+: _LS-MEETS?  ( off need -- flag )
+    OVER +
+    _LS-MAX 0 ?DO
+        2DUP I _LS-SLOT _LS-SLOT-MEETS? IF 2DROP TRUE UNLOOP EXIT THEN
+    LOOP 2DROP FALSE ;
+
+\ Whether [off, off + need) lies inside [0, _LS-MEM-LEN) and is free.
+: _LS-FIT-AT?  ( need off -- flag )
+    2DUP + DUP 2 PICK U< IF DROP 2DROP FALSE EXIT THEN
+    _LS-MEM-LEN @ U> IF 2DROP FALSE EXIT THEN
+    SWAP _LS-MEETS? 0= ;
+
+\ First-fit 64-byte-aligned offset in [_LS-MEM, _LS-MEM + _LS-MEM-LEN).
+\ Caller holds CHIP-LOCK.
+: _LS-FIT  ( need -- off ok )
+    DUP 0= IF DROP 0 TRUE EXIT THEN
+    DUP _LS-MEM-LEN @ U> IF DROP 0 FALSE EXIT THEN
+    DUP 0 _LS-FIT-AT? IF DROP 0 TRUE EXIT THEN
+    _LS-MAX 0 ?DO
+        I _LS-SLOT DUP LS.STATE LS@ IF
+            DUP LS.REQ-SZ LS@ IF
+                2DUP DUP LS.REQ-OFF LS@ SWAP LS.REQ-SZ LS@ +
+                TUCK _LS-FIT-AT? IF NIP NIP TRUE UNLOOP EXIT THEN DROP
+            THEN
+            DUP LS.OUT-SZ LS@ IF
+                2DUP DUP LS.OUT-OFF LS@ SWAP LS.OUT-SZ LS@ +
+                TUCK _LS-FIT-AT? IF NIP NIP TRUE UNLOOP EXIT THEN DROP
+            THEN
+        THEN DROP
+    LOOP DROP 0 FALSE ;
+
+: _LS-ON-REPLY  ( entry pair -- )
+    DROP
+    CHIP-LOCK LOCK
+    DUP E.TAG E@ _LS-FIND ?DUP IF
+        DUP LS.STATE LS@ 3 = IF
+            _LS-SLOT-SZ 0 FILL DROP
+        ELSE
+            DUP LS.STATE LS@ 1 = IF
+                OVER E.OUT-LEN E@ OVER LS.OUT-SZ LS@ U> IF
+                    0 OVER LS.OUT-LEN LS!
+                    0 OVER LS.CLASS LS!
+                    0 OVER LS.DETAIL LS!
+                    CHIP-FAILED OVER LS.STATUS LS!
+                ELSE
+                    OVER E.OUT-LEN E@ OVER LS.OUT-LEN LS!
+                    OVER E.ARG0 E@ OVER LS.CLASS LS!
+                    OVER E.ARG1 E@ OVER LS.DETAIL LS!
+                    OVER E-STATUS  OVER LS.STATUS LS!
+                THEN
+                0 OVER LS.REQ-SZ LS!
+                2 SWAP LS.STATE LS!
+                DROP
+            ELSE 2DROP THEN
+        THEN
+    ELSE DROP THEN
+    CHIP-LOCK UNLOCK ;
+
+: _LS-PORT-FAILED  ( cause port -- )
+    NIP _LS-PORT @ <> IF EXIT THEN
+    FALSE _LS-READY ! ;
+' _LS-PORT-FAILED _CHIP-FAILED-HOOKS _CHIP-ADD-HOOK
+
+: _LS-PORT-RESET  ( port -- )
+    _LS-PORT @ <> IF EXIT THEN
+    FALSE _LS-READY !
+    _LS-PAIR @ ?DUP IF DUP CHIP-UNSERVE-PAIR _PAIR-SIZE XMEM-FREE-BLOCK THEN
+    0 _LS-PAIR !
+    _SBOX-OWNER _LS-PORT @ CHIP-UNLEND-OWNER
+    0 _LS-MEM !  0 _LS-MEM-LEN !  0 _LS-GRANT-REC !
+    CHIP-LOCK LOCK
+    _LS-SLOTS _LS-MAX _LS-SLOT-SZ * 0 FILL
+    CHIP-LOCK UNLOCK
+    -1 _LS-PORT ! ;
+' _LS-PORT-RESET _CHIP-AFTER-HOOKS _CHIP-ADD-HOOK
+
+VARIABLE _SO-ENTRY   VARIABLE _SO-PAIR   VARIABLE _SO-PORT
+VARIABLE _SO-MEM     VARIABLE _SO-LEN
+
+: _LSBOX-OFFER  ( entry pair -- )
+    LSBOX-READY? IF CHIP-REFUSED -ROT CHIP-REPLY DROP EXIT THEN
+    OVER E.ARG0 E@ 32 RSHIFT 1 <> IF CHIP-REFUSED -ROT CHIP-REPLY DROP EXIT THEN
+    _SO-PAIR ! _SO-ENTRY !
+    _SO-PAIR @ P.PORT P@ _SO-PORT !
+    _SO-PORT @ CHIP-REGION DROP
+    _SO-ENTRY @ E.ARG1 E@ 0xFFFFFFFF AND
+    DUP 0= IF DROP 8 ELSE 1 MAX 64 MIN _NEXT-POW2 64 MIN THEN
+    DUP COREID _SBOX-OWNER _SO-PORT @ CHIP-PAIR-MAKE IF
+        DROP CHIP-REFUSED _SO-ENTRY @ _SO-PAIR @ CHIP-REPLY DROP EXIT
+    THEN
+    DUP _LS-PAIR !
+    ['] _LS-ON-REPLY OVER P.ON-REPLY P!  DROP
+    _SO-ENTRY @ E.OUT-LEN E@
+    DUP 0= IF DROP 65536 ELSE 8192 MAX 131072 MIN _ROUND64 THEN
+    DUP _SO-LEN !
+    CHIP-READ-WRITE _SBOX-OWNER _SO-PORT @ CHIP-LEND-ALLOT IF
+        DROP
+        _LS-PAIR @ _PAIR-SIZE XMEM-FREE-BLOCK  0 _LS-PAIR !
+        _SBOX-OWNER _SO-PORT @ CHIP-UNLEND-OWNER
+        CHIP-REFUSED _SO-ENTRY @ _SO-PAIR @ CHIP-REPLY DROP EXIT
+    THEN
+    _SO-MEM !
+    64 CHIP-READ _SBOX-OWNER _SO-PORT @ CHIP-LEND-ALLOT IF
+        DROP
+        _LS-PAIR @ _PAIR-SIZE XMEM-FREE-BLOCK  0 _LS-PAIR !
+        _SBOX-OWNER _SO-PORT @ CHIP-UNLEND-OWNER
+        CHIP-REFUSED _SO-ENTRY @ _SO-PAIR @ CHIP-REPLY DROP EXIT
+    THEN
+    _LS-PAIR @ OVER CHIP-PAIR-RECORD!
+    _SO-MEM @ OVER 0x30 + !  _SO-LEN @ OVER 0x38 + !
+    _LS-GRANT-REC !
+    _LS-PAIR @ CHIP-SERVE-PAIR IF
+        _LS-PAIR @ _PAIR-SIZE XMEM-FREE-BLOCK  0 _LS-PAIR !
+        _SBOX-OWNER _SO-PORT @ CHIP-UNLEND-OWNER
+        CHIP-REFUSED _SO-ENTRY @ _SO-PAIR @ CHIP-REPLY DROP EXIT
+    THEN
+    _SO-PORT @ _LS-PORT !
+    _SO-MEM @ _LS-MEM !
+    _SO-LEN @ _LS-MEM-LEN !
+    CHIP-LOCK LOCK _LS-SLOTS _LS-MAX _LS-SLOT-SZ * 0 FILL CHIP-LOCK UNLOCK
+    TRUE _LS-READY !
+    CHIP-OK _SO-ENTRY @ CHIP-REPLY-BEGIN
+    _LS-GRANT-REC @ OVER E.IN-ADDR E!  64 OVER E.IN-LEN E!
+    _SO-PAIR @ CHIP-PUT DROP ;
+' _LSBOX-OFFER SANDBOX-CLASS CHIP-CLASS!
+
+: LSBOX-START  ( port -- ior )
+    DUP CHIP-PRESENT? 0= OVER CHIP-UP? 0= OR IF DROP CHIP-E-ABSENT EXIT THEN
+    CHIP-DEADLINE@
+    BEGIN
+        LSBOX-READY? _LS-PORT @ 3 PICK = AND IF 2DROP 0 EXIT THEN
+        OVER CHIP-DOWN? IF 2DROP CHIP-E-ABSENT EXIT THEN
+        _CHIP-SERVICE
+        LSBOX-READY? _LS-PORT @ 3 PICK = AND IF 2DROP 0 EXIT THEN
+        DUP _CHIP-PAST? IF 2DROP CHIP-E-TIMEOUT EXIT THEN
+        DUP _CHIP-NAP
+    AGAIN ;
+
+: _LS-SERVE  ( -- )
+    _CHIP-SERVICE
+    LSBOX-READY? IF
+        _LS-PAIR @ ?DUP IF
+            CHIP-PAIR-SERVE IF 3 _LS-PORT @ CHIP-PORT-FAILED THEN
+        THEN
+    THEN ;
+
+: _LS-RESERVE  ( req-sz out-sz -- slot ior )
+    CHIP-LOCK LOCK
+    0 _LS-MAX 0 ?DO
+        I _LS-SLOT LS.STATE LS@ 0= IF DROP I _LS-SLOT LEAVE THEN
+    LOOP
+    DUP 0= IF DROP 2DROP CHIP-LOCK UNLOCK 0 CHIP-E-NOMEM EXIT THEN
+    2 PICK _LS-FIT 0= IF
+        DROP DROP 2DROP CHIP-LOCK UNLOCK 0 CHIP-E-NOMEM EXIT
+    THEN
+    OVER _LS-SLOT-SZ 0 FILL
+    OVER LS.REQ-OFF LS!
+    2 PICK OVER LS.REQ-SZ LS!
+    1 OVER LS.STATE LS!
+    OVER _LS-FIT 0= IF
+        DROP _LS-SLOT-SZ 0 FILL 2DROP CHIP-LOCK UNLOCK 0 CHIP-E-NOMEM EXIT
+    THEN
+    OVER LS.OUT-OFF LS!
+    SWAP OVER LS.OUT-SZ LS!
+    NIP
+    _LS-NEXT-TAG @ 1+ DUP 0= IF DROP 1 THEN DUP _LS-NEXT-TAG !
+    OVER LS.TAG LS!
+    CHIP-LOCK UNLOCK 0 ;
+
+: _LS-RESERVE-TRY  ( req-sz out-sz -- slot ior )
+    2DUP _LS-RESERVE DUP CHIP-E-NOMEM = IF
+        2DROP _LS-SERVE _LS-RESERVE EXIT
+    THEN
+    >R >R 2DROP R> R> ;
+
+: _LS-UNRESERVE  ( slot -- )
+    CHIP-LOCK LOCK  _LS-SLOT-SZ 0 FILL  CHIP-LOCK UNLOCK ;
+
+: _LS-PUT-ENTRY  ( slot tag -- tag ior )
+    _ASK-BUF _LS-PAIR @ CHIP-PUT ?DUP IF
+        NIP SWAP _LS-UNRESERVE
+        DUP CHIP-E-BROKEN = IF 3 _LS-PORT @ CHIP-PORT-FAILED THEN
+        0 SWAP EXIT
+    THEN
+    NIP 0 ;
+
+: LSBOX-SUBMIT  ( req-addr req-len out-cap -- tag ior )
+    LSBOX-READY? 0= IF 2DROP DROP 0 CHIP-E-ABSENT EXIT THEN
+    DUP 0< 2 PICK 0> 0= OR 3 PICK 0= OR IF 2DROP DROP 0 CHIP-E-REFUSED EXIT THEN
+    OVER _LS-MEM-LEN @ U> OVER _LS-MEM-LEN @ U> OR IF 2DROP DROP 0 CHIP-E-NOMEM EXIT THEN
+    96 MAX _ROUND64
+    OVER _ROUND64 SWAP _LS-RESERVE-TRY ?DUP IF
+        >R DROP 2DROP 0 R> EXIT
+    THEN
+    DUP >R
+    DUP LS.REQ-OFF LS@ _LS-MEM @ +
+    _ASK-BUF _ENTRY-CLEAR
+    LSBOX-OP-RUN _ASK-BUF !
+    OVER LS.TAG LS@ _ASK-BUF E.TAG E!
+    DUP _ASK-BUF E.IN-ADDR E!
+    2 PICK _ASK-BUF E.IN-LEN E!
+    OVER LS.OUT-OFF LS@ _LS-MEM @ + _ASK-BUF E.OUT-ADDR E!
+    SWAP LS.OUT-SZ LS@ _ASK-BUF E.OUT-LEN E!
+    SWAP MOVE
+    R> DUP LS.TAG LS@ _LS-PUT-ENTRY ;
+
+\ Copy reply from a completed slot (STATE = 2) into dst-addr (up to dst-cap
+\ bytes) and free the slot.  Caller holds CHIP-LOCK.
+: _LS-TAKE-SLOT  ( dst-addr dst-cap slot -- out-len class detail status )
+    SWAP 0 MAX
+    2 PICK 0= IF DROP 0 THEN
+    OVER LS.OUT-LEN LS@
+    2DUP MIN ?DUP IF
+        3 PICK LS.OUT-OFF LS@ _LS-MEM @ +
+        5 PICK ROT MOVE
+    THEN
+    DUP ROT U>
+    2 PICK LS.STATUS LS@ SWAP IF DROP CHIP-E-NOMEM THEN
+    2 PICK LS.CLASS LS@
+    3 PICK LS.DETAIL LS@
+    ROT
+    >R >R >R >R
+    _LS-SLOT-SZ 0 FILL DROP
+    R> R> R> R> ;
+
+: LSBOX-POLL  ( tag dst-addr dst-cap -- out-len class detail status done? )
+    _LS-SERVE
+    CHIP-LOCK LOCK
+    2 PICK _LS-FIND ?DUP 0= IF
+        CHIP-LOCK UNLOCK 2DROP DROP 0 0 0 0 FALSE EXIT
+    THEN
+    DUP LS.STATE LS@ 2 = IF
+        >R ROT DROP R> _LS-TAKE-SLOT
+        CHIP-LOCK UNLOCK TRUE EXIT
+    THEN
+    DUP LS.STATE LS@ 3 = IF
+        DROP CHIP-LOCK UNLOCK 2DROP DROP 0 0 0 CHIP-CANCELLED TRUE EXIT
+    THEN
+    LSBOX-READY? 0= IF
+        _LS-SLOT-SZ 0 FILL CHIP-LOCK UNLOCK 2DROP DROP 0 0 0 CHIP-FAILED TRUE EXIT
+    THEN
+    DROP CHIP-LOCK UNLOCK 2DROP DROP 0 0 0 0 FALSE ;
+
+: _LS-SEND-CANCEL  ( tag -- ior )
+    LSBOX-READY? 0= IF DROP CHIP-E-ABSENT EXIT THEN
+    _SEND-BUF _ENTRY-CLEAR
+    _OP-CANCEL _SEND-BUF !  _SEND-BUF E.TAG E!
+    _SEND-BUF _LS-PAIR @ CHIP-PUT
+    DUP CHIP-E-BROKEN = IF 3 _LS-PORT @ CHIP-PORT-FAILED THEN ;
+
+: LSBOX-CANCEL  ( tag -- ior )
+    LSBOX-READY? 0= IF DROP CHIP-E-ABSENT EXIT THEN
+    CHIP-LOCK LOCK
+    DUP _LS-FIND ?DUP 0= IF CHIP-LOCK UNLOCK DROP 0 EXIT THEN
+    DUP LS.STATE LS@ 2 = IF
+        _LS-SLOT-SZ 0 FILL CHIP-LOCK UNLOCK DROP 0 EXIT
+    THEN
+    DUP LS.STATE LS@ 3 = IF
+        DROP CHIP-LOCK UNLOCK DROP 0 EXIT
+    THEN
+    3 SWAP LS.STATE LS!
+    CHIP-LOCK UNLOCK
+    _LS-SEND-CANCEL ;
+
+: _LS-WAIT-UNTIL  ( tag dst-addr dst-cap deadline -- out-len class detail status done? )
+    BEGIN
+        3 PICK 3 PICK 3 PICK LSBOX-POLL IF
+            >R >R >R >R 2DROP 2DROP R> R> R> R> TRUE EXIT
+        THEN
+        2DROP 2DROP
+        LSBOX-READY? 0= IF 2DROP 2DROP 0 0 0 CHIP-FAILED TRUE EXIT THEN
+        DUP _CHIP-PAST? IF 2DROP 2DROP 0 0 0 0 FALSE EXIT THEN
+        DUP _CHIP-NAP
+    AGAIN ;
+
+: LSBOX-AWAIT  ( tag dst-addr dst-cap -- out-len class detail status )
+    CHIP-LOCK LOCK
+    2 PICK _LS-FIND DUP IF LS.STATE LS@ THEN
+    CHIP-LOCK UNLOCK
+    DUP 0= IF DROP 2DROP DROP 0 0 0 CHIP-FAILED EXIT THEN
+    3 = IF 2DROP DROP _LS-SERVE 0 0 0 CHIP-CANCELLED EXIT THEN
+    2 PICK 2 PICK 2 PICK CHIP-DEADLINE@ _LS-WAIT-UNTIL IF
+        >R >R >R >R 2DROP DROP R> R> R> R> EXIT
+    THEN
+    2DROP 2DROP
+    2 PICK _LS-SEND-CANCEL DROP
+    2 PICK 2 PICK 2 PICK CHIP-DEADLINE@ _LS-WAIT-UNTIL IF
+        >R >R >R >R 2DROP DROP R> R> R> R> EXIT
+    THEN
+    2DROP 2DROP
+    CHIP-LOCK LOCK 2 PICK _LS-FIND ?DUP IF _LS-SLOT-SZ 0 FILL THEN CHIP-LOCK UNLOCK
+    2DROP DROP
+    LSBOX-READY? IF 5 _LS-PORT @ CHIP-PORT-FAILED THEN
+    0 0 0 CHIP-FAILED ;
+
+: LSBOX-RUN  ( req-addr req-len dst-addr dst-cap -- out-len class detail ior )
+    DUP 0< IF 2DROP 2DROP 0 0 0 CHIP-E-REFUSED EXIT THEN
+    2DUP >R >R NIP
+    LSBOX-SUBMIT ?DUP IF NIP R> R> 2DROP >R 0 0 0 R> EXIT THEN
+    R> R> LSBOX-AWAIT ;
+
+\ =====================================================================
+\  Leviathan task execution (class 3, version 1)
+\ =====================================================================
+
 3 CONSTANT TASK-CLASS
 2 CONSTANT _TASK-OWNER
 

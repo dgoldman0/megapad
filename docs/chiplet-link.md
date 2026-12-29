@@ -8,8 +8,9 @@ emulator and the simulator model MegaPad's side (section 9), where LM1's
 chiplet module (`chiplet/` in the lm1 repository) plays LM1's end.
 MegaPad's writes into memory a chiplet lends (sections 3 and 4), accepted
 on 2026-11-19 for the tile engine's `TACC.STORE`, are built at both ends,
-and `chiplet.f` implements the `LEND`, `ASK`, Class 3 task execution, and
-Class 4 borrowed tile work protocols of section 8. This is the
+and `chiplet.f` implements the `LEND`, `ASK`, Class 2 sandbox execution,
+Class 3 task execution, and Class 4 borrowed tile work protocols of
+section 8. This is the
 specification of the link between MegaPad and one chiplet: the port's
 identity, its register window, the channels that cross the link, the
 sideband, and the queues in lent memory through which the two chips
@@ -465,9 +466,41 @@ Class 0 is reserved. Assigned function classes:
 | Class | Constant | Direction | Summary |
 |------:|----------|-----------|---------|
 | 1 | `OBJ-CLASS` | Chiplet `OFFER` | Managed data ([managed-data.md](managed-data.md)) |
-| 2 | `SANDBOX-CLASS` | Chiplet `OFFER` | Sandbox jobs (reserved) |
+| 2 | `SANDBOX-CLASS` | Chiplet `OFFER` | Sandbox execution, version 1: `LSBOX-OP-RUN` (`0x100`) carrying `"SBXREQ01"` / `"SBXRES01"` envelopes |
 | 3 | `TASK-CLASS` | Chiplet `OFFER` | Leviathan task execution, version 1: `LTASK-OP-EVAL-LISP` (`0x100`), `LTASK-OP-EXEC-CODE` (`0x101`), `LTASK-OP-PING` (`0x102`) |
 | 4 | `TILE-CLASS` | Chiplet `ASK` | Borrowed tile work, version 1 ([chiplet-interconnect-plan.md](chiplet-interconnect-plan.md) §7): `TILE-OP-RUN` (`0x100`), statuses `0x100` (`TILE-E-KERNEL`) through `0x103` (`TILE-E-STORE`) |
+
+#### Class 2 (`SANDBOX-CLASS`, version 1)
+
+On `OFFER(class=2, version=1)`, MegaPad activates `CHIP-REGION` on the port,
+grants a work queue pair (default 8 entries each way, clamped to requested
+power-of-two entries in `1..64`) and read-write working memory (default
+65,536 bytes, clamped to `8192..131072`, 64-byte aligned), and replies `OK`
+with the 64-byte grant record (`IN_ADDR`, `IN_LEN = 64`). Up to 8 sandbox
+jobs may be in flight concurrently, tracked by `TAG`, each allocated
+separate 64-byte-aligned request and reply slices from the granted working
+memory.
+
+- `0x100` (`LSBOX-OP-RUN`): `IN_ADDR`/`IN_LEN` hold the canonical
+  `"SBXREQ01"` request envelope (verified plan, entry, limits, and canonical
+  typed input) in lent working memory; `OUT_ADDR`/`OUT_LEN` name the
+  reserved 64-byte-aligned reply slice (at least 96 bytes, rounded up to a
+  64-byte multiple) in lent working memory where the chiplet writes the
+  canonical `"SBXRES01"` result envelope (status, usage counters, and any
+  canonical typed result value). Reply carries wire `status` (`0` OK, `2`
+  CANCELLED, `3` FAILED, `4` REFUSED), `OUT_LEN` = bytes written to
+  `OUT_ADDR` (must not exceed the reserved `OUT_LEN`), `ARG0` = sandbox
+  result class (`0` OK, `4` GUEST-TRAP, `5` RESOURCE-EXHAUSTED, `8`
+  CANCELLED, `9` HOST-FAILURE), and `ARG1` = class-specific detail (trap or
+  exhaustion code).
+- `CANCEL` (`1`): `LSBOX-CANCEL` sends `_OP-CANCEL` for `TAG` and marks the
+  slot cancelling so both working-memory slices are reclaimed once the
+  chiplet's reply arrives or the port resets. `LSBOX-AWAIT` sends
+  `_OP-CANCEL` on deadline expiry and resets the port if the cancel goes
+  unanswered.
+- KDOS client words: `LSBOX-READY?`, `LSBOX-START`, `LSBOX-MEM`,
+  `LSBOX-SUBMIT`, `LSBOX-POLL`, `LSBOX-AWAIT`, `LSBOX-CANCEL`, and
+  `LSBOX-RUN`.
 
 #### Class 3 (`TASK-CLASS`, version 1)
 
@@ -618,12 +651,13 @@ restores the port with LM1 behind it.
   reset of the port when the cancel goes unanswered or a queue breaks, with
   chained reset/failure hooks across all active services. Above them,
   `chiplet.f` implements Class 1 managed data ([managed-data.md](managed-data.md)),
-  Class 3 Leviathan task execution (`LTASK-*`), and Class 4 borrowed tile
-  work (`TILE-SVC-*`). The test chiplet built into the extensions still
+  Class 2 sandbox execution (`LSBOX-*`), Class 3 Leviathan task execution
+  (`LTASK-*`), and Class 4 borrowed tile work (`TILE-SVC-*`). The test
+  chiplet built into the extensions still
   takes its addresses from its boot image rather than from the queues.
-- **Classes.** Class 1 (managed data), Class 3 (Leviathan task execution),
-  and Class 4 (borrowed tile work) are specified and built in `chiplet.f`.
-  Class 2 (sandbox jobs) remains reserved for Part 9c.
+- **Classes.** Class 1 (managed data), Class 2 (sandbox execution), Class 3
+  (Leviathan task execution), and Class 4 (borrowed tile work) are specified
+  and built in `chiplet.f`.
 - **Taking a grant back.** How MegaPad withdraws a function's queues and
   memory from a running chiplet.
 - **A CSR path for small cores.** A port's signal reaches a small core as
