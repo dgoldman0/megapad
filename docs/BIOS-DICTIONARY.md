@@ -2,9 +2,9 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Megapad-64 BIOS v1.0 — Forth Dictionary Reference
 
-The `bios.asm` dictionary link chain contains **569** entries.  The numbered
-subsystem tables below are a historical catalog and do not yet enumerate every
-later-added BIOS entry.
+The `bios.asm` dictionary link chain contains **593** entries (from
+`d_token_rec_end` back to `d_dup`).  The numbered subsystem tables below are a
+historical catalog and do not yet enumerate every later-added BIOS entry.
 
 > **Implementation boundary.** This reference describes the checked-in
 > `bios.asm` source. A generated `bios.rom` reflects it only after explicit

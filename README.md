@@ -24,94 +24,46 @@ on-disk documentation, and explore a 7-screen TUI dashboard — all
 interactively.
 
 ---
-## Status
-
-Assume everything is rough draft, both in this project and in the megapad project. 
-
-Feel free top drop by and discuss this project in the Tinkerers Guild channel of the Barayin-Adamah server: https://discord.gg/AnrXxhs3b2
-
 ## Current System
 
 | Component | Stats |
 |-----------|-------|
-| **BIOS** | Subroutine-threaded Forth, device words, checked crypto, and boot loader |
+| **BIOS** | Subroutine-threaded Forth (`593` words), device primitives, checked crypto, and boot loader |
 | **KDOS** | Bank 0 core in `kdos.f`; loadable networking in userland `networking.f` |
-| **Emulator** | 16-core SoC (4 full + 3×4 micro-clusters) with HBW math RAM |
+| **Emulator** | 16-core SoC (4 full + 3×4 micro-clusters) with 3 MiB HBW math RAM |
 | **C++ Accelerator** | Optional pybind11 CPU fast path |
-| **Hosted simulator** | Semantic source backend with an optional native executor; runs the complete Akashic Desktop ([simulator/README.md](simulator/README.md), [docs/simulator-contract.md](docs/simulator-contract.md)) |
+| **Hosted simulator** | Semantic source backend with native executor; runs the complete Akashic Desktop ([simulator/README.md](simulator/README.md), [docs/simulator-contract.md](docs/simulator-contract.md)) |
 | **Rich terminal** | Optional boot-loaded `rich-terminal.f` APT-1 module with a retained host compositor and viewer ([docs/rich-terminal/](docs/rich-terminal/)) |
-| **Uroko** | `uroko.f`, the declarations in Uroko's form of the BIOS and KDOS words' effects, which Uroko's checker reads |
+| **Uroko** | `uroko.f`: on-machine stack-effect/kind checker, word registry, static quotations, `RECORD` declarations, managed-data safety checks, and Leviathan task dispatch |
+| **Chiplet link** | `chiplet.f` + `rtl/soc/mp64_chiplet_port.v`: die-to-die queues, lent DMA ranges, managed-data windows/handles, and LM-1 multi-class runtime bridge ([docs/chiplet-link.md](docs/chiplet-link.md), [docs/managed-data.md](docs/managed-data.md)) |
 | **Tests** | Host, guest, RTL, multicore, and live-network coverage; resource and environment gates are reported separately |
 | **Filesystem** | MP64FS — capacity-derived marker-1 geometry through 32 MiB, 128 entries, two extents |
 | **Tooling** | CLI/debugger, two-pass assembler (with listing output), disk utility |
 | **Devices** | 20 emulator MMIO peripherals, including UART, Timer, Storage, NIC, one-shot PCM Audio, crypto accelerators, Mailbox, Spinlock, SysInfo, and Port I/O Bridge |
-| **FPGA RTL** | 36 Verilog modules + 32 testbenches + 12 target overrides (~430 HW tests), Genesys 2 + VU095 targets |
+| **RTL** | 51 Verilog modules + 4 package headers + 12 target overrides + 63 Icarus Verilog testbenches ([rtl/README.md](rtl/README.md)) |
 
-Core subsystems are broadly implemented: BIOS Forth, the KDOS
-core, tile engine, filesystem, scheduler, pipelines, the loadable network
-stack (L2–L7 through TLS 1.3 + socket API), disk I/O, auto-boot from
-disk, interactive TUI, built-in documentation browser, **16-core
-heterogeneous SoC** (4 full cores + 3 micro-clusters of 4 cores each)
-with IPI, spinlocks, barriers, and **3 MiB HBW math RAM**,
-**core-type-aware scheduling**, and **post-quantum crypto** (Field ALU,
-NTT, ML-KEM-512, and a source-defined X25519+ML-KEM/HKDF hybrid
-composition).
+Core subsystems include the BIOS Forth, KDOS core, tile engine, MP64FS
+filesystem, cooperative scheduler, pipelines, loadable network stack (L2–L7
+through TLS 1.3 and socket API), disk I/O, auto-boot, interactive TUI,
+built-in documentation browser, **16-core heterogeneous SoC** (4 full cores +
+3 micro-clusters of 4 cores each) with IPI, spinlocks, barriers, and **3 MiB
+HBW math RAM**, **core-type-aware scheduling**, **chiplet host link**, and
+**post-quantum crypto** (Field ALU, NTT, ML-KEM-512, WOTS, and an
+X25519+ML-KEM/HKDF hybrid composition).
 
-Transport is still under active qualification. The current TCP sender is a
-one-outstanding-segment profile: retained data now has strict cumulative-ACK
-accounting, bounded replay/failure, peer/congestion-window admission, durable
-ACK intent, nonblocking neighbor recovery, bounded SYN/SYN-ACK/FIN replay,
-half-open admission, and close-notify-before-FIN teardown. The TLS server can
-construct and emit its complete flight in a socket-independent composition,
-authenticate client Finished, and attach one exact queued TCP child to a
-prepared server context. A sealed attached-flight step now carries retained
-server records over that exact child with truthful backpressure and terminal
-cleanup; its plaintext ServerHello/exact-send boundary is qualified. The
-initial ClientHello now enters through the same exact child across arbitrary
-TCP and TLSPlaintext-record fragmentation, with explicit record progress and
-exact following-record retention. The existing attached emitter is now
-qualified through its complete ACK-paced protected flight. The protected
-client flight now enters through the same sealed child, preserves exact
-record/TCP boundaries, authenticates client Finished, and reaches the existing
-explicit publication boundary. Sticky terminal ingress now drives one exact
-protected fatal or close-notify record over that child, or deliberately sends
-nothing for a non-close peer alert; retries preserve ciphertext and nonce, and
-close waits for alert acknowledgement before FIN. An authenticated attached
-server context can now publish one reciprocal TLS descriptor through the exact
-context generation only after descriptor capacity, credential ownership, and
-the sealed child are proven in one transaction. Predictable contention and
-capacity failures leave the raw context unchanged; stale child authority stays
-abortable without touching a replacement. `TLS-LISTEN` now copies the listener
-policy, pins the exact credential, atomically publishes the passive TCB, and
-returns its opaque handle and generation. The fused nonblocking
-`TLS-SERVER-ACCEPT-CLAIM` boundary uses that exact authority to transfer one
-queued child directly into a pinned TLS server context, with no plaintext
-accepted socket publication. `TLS-LISTEN` also owns listener close/unpin
-cleanup. The generic `LISTEN` entry remains
-fail-closed for TLS descriptors, and `SOCK-ACCEPT` remains deliberately
-fail-closed for secure listeners.
+Inbound and outbound TLS 1.3 transport run over a one-outstanding-segment TCP
+profile with explicit cumulative-ACK accounting, bounded replay, and
+`close_notify`-before-FIN teardown. Inbound listeners pin credentials via
+`TLS-LISTEN` and transfer queued TCP children directly into authenticated TLS
+server contexts via `TLS-SERVER-ACCEPT-CLAIM` without publishing a plaintext
+accepted socket. Generic `LISTEN` and `SOCK-ACCEPT` fail closed on secure
+listeners. Akashic's cooperative external-I/O listener drives step-by-step
+handshake, ALPN (`http/1.1`), cancellation, deadlines, and cleanup over this
+boundary. See [`docs/tls-hardening.md`](docs/tls-hardening.md) for current
+qualification boundaries and nonclaims.
 
-Service lifecycle sits above that boundary. Akashic's persistent inbound
-listener owner uses its external-I/O operation machinery for serialization,
-deadlines, cancellation, retained success, callback containment, and exact
-cleanup. Each cooperative step invokes one generation-qualified KDOS claim,
-ingress, preparation, flight, disposition, publication, close, or abort
-primitive. After authentication, Akashic adopts the published descriptor into
-the same established KDOS-TLS NIO port used by outbound connections; HTTP's
-connection owner receives only that already-open port. Independent TLS 1.3
-clients qualify two connections on one listener, `http/1.1` ALPN, application
-bytes through the cooperative HTTP stack, authenticated `close_notify`/FIN,
-and cancellation, deadline, malformed-handshake, cleanup-contention, and
-recovery paths without exposing a plaintext accepted child.
-
-A temporary KDOS coordinator previously qualified the lower phase ordering and
-socket journey. It was retired after the Akashic path supplied equivalent
-success and recovery evidence; its recorded results remain historical evidence,
-not a current API or lifecycle layer. The compact lower TLS engine and fused
-exact claim remain the KDOS boundary. Remaining protocol-profile items are
-broader maturity work. See
-[`docs/tls-hardening.md`](docs/tls-hardening.md) for current claims and
-nonclaims.
+Community discussion: Tinkerers Guild channel on the Barayin-Adamah Discord
+server (https://discord.gg/AnrXxhs3b2).
 
 ---
 
@@ -123,7 +75,7 @@ nonclaims.
 │                                                               │
 │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐             │
 │  │ Core 0  │ │ Core 1  │ │ Core 2  │ │ Core 3  │  Full cores │
-│  │ 16×GPR  │ │ 16×GPR  │ │ 16×GPR  │ │ 16×GPR  │  (tile+MEX) │
+│  │ 32×GPR  │ │ 32×GPR  │ │ 32×GPR  │ │ 32×GPR  │  (tile+MEX) │
 │  │ 4K I$   │ │ 4K I$   │ │ 4K I$   │ │ 4K I$   │             │
 │  │ Tile    │ │ Tile    │ │ Tile    │ │ Tile    │             │
 │  │ Engine  │ │ Engine  │ │ Engine  │ │ Engine  │             │
@@ -217,14 +169,14 @@ is implemented in the emulator; its physical DMA/I2S bridge remains pending.
 │  Scheduler · Filesystem · TUI   │    module loading, multicore, PQC
 ├─────────────────────────────────┤
 │         BIOS (bios.asm)         │  ← Subroutine-threaded Forth,
-│  481 words · EVALUATE · FSLOAD  │    compiler, I/O, tile, multicore
+│  593 words · EVALUATE · FSLOAD  │    compiler, I/O, tile, multicore
 ├─────────────────────────────────┤
 │         Hardware / Emulator     │  ← emulator/megapad64.py + emulator/devices.py
 └─────────────────────────────────┘
 ```
 
 **BIOS** — A subroutine-threaded Forth interpreter/compiler in assembly.
-481 dictionary words covering arithmetic, logic, stack manipulation,
+593 dictionary words covering arithmetic, logic, stack manipulation,
 memory access, control flow (IF/ELSE, BEGIN/UNTIL/WHILE, DO/LOOP),
 strings, compilation, I/O, disk, timer, tile engine, NIC, **multicore**
 (COREID, NCORES, IPI-SEND, SPIN@/SPIN!, WAKE-CORE, CORE-STATUS),
@@ -505,7 +457,7 @@ The `docs/` directory contains comprehensive reference material:
 | Document | Contents |
 |----------|----------|
 | [docs/getting-started.md](docs/getting-started.md) | Quick-start guide — booting, REPL, first buffer, first kernel, first pipeline |
-| [docs/bios-forth.md](docs/bios-forth.md) | BIOS Forth word reference by category; [docs/BIOS-DICTIONARY.md](docs/BIOS-DICTIONARY.md) records the 481-entry dictionary |
+| [docs/bios-forth.md](docs/bios-forth.md) | BIOS Forth word reference by category; [docs/BIOS-DICTIONARY.md](docs/BIOS-DICTIONARY.md) records the 593-entry dictionary |
 | [docs/kdos-reference.md](docs/kdos-reference.md) | KDOS core and loadable networking word reference, organized by source section |
 | [docs/isa-reference.md](docs/isa-reference.md) | CPU instruction set — all 16 families, encodings, condition codes, CSRs |
 | [docs/architecture.md](docs/architecture.md) | System architecture — memory map, MMIO registers, boot sequence, interrupts |
@@ -517,6 +469,7 @@ The `docs/` directory contains comprehensive reference material:
 | [docs/rich-terminal/FLOWING-APPEARANCE.md](docs/rich-terminal/FLOWING-APPEARANCE.md) | Opt-in rounded-channel rendering, recorded-frame previews, and remaining desktop semantics |
 | [docs/rich-terminal/TERMINAL-LOOKS.md](docs/rich-terminal/TERMINAL-LOOKS.md) | The base, print and console looks a person selects at the terminal, with mockups and what each needs |
 | [docs/audio-output.md](docs/audio-output.md) | One-shot PCM DMA contract, deterministic capture semantics, and hardware direction |
+| [rtl/README.md](rtl/README.md) | Portable RTL layout, 64-byte external-memory bursts, chiplet port, and Icarus Verilog simulation benches |
 
 > **Note:** Some details (e.g., the full multi-bank megapad architecture)
 > reflect the simplified emulator model rather than the complete hardware
@@ -529,7 +482,7 @@ The `docs/` directory contains comprehensive reference material:
 Forth might seem like an unusual choice for a modern system, but it's
 remarkably well-suited to this architecture:
 
-**Compactness** — The entire BIOS interpreter, compiler, and 481 built-in
+**Compactness** — The entire BIOS interpreter, compiler, and 593 built-in
 words fit in an ~97 KiB ROM image (built from `bios.asm` with `make bios.rom`).  Forth is one of the most
 space-efficient programming environments ever created.
 
