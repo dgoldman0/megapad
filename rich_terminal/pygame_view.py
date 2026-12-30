@@ -1755,26 +1755,19 @@ def _popup_dimensions(
         if entry.state & ControlState.CHECKED:
             has_checked = True
         height += row_h
-    if appearance.is_print:
-        width = 2 * inset_x + 2 * pad_x + check_col + metrics.gap + label_width
-        if shortcut_width:
-            width += shortcut_gap + shortcut_width
-        width = max(width, row_h * 5)
-    elif appearance.is_console:
+    # Each item is inset from the popup. Its label and shortcut are padded
+    # again inside that row, even when the two distances happen to match.
+    width = 2 * inset_x + 2 * pad_x + label_width
+    if appearance.is_console:
         trailing = max(shortcut_width, check_col if has_checked else 0)
-        width = 2 * inset_x + 2 * pad_x + label_width
         if trailing:
             width += shortcut_gap + trailing
-        width = max(width, row_h * 5)
     else:
-        width = (
-            2 * metrics.popup_padding
-            + metrics.check_column
-            + metrics.gap
-            + label_width
-        )
+        width += check_col + metrics.gap
         if shortcut_width:
-            width += metrics.shortcut_gap + shortcut_width
+            width += shortcut_gap + shortcut_width
+    if appearance.is_console or appearance.is_print:
+        width = max(width, row_h * 5)
     return width, height
 
 

@@ -19,6 +19,7 @@ from rich_terminal.pygame_view import (
     ResidualPoint,
     TextHitTarget,
     TextPosition,
+    _menu_metrics,
     composite_draw_plane,
     composite_draw_plane_result,
     resolve_pointer,
@@ -281,6 +282,28 @@ def test_open_menu_uses_modern_layered_pixels_and_enabled_hit_targets_only():
         for y in range(selected.top, selected.bottom)
     }
     assert (78, 139, 246) in check_pixels
+
+
+def test_popup_leaves_a_visible_gap_between_the_widest_label_and_its_shortcut():
+    pygame = pytest.importorskip("pygame")
+    font = _ControlFont(pygame)
+    metrics = _menu_metrics(font, 10, 10)
+    bar = _menu_bar()
+    entry = bar.menus[0].entries[0]
+    surface, result = _render(pygame, _plane(_region(bar)))
+    row = _target(result, entry.control_id).rect
+    y = (row.top + row.bottom) // 2
+    start = row.left + metrics.popup_padding + metrics.check_column + metrics.gap
+    label_end = start + font.size(entry.label)[0]
+    shortcut_start = row.right - metrics.popup_padding - font.size(entry.shortcut)[0]
+
+    # The rectangle font fills the exact label and shortcut advances.
+    # Both sit inside the clickable row, which is inset from the popup.
+    assert shortcut_start - label_end >= metrics.shortcut_gap
+    background = surface.get_at((label_end, y))
+    assert surface.get_at((label_end - 1, y)) != background
+    assert surface.get_at((shortcut_start, y)) != background
+    assert all(surface.get_at((x, y)) == background for x in range(label_end, shortcut_start))
 
 
 def test_hit_geometry_is_deterministic_and_reverse_painter_order_wins():
