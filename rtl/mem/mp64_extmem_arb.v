@@ -4,32 +4,33 @@
 // mp64_extmem_arb.v — Client arbiter for the external-memory 64-bit port
 // ============================================================================
 //
-// Places several requesters in front of the single-beat 64-bit port of
-// mp64_extmem.  Client 0 is the core path, the memory subsystem's forward of
-// external addresses.  Every further client is a chiplet port, whose bridge
-// has already checked the request against the ranges lent to that chiplet.
+// Places several requesters in front of the CPU/arbiter port of mp64_extmem.
+// Client 0 is the core path, the memory subsystem's forward of external
+// addresses.  Every further client is a chiplet port, whose bridge has already
+// checked the request against the ranges lent to that chiplet.
 //
-// Client contract (the contract of mp64_extmem's CPU port):
-//   - REQ is held with a stable payload until the ACK pulse.
-//   - ACK is one cycle wide.  ERROR accompanies it when the access failed.
-//   - A client may withdraw REQ before ACK to abandon the access.
-//   - REQ returns low for at least one cycle between two accesses.
+// Client contract (the contract of mp64_extmem's CPU/arbiter port):
+//   - REQ is held with a stable payload (including BURST_LEN and BURST_WDATA)
+//     until the terminal ACK pulse (ACK && (LAST || ERROR)).
+//   - For single-beat accesses (BURST_LEN <= 1), ACK and LAST pulse together
+//     for one cycle.  For aligned dword bursts (BURST_LEN in 2..8), ACK pulses
+//     once per completed 64-bit word and LAST marks the final word (or ERROR).
+//   - A client may withdraw REQ before completion to abandon the access.
+//   - REQ returns low for at least one cycle between two transactions.
 //
-// One access is in flight at a time, and a sub-word write's read and write
-// belong to that one access, so the controller remains the single point that
-// orders every access to external memory.
-//
-// Arbitration follows the main bus arbiter's policy:
-//   - Weighted round-robin.  A client keeps the grant for `weight`
-//     consecutive accesses while it keeps requesting; weight 0 counts as 1.
-//   - A bandwidth limit: completed accesses per epoch of 65,536 cycles.
-//     A client that reaches its limit waits for the next epoch.  Limit 0
-//     means unlimited.
+// Hard QoS accounting is strictly per 64-bit word (beat):
+//   - Weighted round-robin: a client's weight counts words per turn (weight 0
+//     counts as 1).  Granting an N-word burst deducts N words (saturating at 0)
+//     from weight_remain so burst clients cannot take N*weight words ahead of
+//     other clients.
+//   - Bandwidth limit: completed 64-bit beats per epoch of 65,536 cycles.
+//     Every acknowledged beat increments bw_cnt by 1, so an 8-word 64-byte
+//     burst charges 8 beats against c_bwlimit.  Limit 0 means unlimited.
 //
 // Timing: an uncontended request reaches the controller in the cycle it is
-// raised, and ACK returns to the client in the cycle the controller raises
-// it, so the core path keeps the latency it has without the arbiter.  After
-// each access the controller's request line is held low for one cycle, which
+// raised, and ACK returns to the client in the cycle the controller raises it,
+// so the core path keeps the latency it has without the arbiter.  After each
+// transaction the controller's request line is held low for one cycle, which
 // lets the controller accept a different client's request next.
 //
 // Coding standard: Verilog-2001, sync reset, non-blocking assigns.
@@ -39,40 +40,46 @@ module mp64_extmem_arb #(
     parameter N_CLIENTS   = 2,
     parameter CLIENT_BITS = 1      // ceil(log2(N_CLIENTS)), at least 1
 )(
-    input  wire                    clk,
-    input  wire                    rst_n,
+    input  wire                     clk,
+    input  wire                     rst_n,
 
     // === Clients (flat-packed, N_CLIENTS wide) ===
-    input  wire [N_CLIENTS-1:0]    c_req,
-    input  wire [N_CLIENTS*64-1:0] c_addr,
-    input  wire [N_CLIENTS*64-1:0] c_wdata,
-    input  wire [N_CLIENTS-1:0]    c_wen,
-    input  wire [N_CLIENTS*2-1:0]  c_size,
-    output wire [N_CLIENTS-1:0]    c_ack,
-    output wire [N_CLIENTS-1:0]    c_error,
-    output wire [63:0]             c_rdata,     // shared; valid with c_ack
+    input  wire [N_CLIENTS-1:0]     c_req,
+    input  wire [N_CLIENTS*64-1:0]  c_addr,
+    input  wire [N_CLIENTS*64-1:0]  c_wdata,
+    input  wire [N_CLIENTS-1:0]     c_wen,
+    input  wire [N_CLIENTS*2-1:0]   c_size,
+    input  wire [N_CLIENTS*4-1:0]   c_burst_len,
+    input  wire [N_CLIENTS*512-1:0] c_burst_wdata,
+    output wire [N_CLIENTS-1:0]     c_ack,
+    output wire [N_CLIENTS-1:0]     c_last,
+    output wire [N_CLIENTS-1:0]     c_error,
+    output wire [63:0]              c_rdata,     // shared; valid with c_ack
 
     // === Per-client QoS ===
-    input  wire [N_CLIENTS*8-1:0]  c_weight,    // 0 counts as 1
-    input  wire [N_CLIENTS*16-1:0] c_bwlimit,   // 0 = unlimited
+    input  wire [N_CLIENTS*8-1:0]   c_weight,    // 0 counts as 1
+    input  wire [N_CLIENTS*16-1:0]  c_bwlimit,   // 0 = unlimited (64-bit words)
 
-    // === mp64_extmem CPU port ===
-    output wire                    ext_req,
-    output wire [63:0]             ext_addr,
-    output wire [63:0]             ext_wdata,
-    output wire                    ext_wen,
-    output wire [1:0]              ext_size,
-    input  wire [63:0]             ext_rdata,
-    input  wire                    ext_ack,
-    input  wire                    ext_error
+    // === mp64_extmem CPU / arbiter port ===
+    output wire                     ext_req,
+    output wire [63:0]              ext_addr,
+    output wire [63:0]              ext_wdata,
+    output wire                     ext_wen,
+    output wire [1:0]               ext_size,
+    output wire [3:0]               ext_burst_len,
+    output wire [511:0]             ext_burst_wdata,
+    input  wire [63:0]              ext_rdata,
+    input  wire                     ext_ack,
+    input  wire                     ext_last,
+    input  wire                     ext_error
 );
 
     // ========================================================================
     // State
     // ========================================================================
-    reg                   busy;         // an access is granted and in flight
-    reg                   gap;          // one low cycle after each access
-    reg [CLIENT_BITS-1:0] grant;        // client of the access in flight
+    reg                   busy;         // a transaction is granted and in flight
+    reg                   gap;          // one low cycle after each transaction
+    reg [CLIENT_BITS-1:0] grant;        // client of the transaction in flight
     reg [N_CLIENTS-1:0]   served;       // completed; waits for REQ to drop
     reg [CLIENT_BITS-1:0] last_grant;
     reg [7:0]             weight_remain;
@@ -124,37 +131,51 @@ module mp64_extmem_arb #(
     end
 
     // ========================================================================
-    // Request path: the access in flight, or the uncontended pass-through
+    // Request path: the transaction in flight, or uncontended pass-through
     // ========================================================================
     wire                   capture = !busy && !gap && any_eligible;
     wire [CLIENT_BITS-1:0] sel     = busy ? grant : winner;
 
-    assign ext_req   = busy ? c_req[grant] : capture;
-    assign ext_addr  = c_addr [sel*64 +: 64];
-    assign ext_wdata = c_wdata[sel*64 +: 64];
-    assign ext_wen   = c_wen  [sel];
-    assign ext_size  = c_size [sel*2 +: 2];
+    assign ext_req         = busy ? c_req[grant] : capture;
+    assign ext_addr        = c_addr       [sel*64  +: 64];
+    assign ext_wdata       = c_wdata      [sel*64  +: 64];
+    assign ext_wen         = c_wen        [sel];
+    assign ext_size        = c_size       [sel*2   +: 2];
+    assign ext_burst_len   = c_burst_len  [sel*4   +: 4];
+    assign ext_burst_wdata = c_burst_wdata[sel*512 +: 512];
 
     // ========================================================================
     // Response path
     // ========================================================================
-    wire complete = busy && ext_ack;
+    wire beat_done = busy && ext_ack;
+    wire complete  = beat_done && (ext_last || ext_error);
 
     assign c_rdata = ext_rdata;
     genvar ri;
     generate
         for (ri = 0; ri < N_CLIENTS; ri = ri + 1) begin : g_resp
-            assign c_ack[ri]   = complete && (grant == ri[CLIENT_BITS-1:0]);
-            assign c_error[ri] = c_ack[ri] && ext_error;
+            assign c_ack[ri]   = beat_done && (grant == ri[CLIENT_BITS-1:0]);
+            assign c_last[ri]  = complete  && (grant == ri[CLIENT_BITS-1:0]);
+            assign c_error[ri] = beat_done && ext_error &&
+                                 (grant == ri[CLIENT_BITS-1:0]);
         end
     endgenerate
 
     // ========================================================================
-    // Sequencing
+    // Sequencing (weight charged per 64-bit word)
     // ========================================================================
     wire [7:0] winner_weight_raw = c_weight[winner*8 +: 8];
     wire [7:0] winner_weight     = (winner_weight_raw == 8'd0)
                                    ? 8'd1 : winner_weight_raw;
+    wire [3:0] winner_blen_raw   = c_burst_len[winner*4 +: 4];
+    wire [1:0] winner_size_raw   = c_size[winner*2 +: 2];
+    wire [7:0] winner_words      =
+        (winner_size_raw == 2'd3 && winner_blen_raw >= 4'd2)
+            ? ((winner_blen_raw > 4'd8) ? 8'd8 : {4'd0, winner_blen_raw})
+            : 8'd1;
+    wire [7:0] turn_budget       =
+        (winner == last_grant && weight_remain != 8'd0)
+            ? weight_remain : winner_weight;
 
     integer si;
     always @(posedge clk) begin
@@ -172,7 +193,7 @@ module mp64_extmem_arb #(
                     served[si] <= 1'b0;
 
             if (busy) begin
-                if (ext_ack) begin
+                if (complete) begin
                     // Terminal response.  Hold the client off until it lowers
                     // REQ, so one held request runs exactly once.
                     busy <= 1'b0;
@@ -180,31 +201,31 @@ module mp64_extmem_arb #(
                     if (c_req[grant])
                         served[grant] <= 1'b1;
                 end else if (!c_req[grant]) begin
-                    // Withdrawn before the response.  The controller drains
-                    // any launched word and returns no ACK for it.
+                    // Withdrawn before completion.  The controller drains or
+                    // flushes any launched burst and returns no ACK for it.
                     busy <= 1'b0;
                     gap  <= 1'b1;
                 end
             end else if (gap) begin
                 gap <= 1'b0;
             end else if (any_eligible) begin
-                busy  <= 1'b1;
-                grant <= winner;
-                if (winner == last_grant && weight_remain != 8'd0) begin
-                    weight_remain <= weight_remain - 8'd1;
-                end else begin
-                    last_grant    <= winner;
-                    weight_remain <= winner_weight - 8'd1;
-                end
+                busy       <= 1'b1;
+                grant      <= winner;
+                last_grant <= winner;
+                if (turn_budget > winner_words)
+                    weight_remain <= turn_budget - winner_words;
+                else
+                    weight_remain <= 8'd0;
             end
         end
     end
 
     // ========================================================================
-    // Bandwidth accounting: completed accesses per 65,536-cycle epoch
+    // Bandwidth accounting: completed 64-bit beats per 65,536-cycle epoch
     // ========================================================================
-    // This block is the one sequential owner of bw_cnt[].  A completion on
-    // the epoch's last cycle counts into the new epoch.
+    // Every acknowledged beat counts as 1 word against bw_cnt[], so an 8-word
+    // 64-byte burst charges 8 words.  A beat on the epoch's last cycle counts
+    // into the new epoch.
     integer bi;
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -215,11 +236,11 @@ module mp64_extmem_arb #(
             epoch_timer <= epoch_timer + 16'd1;
             for (bi = 0; bi < N_CLIENTS; bi = bi + 1) begin
                 if (epoch_timer == 16'hffff) begin
-                    if (complete && grant == bi[CLIENT_BITS-1:0])
+                    if (beat_done && grant == bi[CLIENT_BITS-1:0])
                         bw_cnt[bi] <= 16'd1;
                     else
                         bw_cnt[bi] <= 16'd0;
-                end else if (complete && grant == bi[CLIENT_BITS-1:0] &&
+                end else if (beat_done && grant == bi[CLIENT_BITS-1:0] &&
                              bw_cnt[bi] != 16'hffff) begin
                     bw_cnt[bi] <= bw_cnt[bi] + 16'd1;
                 end

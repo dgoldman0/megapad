@@ -50,14 +50,18 @@ module tb_mp64_soc;
     reg         phy_rvalid;
     reg         phy_ready;
 
-    // Simple 2-cycle latency PHY model
+    // Simple 2-cycle latency burst-capable PHY model (1..8 beats)
     reg [3:0]  phy_state;
     reg [3:0]  phy_cnt;
     reg [63:0] phy_cur_addr;
+    reg [3:0]  phy_rem;
+    reg [3:0]  phy_wgot;
+    reg [63:0] phy_wbuf [0:7];
 
     localparam PHY_IDLE   = 4'd0;
     localparam PHY_READ   = 4'd1;
-    localparam PHY_WRITE  = 4'd2;
+    localparam PHY_WCOLLECT = 4'd2;
+    localparam PHY_WRITE  = 4'd3;
 
     // This model clears every pending response synchronously when cancel is
     // observed.  DONE goes high only once no stale ACK can still be emitted.
@@ -66,31 +70,62 @@ module tb_mp64_soc;
 
     always @(posedge sys_clk or negedge sys_rst_n) begin
         if (!sys_rst_n) begin
-            phy_rvalid <= 1'b0;
-            phy_ready  <= 1'b1;
-            phy_state  <= PHY_IDLE;
-            phy_rdata  <= 64'd0;
-            phy_cnt    <= 4'd0;
+            phy_rvalid   <= 1'b0;
+            phy_ready    <= 1'b1;
+            phy_state    <= PHY_IDLE;
+            phy_rdata    <= 64'd0;
+            phy_cnt      <= 4'd0;
             phy_cur_addr <= 64'd0;
+            phy_rem      <= 4'd0;
+            phy_wgot     <= 4'd0;
         end else if (phy_cancel) begin
             phy_rvalid <= 1'b0;
             phy_ready  <= 1'b1;
             phy_state  <= PHY_IDLE;
             phy_cnt    <= 4'd0;
+            phy_rem    <= 4'd0;
+            phy_wgot   <= 4'd0;
         end else begin
             phy_rvalid <= 1'b0;
 
             case (phy_state)
                 PHY_IDLE: begin
                     phy_ready <= 1'b1;
-                    if (phy_req) begin
-                        phy_ready     <= 1'b0;
-                        phy_cur_addr  <= phy_addr;
-                        phy_cnt       <= 4'd1;  // 1-cycle latency
-                        if (phy_wen)
-                            phy_state <= PHY_WRITE;
-                        else
+                    if (phy_req && phy_ready) begin
+                        phy_cur_addr <= phy_addr;
+                        phy_rem      <= (phy_burst_len[3:0] == 4'd0)
+                                        ? 4'd1 : phy_burst_len[3:0];
+                        if (phy_wen) begin
+                            phy_wbuf[0] <= phy_wdata;
+                            if (phy_burst_len[3:0] <= 4'd1) begin
+                                phy_ready <= 1'b0;
+                                phy_cnt   <= 4'd1;
+                                phy_wgot  <= 4'd0;
+                                phy_state <= PHY_WRITE;
+                            end else begin
+                                phy_ready <= 1'b1;
+                                phy_wgot  <= 4'd1;
+                                phy_state <= PHY_WCOLLECT;
+                            end
+                        end else begin
+                            phy_ready <= 1'b0;
+                            phy_cnt   <= 4'd1;  // 1-cycle latency
                             phy_state <= PHY_READ;
+                        end
+                    end
+                end
+
+                PHY_WCOLLECT: begin
+                    if (phy_req && phy_ready) begin
+                        phy_wbuf[phy_wgot[2:0]] <= phy_wdata;
+                        if (phy_wgot + 4'd1 >= phy_rem) begin
+                            phy_ready <= 1'b0;
+                            phy_cnt   <= 4'd1;
+                            phy_wgot  <= 4'd0;
+                            phy_state <= PHY_WRITE;
+                        end else begin
+                            phy_wgot <= phy_wgot + 4'd1;
+                        end
                     end
                 end
 
@@ -98,10 +133,15 @@ module tb_mp64_soc;
                     if (phy_cnt > 0) begin
                         phy_cnt <= phy_cnt - 1;
                     end else begin
-                        phy_rdata  <= ext_mem[phy_cur_addr[17:3]];
-                        phy_rvalid <= 1'b1;
-                        phy_ready  <= 1'b1;
-                        phy_state  <= PHY_IDLE;
+                        phy_rdata    <= ext_mem[phy_cur_addr[17:3]];
+                        phy_rvalid   <= 1'b1;
+                        phy_cur_addr <= phy_cur_addr + 64'd8;
+                        if (phy_rem <= 4'd1) begin
+                            phy_ready <= 1'b1;
+                            phy_state <= PHY_IDLE;
+                        end else begin
+                            phy_rem <= phy_rem - 4'd1;
+                        end
                     end
                 end
 
@@ -109,10 +149,16 @@ module tb_mp64_soc;
                     if (phy_cnt > 0) begin
                         phy_cnt <= phy_cnt - 1;
                     end else begin
-                        ext_mem[phy_cur_addr[17:3]] <= phy_wdata;
-                        phy_rvalid <= 1'b1;
-                        phy_ready  <= 1'b1;
-                        phy_state  <= PHY_IDLE;
+                        ext_mem[phy_cur_addr[17:3]] <= phy_wbuf[phy_wgot[2:0]];
+                        phy_rvalid   <= 1'b1;
+                        phy_cur_addr <= phy_cur_addr + 64'd8;
+                        phy_wgot     <= phy_wgot + 4'd1;
+                        if (phy_rem <= 4'd1) begin
+                            phy_ready <= 1'b1;
+                            phy_state <= PHY_IDLE;
+                        end else begin
+                            phy_rem <= phy_rem - 4'd1;
+                        end
                     end
                 end
             endcase

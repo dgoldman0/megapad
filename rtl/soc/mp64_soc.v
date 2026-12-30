@@ -1083,88 +1083,108 @@ module mp64_soc #(
     wire [3:0]  extmem_phy_burst_len;
 
     // ---- 64-bit port clients: the core path, then one per chiplet port ----
-    wire        xm_req;
-    wire [63:0] xm_addr;
-    wire [63:0] xm_wdata;
-    wire        xm_wen;
-    wire [1:0]  xm_size;
-    wire [63:0] xm_rdata;
-    wire        xm_ack;
-    wire        xm_error;
+    wire         xm_req;
+    wire [63:0]  xm_addr;
+    wire [63:0]  xm_wdata;
+    wire         xm_wen;
+    wire [1:0]   xm_size;
+    wire [3:0]   xm_burst_len;
+    wire [511:0] xm_burst_wdata;
+    wire [63:0]  xm_rdata;
+    wire         xm_ack;
+    wire         xm_last;
+    wire         xm_error;
 
     // The chiplet bridges' client ports (Chiplet Ports section below).
-    wire [CP_W-1:0]    cp_m_req;
-    wire [CP_W*64-1:0] cp_m_addr;
-    wire [CP_W*64-1:0] cp_m_wdata;
-    wire [CP_W-1:0]    cp_m_wen;
-    wire [CP_W*2-1:0]  cp_m_size;
-    wire [CP_W-1:0]    cp_m_ack;
-    wire [CP_W-1:0]    cp_m_error;
-    wire [CP_W*8-1:0]  cp_m_weight;
-    wire [CP_W*16-1:0] cp_m_bwlimit;
-    reg  [7:0]         ext_core_weight;   // the core path's weight
+    wire [CP_W-1:0]     cp_m_req;
+    wire [CP_W*64-1:0]  cp_m_addr;
+    wire [CP_W*64-1:0]  cp_m_wdata;
+    wire [CP_W-1:0]     cp_m_wen;
+    wire [CP_W*2-1:0]   cp_m_size;
+    wire [CP_W*4-1:0]   cp_m_burst_len;
+    wire [CP_W*512-1:0] cp_m_burst_wdata;
+    wire [CP_W-1:0]     cp_m_ack;
+    wire [CP_W-1:0]     cp_m_last;
+    wire [CP_W-1:0]     cp_m_error;
+    wire [CP_W*8-1:0]   cp_m_weight;
+    wire [CP_W*16-1:0]  cp_m_bwlimit;
+    reg  [7:0]          ext_core_weight;   // the core path's weight
 
     generate
         if (NUM_CHIPLET_PORTS > 0) begin : g_extmem_arb
             localparam integer XM_CLIENTS = 1 + NUM_CHIPLET_PORTS;
             localparam integer XM_BITS    = $clog2(XM_CLIENTS);
             wire [XM_CLIENTS-1:0] xc_ack;
+            wire [XM_CLIENTS-1:0] xc_last;
             wire [XM_CLIENTS-1:0] xc_error;
 
             mp64_extmem_arb #(
                 .N_CLIENTS   (XM_CLIENTS),
                 .CLIENT_BITS (XM_BITS)
             ) u_extmem_arb (
-                .clk      (sys_clk),
-                .rst_n    (sys_rst_n),
-                .c_req    ({cp_m_req,   mem_ext_req}),
-                .c_addr   ({cp_m_addr,  mem_ext_addr}),
-                .c_wdata  ({cp_m_wdata, mem_ext_wdata}),
-                .c_wen    ({cp_m_wen,   mem_ext_wen}),
-                .c_size   ({cp_m_size,  mem_ext_size}),
-                .c_ack    (xc_ack),
-                .c_error  (xc_error),
-                .c_rdata  (mem_ext_rdata),
-                .c_weight ({cp_m_weight,  ext_core_weight}),
-                .c_bwlimit({cp_m_bwlimit, 16'd0}),
-                .ext_req  (xm_req),
-                .ext_addr (xm_addr),
-                .ext_wdata(xm_wdata),
-                .ext_wen  (xm_wen),
-                .ext_size (xm_size),
-                .ext_rdata(xm_rdata),
-                .ext_ack  (xm_ack),
-                .ext_error(xm_error)
+                .clk           (sys_clk),
+                .rst_n         (sys_rst_n),
+                .c_req         ({cp_m_req,         mem_ext_req}),
+                .c_addr        ({cp_m_addr,        mem_ext_addr}),
+                .c_wdata       ({cp_m_wdata,       mem_ext_wdata}),
+                .c_wen         ({cp_m_wen,         mem_ext_wen}),
+                .c_size        ({cp_m_size,        mem_ext_size}),
+                .c_burst_len   ({cp_m_burst_len,   4'd1}),
+                .c_burst_wdata ({cp_m_burst_wdata, 512'd0}),
+                .c_ack         (xc_ack),
+                .c_last        (xc_last),
+                .c_error       (xc_error),
+                .c_rdata       (mem_ext_rdata),
+                .c_weight      ({cp_m_weight,      ext_core_weight}),
+                .c_bwlimit     ({cp_m_bwlimit,     16'd0}),
+                .ext_req       (xm_req),
+                .ext_addr      (xm_addr),
+                .ext_wdata     (xm_wdata),
+                .ext_wen       (xm_wen),
+                .ext_size      (xm_size),
+                .ext_burst_len (xm_burst_len),
+                .ext_burst_wdata(xm_burst_wdata),
+                .ext_rdata     (xm_rdata),
+                .ext_ack       (xm_ack),
+                .ext_last      (xm_last),
+                .ext_error     (xm_error)
             );
             assign mem_ext_ack = xc_ack[0];
             assign cp_m_ack    = xc_ack[XM_CLIENTS-1:1];
+            assign cp_m_last   = xc_last[XM_CLIENTS-1:1];
             assign cp_m_error  = xc_error[XM_CLIENTS-1:1];
         end else begin : g_no_extmem_arb
-            assign xm_req        = mem_ext_req;
-            assign xm_addr       = mem_ext_addr;
-            assign xm_wdata      = mem_ext_wdata;
-            assign xm_wen        = mem_ext_wen;
-            assign xm_size       = mem_ext_size;
-            assign mem_ext_rdata = xm_rdata;
-            assign mem_ext_ack   = xm_ack;
-            assign cp_m_ack      = {CP_W{1'b0}};
-            assign cp_m_error    = {CP_W{1'b0}};
+            assign xm_req         = mem_ext_req;
+            assign xm_addr        = mem_ext_addr;
+            assign xm_wdata       = mem_ext_wdata;
+            assign xm_wen         = mem_ext_wen;
+            assign xm_size        = mem_ext_size;
+            assign xm_burst_len   = 4'd1;
+            assign xm_burst_wdata = 512'd0;
+            assign mem_ext_rdata  = xm_rdata;
+            assign mem_ext_ack    = xm_ack;
+            assign cp_m_ack       = {CP_W{1'b0}};
+            assign cp_m_last      = {CP_W{1'b0}};
+            assign cp_m_error     = {CP_W{1'b0}};
         end
     endgenerate
 
     mp64_extmem u_extmem (
-        .clk       (sys_clk),
-        .rst_n     (sys_rst_n),
+        .clk             (sys_clk),
+        .rst_n           (sys_rst_n),
 
         // 64-bit port: the core path and the chiplet ports, arbitrated above
-        .cpu_req   (xm_req),
-        .cpu_addr  (xm_addr[31:0]),
-        .cpu_wdata (xm_wdata),
-        .cpu_wen   (xm_wen),
-        .cpu_size  (xm_size),
-        .cpu_rdata (xm_rdata),
-        .cpu_ack   (xm_ack),
-        .cpu_error (xm_error),
+        .cpu_req         (xm_req),
+        .cpu_addr        (xm_addr[31:0]),
+        .cpu_wdata       (xm_wdata),
+        .cpu_wen         (xm_wen),
+        .cpu_size        (xm_size),
+        .cpu_burst_len   (xm_burst_len),
+        .cpu_burst_wdata (xm_burst_wdata),
+        .cpu_rdata       (xm_rdata),
+        .cpu_ack         (xm_ack),
+        .cpu_last        (xm_last),
+        .cpu_error       (xm_error),
 
         // Tile port: mapped spans only (see ext_tile_mapped above)
         .tile_req  (ext_tile_req && ext_tile_mapped),
@@ -2201,16 +2221,19 @@ module mp64_soc #(
                     .sb_boot_addr (cl_sb_boot_addr[cpi*64 +: 64]),
                     .sb_boot_len  (cl_sb_boot_len[cpi*64 +: 64]),
                     .sb_boot_arg  (cl_sb_boot_arg[cpi*64 +: 64]),
-                    .m_req        (cp_m_req[cpi]),
-                    .m_addr       (cp_m_addr[cpi*64 +: 64]),
-                    .m_wdata      (cp_m_wdata[cpi*64 +: 64]),
-                    .m_wen        (cp_m_wen[cpi]),
-                    .m_size       (cp_m_size[cpi*2 +: 2]),
-                    .m_ack        (cp_m_ack[cpi]),
-                    .m_error      (cp_m_error[cpi]),
-                    .m_rdata      (xm_rdata),
-                    .m_weight     (cp_m_weight[cpi*8 +: 8]),
-                    .m_bwlimit    (cp_m_bwlimit[cpi*16 +: 16]),
+                    .m_req          (cp_m_req[cpi]),
+                    .m_addr         (cp_m_addr[cpi*64 +: 64]),
+                    .m_wdata        (cp_m_wdata[cpi*64 +: 64]),
+                    .m_wen          (cp_m_wen[cpi]),
+                    .m_size         (cp_m_size[cpi*2 +: 2]),
+                    .m_burst_len    (cp_m_burst_len[cpi*4 +: 4]),
+                    .m_burst_wdata  (cp_m_burst_wdata[cpi*512 +: 512]),
+                    .m_ack          (cp_m_ack[cpi]),
+                    .m_last         (cp_m_last[cpi]),
+                    .m_error        (cp_m_error[cpi]),
+                    .m_rdata        (xm_rdata),
+                    .m_weight       (cp_m_weight[cpi*8 +: 8]),
+                    .m_bwlimit      (cp_m_bwlimit[cpi*16 +: 16]),
                     .mb_db_valid  (cp_mb_db_valid[cpi]),
                     .mb_db_src    (cp_mb_db_src[
                         cpi*MP64_CORE_ID_BITS +: MP64_CORE_ID_BITS]),
@@ -2252,9 +2275,11 @@ module mp64_soc #(
                 assign cp_m_req[cpi]                 = 1'b0;
                 assign cp_m_addr[cpi*64 +: 64]       = 64'd0;
                 assign cp_m_wdata[cpi*64 +: 64]      = 64'd0;
-                assign cp_m_wen[cpi]                 = 1'b0;
-                assign cp_m_size[cpi*2 +: 2]         = 2'd0;
-                assign cp_m_weight[cpi*8 +: 8]       = 8'd0;
+                assign cp_m_wen[cpi]                  = 1'b0;
+                assign cp_m_size[cpi*2 +: 2]          = 2'd0;
+                assign cp_m_burst_len[cpi*4 +: 4]     = 4'd1;
+                assign cp_m_burst_wdata[cpi*512 +: 512] = 512'd0;
+                assign cp_m_weight[cpi*8 +: 8]        = 8'd0;
                 assign cp_m_bwlimit[cpi*16 +: 16]    = 16'd0;
                 assign cp_mb_take_valid[cpi]         = 1'b0;
                 assign cp_mb_take_src[

@@ -22,8 +22,12 @@ module tb_extmem;
     reg  [63:0]  cpu_wdata;
     reg          cpu_wen;
     reg  [1:0]   cpu_size;
+    reg  [3:0]   cpu_burst_len;
+    reg  [511:0] cpu_burst_wdata;
     wire [63:0]  cpu_rdata;
     wire         cpu_ack;
+    wire         cpu_last;
+    wire         cpu_error;
 
     reg          tile_req;
     reg  [31:0]  tile_addr;
@@ -100,8 +104,12 @@ module tb_extmem;
         .cpu_wdata       (cpu_wdata),
         .cpu_wen         (cpu_wen),
         .cpu_size        (cpu_size),
+        .cpu_burst_len   (cpu_burst_len),
+        .cpu_burst_wdata (cpu_burst_wdata),
         .cpu_rdata       (cpu_rdata),
         .cpu_ack         (cpu_ack),
+        .cpu_last        (cpu_last),
+        .cpu_error       (cpu_error),
         .tile_req        (tile_req),
         .tile_addr       (tile_addr),
         .tile_wdata      (tile_wdata),
@@ -128,11 +136,13 @@ module tb_extmem;
 
     task clear_inputs;
         begin
-            cpu_req     <= 1'b0;
-            cpu_addr    <= 32'd0;
-            cpu_wdata   <= 64'd0;
-            cpu_wen     <= 1'b0;
-            cpu_size    <= 2'd3;
+            cpu_req         <= 1'b0;
+            cpu_addr        <= 32'd0;
+            cpu_wdata       <= 64'd0;
+            cpu_wen         <= 1'b0;
+            cpu_size        <= 2'd3;
+            cpu_burst_len   <= 4'd1;
+            cpu_burst_wdata <= 512'd0;
             tile_req    <= 1'b0;
             tile_addr   <= 32'd0;
             tile_wdata  <= 512'd0;
@@ -338,7 +348,7 @@ module tb_extmem;
         @(posedge clk); #1;
 
         // --------------------------------------------------------------------
-        $display("--- Tile read: retained request and eight serialized words ---");
+        $display("--- Tile read: retained request and single 64-byte (8-word) burst ---");
         tile_words_before = tile_word_done_count;
         expected_image = 512'd0;
         for (beat = 0; beat < 8; beat = beat + 1)
@@ -354,26 +364,25 @@ module tb_extmem;
         tile_addr  <= 32'hDEAD_DEAD;
         tile_wdata <= {8{64'hBAD0_BAD0_BAD0_BAD0}};
 
+        wait_phy_req;
+        check("tile read presents base address and 8-word burst",
+              phy_addr == 32'hA000_0040 && !phy_wen &&
+              phy_burst_len == 4'd8);
+        launch_current_word;
         for (beat = 0; beat < 8; beat = beat + 1) begin
-            wait_phy_req;
-            check("tile read word address advances by eight bytes",
-                  phy_addr == (32'hA000_0040 + beat*8));
-            check("tile read launches one-word PHY requests",
-                  !phy_wen && phy_burst_len == 4'd1);
-            launch_current_word;
             respond_current_word(expected_image[beat*64 +: 64], 1'b0);
-            check("successful tile read word emits one completion pulse",
+            check("successful tile read beat emits one completion pulse",
                   tile_word_done);
             if (beat != 7)
-                check("tile ACK waits for all eight words", !tile_ack);
+                check("tile ACK waits for all eight beats", !tile_ack);
         end
         check("tile read returns one terminal success ACK",
               tile_ack && !tile_error);
         check("tile read assembles little-endian word order",
               tile_rdata == expected_image);
         check("tile request is accepted once", tile_accept_count == 1);
-        check("tile read launches exactly eight physical words",
-              phy_launch_count == 13);
+        check("tile read uses exactly one PHY burst launch",
+              phy_launch_count == 6);
         check("tile read accounts exactly eight successful physical words",
               tile_word_done_count == tile_words_before + 8);
         @(posedge clk); #1;
@@ -381,7 +390,7 @@ module tb_extmem;
               !tile_word_done);
 
         // --------------------------------------------------------------------
-        $display("--- Tile write retains all 512 payload bits after accept ---");
+        $display("--- Tile write: retained 512-bit payload and 64-byte write burst ---");
         tile_words_before = tile_word_done_count;
         write_image = 512'd0;
         for (beat = 0; beat < 8; beat = beat + 1)
@@ -399,16 +408,25 @@ module tb_extmem;
         tile_wdata <= 512'd0;
         tile_wen   <= 1'b0;
 
+        wait_phy_req;
+        @(negedge clk);
+        phy_ready <= 1'b1;
         for (beat = 0; beat < 8; beat = beat + 1) begin
-            wait_phy_req;
-            check("tile write word address advances by eight bytes",
+            #1;
+            check("tile write beat address advances by eight bytes",
+                  phy_req && phy_wen && phy_burst_len == 4'd8 &&
                   phy_addr == (32'hB000_0080 + beat*8));
-            check("tile write uses retained word payload",
-                  phy_wen &&
+            check("tile write beat carries retained payload word",
                   phy_wdata == write_image[beat*64 +: 64]);
-            launch_current_word;
+            @(posedge clk); #1;
+        end
+        check("PHY request drops after eighth write beat", !phy_req);
+        @(negedge clk);
+        phy_ready <= 1'b0;
+
+        for (beat = 0; beat < 8; beat = beat + 1) begin
             respond_current_word(64'd0, 1'b0);
-            check("successful tile write word emits one completion pulse",
+            check("successful tile write beat emits one completion pulse",
                   tile_word_done);
         end
         check("tile write returns terminal success", tile_ack && !tile_error);
@@ -418,7 +436,7 @@ module tb_extmem;
         @(posedge clk); #1;
 
         // --------------------------------------------------------------------
-        $display("--- Tile PHY error stops at exact word and keeps prefix ---");
+        $display("--- Tile PHY error mid-burst stops at exact beat and flushes PHY ---");
         tile_words_before = tile_word_done_count;
         write_image = {8{64'hD300_D300_D300_D300}};
         @(negedge clk);
@@ -430,11 +448,14 @@ module tb_extmem;
         @(negedge clk);
         tile_req <= 1'b0;
 
+        wait_phy_req;
+        @(negedge clk);
+        phy_ready <= 1'b1;
+        repeat (8) @(posedge clk);
+        @(negedge clk);
+        phy_ready <= 1'b0;
+
         for (beat = 0; beat < 3; beat = beat + 1) begin
-            wait_phy_req;
-            check("faulting write exposes expected current word",
-                  phy_addr == (32'hC000_0100 + beat*8));
-            launch_current_word;
             respond_current_word(64'd0, beat == 2);
             check("faulting tile transfer counts only successful prefix words",
                   tile_word_done == (beat != 2));
@@ -445,11 +466,95 @@ module tb_extmem;
               tile_fault_addr == 64'h0000_0000_C000_0110);
         check("faulting tile transfer accounts exact acknowledged prefix",
               tile_word_done_count == tile_words_before + 2);
+        check("mid-burst error asserts PHY cancel to flush remaining beats",
+              phy_cancel);
+        @(negedge clk);
+        phy_cancel_done <= 1'b1;
+        @(posedge clk); #1;
+        check("PHY flush completion reopens controller after mid-burst error",
+              !phy_cancel);
+        @(negedge clk);
+        phy_cancel_done <= 1'b0;
         repeat (4) begin
             @(posedge clk); #1;
         end
         check("no word after the fault is launched",
-              phy_launch_count == 24);
+              phy_launch_count == 22);
+
+        // --------------------------------------------------------------------
+        $display("--- CPU/arbiter 64-byte read and write bursts ---");
+        begin : cpu_burst_tests
+            reg [511:0] cb_wimg;
+            reg [511:0] cb_rimg;
+            integer     cbeat;
+            integer     launches0;
+            cb_wimg = 512'd0;
+            cb_rimg = 512'd0;
+            for (cbeat = 0; cbeat < 8; cbeat = cbeat + 1)
+                cb_wimg[cbeat*64 +: 64] = 64'hCA00_0000_0000_0000 + cbeat;
+
+            // CPU 8-word read burst: 1 launch, 8 cpu_ack beats, cpu_last on beat 7
+            launches0 = phy_launch_count;
+            @(negedge clk);
+            cpu_req         <= 1'b1;
+            cpu_addr        <= 32'h8000_1000;
+            cpu_wen         <= 1'b0;
+            cpu_size        <= 2'd3;
+            cpu_burst_len   <= 4'd8;
+            wait_phy_req;
+            check("CPU read burst launches once with phy_burst_len = 8",
+                  !phy_wen && phy_addr == 32'h8000_1000 &&
+                  phy_burst_len == 4'd8);
+            launch_current_word;
+            for (cbeat = 0; cbeat < 8; cbeat = cbeat + 1) begin
+                respond_current_word(cb_wimg[cbeat*64 +: 64], 1'b0);
+                cb_rimg[cbeat*64 +: 64] = cpu_rdata;
+                check("CPU read burst emits cpu_ack per beat with cpu_last on final beat",
+                      cpu_ack && !cpu_error && (cpu_last == (cbeat == 7)));
+            end
+            check("CPU read burst returns all 8 words in order with 1 launch",
+                  cb_rimg == cb_wimg && phy_launch_count == launches0 + 1);
+            @(negedge clk);
+            cpu_req <= 1'b0;
+            @(posedge clk); #1;
+
+            // CPU 8-word write burst: streams 8 consecutive beats, 8 acks, cpu_last on beat 7
+            launches0 = phy_launch_count;
+            @(negedge clk);
+            cpu_req         <= 1'b1;
+            cpu_addr        <= 32'h8000_2000;
+            cpu_wen         <= 1'b1;
+            cpu_size        <= 2'd3;
+            cpu_burst_len   <= 4'd8;
+            cpu_burst_wdata <= cb_wimg;
+            wait_phy_req;
+            @(negedge clk);
+            phy_ready <= 1'b1;
+            for (cbeat = 0; cbeat < 8; cbeat = cbeat + 1) begin
+                #1;
+                check("CPU write burst beat matches address and payload",
+                      phy_req && phy_wen && phy_burst_len == 4'd8 &&
+                      phy_addr == (32'h8000_2000 + cbeat*8) &&
+                      phy_wdata == cb_wimg[cbeat*64 +: 64]);
+                @(posedge clk); #1;
+            end
+            check("PHY request drops after eighth CPU write beat", !phy_req);
+            @(negedge clk);
+            phy_ready <= 1'b0;
+            for (cbeat = 0; cbeat < 8; cbeat = cbeat + 1) begin
+                respond_current_word(64'd0, 1'b0);
+                check("CPU write burst emits cpu_ack per beat with cpu_last on final beat",
+                      cpu_ack && !cpu_error && (cpu_last == (cbeat == 7)));
+            end
+            check("CPU write burst launched exactly 8 streamed beats",
+                  phy_launch_count == launches0 + 8);
+            @(negedge clk);
+            cpu_req         <= 1'b0;
+            cpu_wen         <= 1'b0;
+            cpu_burst_len   <= 4'd1;
+            cpu_burst_wdata <= 512'd0;
+            @(posedge clk); #1;
+        end
 
         // --------------------------------------------------------------------
         $display("--- Tile cancel before launch issues no physical word ---");
@@ -504,17 +609,21 @@ module tb_extmem;
             repeat (3) begin
                 @(posedge clk); #1;
             end
-            check("canceled accepted word remains in drain state", !tile_ack);
-            respond_current_word(64'h1111_2222_3333_4444, 1'b0);
-            check("drained canceled word returns target-only ACK",
+            check("canceled accepted burst remains in drain state", !tile_ack);
+            for (beat = 0; beat < 8; beat = beat + 1) begin
+                respond_current_word(64'h1111_2222_3333_4444, 1'b0);
+                if (beat != 7)
+                    check("drain waits for all launched burst beats", !tile_ack);
+            end
+            check("drained canceled burst returns target-only ACK",
                   tile_ack && !tile_error);
-            check("drained canceled word is not architecturally completed",
+            check("drained canceled burst is not architecturally completed",
                   !tile_word_done &&
                   tile_word_done_count == tile_words_before);
             repeat (4) begin
                 @(posedge clk); #1;
             end
-            check("post-launch cancel suppresses all later words",
+            check("post-launch cancel issues no further PHY launch",
                   phy_launch_count == launches_before + 1);
         end
 
@@ -578,8 +687,9 @@ module tb_extmem;
             @(negedge clk);
             phy_ack     <= 1'b0;
             tile_cancel <= 1'b1;
-            @(posedge clk); #1;
-            check("deadline-win transfer can cancel before its next word",
+            for (beat = 1; beat < 8; beat = beat + 1)
+                respond_current_word(64'd0, 1'b0);
+            check("deadline-win burst drains remaining beats cleanly when canceled",
                   tile_ack && !tile_error);
             @(negedge clk);
             tile_cancel <= 1'b0;
@@ -654,7 +764,8 @@ module tb_extmem;
         check("late ACK cannot contaminate replacement read data",
               tile_rdata[63:0] == 64'hACCE_5510_ACCE_5510);
         tile_cancel <= 1'b1;
-        @(posedge clk); #1;
+        for (beat = 1; beat < 8; beat = beat + 1)
+            respond_current_word(64'd0, 1'b0);
         check("replacement can retire normally after reuse",
               tile_ack && !tile_error);
         @(negedge clk);
@@ -717,7 +828,8 @@ module tb_extmem;
         check("post-reset response is not stale reset-era data",
               tile_rdata[63:0] == 64'h5151_5252_5353_5454);
         tile_cancel <= 1'b1;
-        @(posedge clk); #1;
+        for (beat = 1; beat < 8; beat = beat + 1)
+            respond_current_word(64'd0, 1'b0);
         check("post-reset transfer remains usable", tile_ack && !tile_error);
         @(negedge clk);
         tile_cancel <= 1'b0;

@@ -55,37 +55,82 @@ module tb_soc_chiplet;
     reg         phy_rvalid;
 
     reg [63:0] xmem [0:131071];
-    reg        ppend;
+    reg [1:0]  pstate;
     reg [3:0]  pcnt;
-    reg [63:0] p_addr, p_wdata;
+    reg [63:0] p_addr;
     reg        p_wen;
+    reg [3:0]  p_rem;
+    reg [3:0]  p_wgot;
+    reg [63:0] p_wbuf [0:7];
     integer    phy_launches;
     integer    xi;
     initial for (xi = 0; xi < 131072; xi = xi + 1) xmem[xi] = 64'd0;
 
+    localparam [1:0] P_IDLE = 2'd0, P_WCOL = 2'd1, P_WAIT = 2'd2;
     wire [16:0] p_index = p_addr[19:3];
     always @(posedge clk) begin
         phy_rvalid <= 1'b0;
         if (!rst_n || phy_cancel) begin
-            ppend <= 1'b0;
-        end else if (phy_req && !ppend) begin
-            ppend   <= 1'b1;
-            pcnt    <= 4'd2;
-            p_addr  <= phy_addr;
-            p_wdata <= phy_wdata;
-            p_wen   <= phy_wen;
-            phy_launches = phy_launches + 1;
-        end else if (ppend) begin
-            if (pcnt == 4'd0) begin
-                ppend      <= 1'b0;
-                phy_rvalid <= 1'b1;
-                if (p_wen)
-                    xmem[p_index] <= p_wdata;
-                else
-                    phy_rdata <= xmem[p_index];
-            end else begin
-                pcnt <= pcnt - 4'd1;
-            end
+            pstate <= P_IDLE;
+            p_rem  <= 4'd0;
+            p_wgot <= 4'd0;
+        end else begin
+            case (pstate)
+                P_IDLE: begin
+                    if (phy_req) begin
+                        p_addr       <= phy_addr;
+                        p_wen        <= phy_wen;
+                        p_rem        <= (phy_burst_len[3:0] == 4'd0)
+                                        ? 4'd1 : phy_burst_len[3:0];
+                        phy_launches = phy_launches + 1;
+                        if (phy_wen) begin
+                            p_wbuf[0] <= phy_wdata;
+                            if (phy_burst_len[3:0] <= 4'd1) begin
+                                pcnt   <= 4'd2;
+                                p_wgot <= 4'd0;
+                                pstate <= P_WAIT;
+                            end else begin
+                                p_wgot <= 4'd1;
+                                pstate <= P_WCOL;
+                            end
+                        end else begin
+                            pcnt   <= 4'd2;
+                            p_wgot <= 4'd0;
+                            pstate <= P_WAIT;
+                        end
+                    end
+                end
+                P_WCOL: begin
+                    if (phy_req) begin
+                        p_wbuf[p_wgot[2:0]] <= phy_wdata;
+                        if (p_wgot + 4'd1 >= p_rem) begin
+                            pcnt   <= 4'd2;
+                            p_wgot <= 4'd0;
+                            pstate <= P_WAIT;
+                        end else begin
+                            p_wgot <= p_wgot + 4'd1;
+                        end
+                    end
+                end
+                P_WAIT: begin
+                    if (pcnt == 4'd0) begin
+                        phy_rvalid <= 1'b1;
+                        if (p_wen)
+                            xmem[p_index] <= p_wbuf[p_wgot[2:0]];
+                        else
+                            phy_rdata <= xmem[p_index];
+                        p_addr <= p_addr + 64'd8;
+                        p_wgot <= p_wgot + 4'd1;
+                        if (p_rem <= 4'd1)
+                            pstate <= P_IDLE;
+                        else
+                            p_rem <= p_rem - 4'd1;
+                    end else begin
+                        pcnt <= pcnt - 4'd1;
+                    end
+                end
+                default: pstate <= P_IDLE;
+            endcase
         end
     end
 

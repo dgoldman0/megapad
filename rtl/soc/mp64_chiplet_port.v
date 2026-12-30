@@ -188,16 +188,19 @@ module mp64_chiplet_port #(
     output wire [63:0] sb_boot_arg,
 
     // === External-memory client port (to mp64_extmem_arb) ===
-    output wire        m_req,
-    output wire [63:0] m_addr,
-    output wire [63:0] m_wdata,
-    output wire        m_wen,
-    output wire [1:0]  m_size,
-    input  wire        m_ack,
-    input  wire        m_error,
-    input  wire [63:0] m_rdata,
-    output wire [7:0]  m_weight,
-    output wire [15:0] m_bwlimit,
+    output wire         m_req,
+    output wire [63:0]  m_addr,
+    output wire [63:0]  m_wdata,
+    output wire         m_wen,
+    output wire [1:0]   m_size,
+    output wire [3:0]   m_burst_len,
+    output wire [511:0] m_burst_wdata,
+    input  wire         m_ack,
+    input  wire         m_last,
+    input  wire         m_error,
+    input  wire [63:0]  m_rdata,
+    output wire [7:0]   m_weight,
+    output wire [15:0]  m_bwlimit,
 
     // === Mailbox ===
     input  wire        mb_db_valid,    // a doorbell is pending for this port
@@ -432,31 +435,59 @@ module mp64_chiplet_port #(
     end
 
     // ========================================================================
-    // Request state
+    // Request state (with 64-byte / 8-word burst chunk buffer)
     // ========================================================================
     localparam [2:0] ST_IDLE  = 3'd0;
     localparam [2:0] ST_CHECK = 3'd1;
     localparam [2:0] ST_MEM   = 3'd2;
     localparam [2:0] ST_RESP  = 3'd3;
-    localparam [2:0] ST_WDATA = 3'd4;   // a write burst awaits its next word
+    localparam [2:0] ST_WDATA = 3'd4;   // a write burst collects its chunk words
 
     reg [2:0]  state;
-    reg [63:0] rq_addr;        // address of the current word
+    reg [63:0] rq_addr;        // address of the current chunk / word
     reg [63:0] rq_wdata;
     reg        rq_wen;
     reg [1:0]  rq_size;
-    reg [7:0]  rq_left;        // words of the burst after the current one
+    reg [7:0]  rq_left;        // words of the burst after the current word/start
     reg        rq_cancelled;
+
+    // 8-word (64-byte) staging buffer decouples link pacing from DRAM bursts
+    // so link stalls can never backpressure mp64_extmem or MegaPad cores.
+    reg [63:0] rq_buf [0:7];
+    reg [3:0]  rq_chunk_len;   // 1..8 words in the active external-memory burst
+    reg [2:0]  rq_chunk_idx;   // word index inside rq_buf[0..7]
+
+    // Cap chunk size to 8 words (64 bytes), and never above a non-zero
+    // qos_bwlimit < 8 so tight QoS epochs never overshoot or stall.
+    wire [3:0] max_chunk =
+        (qos_bwlimit != 16'd0 && qos_bwlimit < 16'd8)
+            ? qos_bwlimit[3:0] : 4'd8;
+    wire [8:0] rq_rem_words = {1'b0, rq_left} + 9'd1;
+    wire [3:0] first_chunk  =
+        (rq_size == BUS_DWORD && rq_left != 8'd0)
+            ? ((rq_rem_words >= {5'd0, max_chunk}) ? max_chunk
+                                                   : rq_rem_words[3:0])
+            : 4'd1;
+    wire [8:0] wr_rem_after = rq_rem_words - {5'd0, rq_chunk_len};
+    wire [3:0] next_wr_chunk =
+        (wr_rem_after >= {5'd0, max_chunk}) ? max_chunk : wr_rem_after[3:0];
+    wire [3:0] next_rd_chunk =
+        ({1'b0, rq_left} >= {5'd0, max_chunk}) ? max_chunk : rq_left[3:0];
 
     assign lk_rq_ready = link_up &&
                          (state == ST_IDLE || state == ST_WDATA);
     assign lk_rs_valid = link_up && (state == ST_RESP);
 
-    assign m_req   = (state == ST_MEM);
-    assign m_addr  = rq_addr;
-    assign m_wdata = rq_wdata;
-    assign m_wen   = rq_wen;
-    assign m_size  = rq_size;
+    assign m_req         = (state == ST_MEM);
+    assign m_addr        = rq_addr;
+    assign m_wdata       = (rq_chunk_len > 4'd1) ? rq_buf[0] : rq_wdata;
+    assign m_wen         = rq_wen;
+    assign m_size        = rq_size;
+    assign m_burst_len   = rq_chunk_len;
+    assign m_burst_wdata = {
+        rq_buf[7], rq_buf[6], rq_buf[5], rq_buf[4],
+        rq_buf[3], rq_buf[2], rq_buf[1], rq_buf[0]
+    };
 
     // ========================================================================
     // Admission check on the latched request
@@ -561,6 +592,10 @@ module mp64_chiplet_port #(
             rq_size      <= BUS_DWORD;
             rq_left      <= 8'd0;
             rq_cancelled <= 1'b0;
+            rq_chunk_len <= 4'd1;
+            rq_chunk_idx <= 3'd0;
+            for (ri = 0; ri < 8; ri = ri + 1)
+                rq_buf[ri] <= 64'd0;
             lk_rs_rdata  <= 64'd0;
             lk_rs_code   <= LK_OK;
             lk_rs_last   <= 1'b1;
@@ -630,13 +665,16 @@ module mp64_chiplet_port #(
             case (state)
                 ST_IDLE: begin
                     rq_cancelled <= 1'b0;
+                    rq_chunk_len <= 4'd1;
+                    rq_chunk_idx <= 3'd0;
                     if (lk_rq_valid && lk_rq_ready) begin
-                        rq_addr  <= lk_rq_addr;
-                        rq_wdata <= lk_rq_wdata;
-                        rq_wen   <= lk_rq_wen;
-                        rq_size  <= lk_rq_size;
-                        rq_left  <= lk_rq_len;
-                        state    <= ST_CHECK;
+                        rq_addr   <= lk_rq_addr;
+                        rq_wdata  <= lk_rq_wdata;
+                        rq_buf[0] <= lk_rq_wdata;
+                        rq_wen    <= lk_rq_wen;
+                        rq_size   <= lk_rq_size;
+                        rq_left   <= lk_rq_len;
+                        state     <= ST_CHECK;
                     end
                 end
 
@@ -647,7 +685,17 @@ module mp64_chiplet_port #(
                         lk_rs_code <= LK_CANCELLED;
                         state      <= ST_RESP;
                     end else if (rq_admit) begin
-                        state <= ST_MEM;
+                        rq_chunk_len <= first_chunk;
+                        if (rq_wen && (first_chunk > 4'd1)) begin
+                            // Beat 0 is already in rq_buf[0]; collect beats
+                            // 1..first_chunk-1 from the link before launching
+                            // the external-memory burst.
+                            rq_chunk_idx <= 3'd1;
+                            state        <= ST_WDATA;
+                        end else begin
+                            rq_chunk_idx <= 3'd0;
+                            state        <= ST_MEM;
+                        end
                     end else begin
                         lk_rs_code <= LK_REFUSED;
                         state      <= ST_RESP;
@@ -658,27 +706,48 @@ module mp64_chiplet_port #(
                     if (lk_rq_cancel || !link_up)
                         rq_cancelled <= 1'b1;
                     if (m_ack) begin
-                        if (rq_cancelled || lk_rq_cancel || !link_up) begin
-                            lk_rs_rdata <= 64'd0;
-                            lk_rs_code  <= LK_CANCELLED;
-                            lk_rs_last  <= 1'b1;
-                            state       <= ST_RESP;
-                        end else if (m_error) begin
-                            lk_rs_rdata <= 64'd0;
-                            lk_rs_code  <= LK_MEM_ERROR;
-                            lk_rs_last  <= 1'b1;
-                            state       <= ST_RESP;
-                        end else if (rq_wen && rq_left != 8'd0) begin
-                            // A written word of a burst: take the next one.
-                            rq_addr <= rq_addr + 64'd8;
-                            rq_left <= rq_left - 8'd1;
-                            state   <= ST_WDATA;
+                        if (!rq_wen)
+                            rq_buf[rq_chunk_idx] <= m_rdata;
+
+                        if (m_last || m_error) begin
+                            if (rq_cancelled || lk_rq_cancel || !link_up) begin
+                                lk_rs_rdata <= 64'd0;
+                                lk_rs_code  <= LK_CANCELLED;
+                                lk_rs_last  <= 1'b1;
+                                state       <= ST_RESP;
+                            end else if (m_error) begin
+                                lk_rs_rdata <= 64'd0;
+                                lk_rs_code  <= LK_MEM_ERROR;
+                                lk_rs_last  <= 1'b1;
+                                state       <= ST_RESP;
+                            end else if (rq_wen) begin
+                                if ({5'd0, rq_chunk_len} <= {1'b0, rq_left}) begin
+                                    // More write chunks remain in this burst.
+                                    rq_addr      <= rq_addr +
+                                        {57'd0, rq_chunk_len, 3'b000};
+                                    rq_left      <= rq_left -
+                                        {4'd0, rq_chunk_len};
+                                    rq_chunk_len <= next_wr_chunk;
+                                    rq_chunk_idx <= 3'd0;
+                                    state        <= ST_WDATA;
+                                end else begin
+                                    lk_rs_rdata <= 64'd0;
+                                    lk_rs_code  <= LK_OK;
+                                    lk_rs_last  <= 1'b1;
+                                    state       <= ST_RESP;
+                                end
+                            end else begin
+                                // Read single beat or buffered chunk ready.
+                                lk_rs_rdata  <= (rq_chunk_len == 4'd1)
+                                                ? m_rdata : rq_buf[0];
+                                lk_rs_code   <= LK_OK;
+                                lk_rs_last   <= (rq_left == 8'd0);
+                                rq_chunk_idx <= 3'd0;
+                                state        <= ST_RESP;
+                            end
                         end else begin
-                            // A read word, or the last written word.
-                            lk_rs_rdata <= rq_wen ? 64'd0 : m_rdata;
-                            lk_rs_code  <= LK_OK;
-                            lk_rs_last  <= (rq_left == 8'd0);
-                            state       <= ST_RESP;
+                            // Intermediate beat of an active burst.
+                            rq_chunk_idx <= rq_chunk_idx + 3'd1;
                         end
                     end
                 end
@@ -690,8 +759,15 @@ module mp64_chiplet_port #(
                         lk_rs_last  <= 1'b1;
                         state       <= ST_RESP;
                     end else if (lk_rq_valid) begin
-                        rq_wdata <= lk_rq_wdata;
-                        state    <= ST_MEM;
+                        rq_buf[rq_chunk_idx] <= lk_rq_wdata;
+                        if (rq_chunk_idx == 3'd0)
+                            rq_wdata <= lk_rq_wdata;
+                        if ({1'b0, rq_chunk_idx} + 4'd1 == rq_chunk_len) begin
+                            rq_chunk_idx <= 3'd0;
+                            state        <= ST_MEM;
+                        end else begin
+                            rq_chunk_idx <= rq_chunk_idx + 3'd1;
+                        end
                     end
                 end
 
@@ -710,10 +786,21 @@ module mp64_chiplet_port #(
                             lk_rs_rdata <= 64'd0;
                             lk_rs_code  <= LK_CANCELLED;
                             lk_rs_last  <= 1'b1;
+                        end else if ({1'b0, rq_chunk_idx} + 4'd1 <
+                                     rq_chunk_len) begin
+                            // Emit next buffered word from this 64B chunk.
+                            rq_addr      <= rq_addr + 64'd8;
+                            rq_left      <= rq_left - 8'd1;
+                            rq_chunk_idx <= rq_chunk_idx + 3'd1;
+                            lk_rs_rdata  <= rq_buf[rq_chunk_idx + 3'd1];
+                            lk_rs_last   <= (rq_left == 8'd1);
                         end else begin
-                            rq_addr <= rq_addr + 64'd8;
-                            rq_left <= rq_left - 8'd1;
-                            state   <= ST_MEM;
+                            // Chunk drained; fetch the next chunk (<= 8 words).
+                            rq_addr      <= rq_addr + 64'd8;
+                            rq_left      <= rq_left - 8'd1;
+                            rq_chunk_len <= next_rd_chunk;
+                            rq_chunk_idx <= 3'd0;
+                            state        <= ST_MEM;
                         end
                     end
                 end

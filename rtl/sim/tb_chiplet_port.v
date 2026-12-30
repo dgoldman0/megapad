@@ -99,12 +99,14 @@ module tb_chiplet_port;
     wire [7:0]  sb_id_index;
     wire [63:0] sb_boot_addr, sb_boot_len, sb_boot_arg;
 
-    wire        m_req, m_wen;
-    wire [63:0] m_addr, m_wdata;
-    wire [1:0]  m_size;
-    reg         m_ack, m_error;
-    reg  [63:0] m_rdata;
-    wire [7:0]  m_weight;
+    wire         m_req, m_wen;
+    wire [63:0]  m_addr, m_wdata;
+    wire [1:0]   m_size;
+    wire [3:0]   m_burst_len;
+    wire [511:0] m_burst_wdata;
+    reg          m_ack, m_last, m_error;
+    reg  [63:0]  m_rdata;
+    wire [7:0]   m_weight;
     wire [15:0] m_bwlimit;
 
     reg         mb_db_valid;
@@ -169,47 +171,82 @@ module tb_chiplet_port;
         .sb_boot_len(sb_boot_len),
         .sb_boot_arg(sb_boot_arg),
         .m_req(m_req), .m_addr(m_addr), .m_wdata(m_wdata), .m_wen(m_wen),
-        .m_size(m_size), .m_ack(m_ack), .m_error(m_error),
-        .m_rdata(m_rdata), .m_weight(m_weight), .m_bwlimit(m_bwlimit),
+        .m_size(m_size), .m_burst_len(m_burst_len),
+        .m_burst_wdata(m_burst_wdata), .m_ack(m_ack), .m_last(m_last),
+        .m_error(m_error), .m_rdata(m_rdata), .m_weight(m_weight),
+        .m_bwlimit(m_bwlimit),
         .mb_db_valid(mb_db_valid), .mb_db_src(mb_db_src),
         .mb_take_valid(mb_take_valid), .mb_take_src(mb_take_src),
         .mb_send_valid(mb_send_valid), .mb_send_dst(mb_send_dst)
     );
 
     // ------------------------------------------------------------------
-    // External-memory client stand-in: whole-word store, fixed latency
+    // External-memory client stand-in: 1..8 beat burst store, fixed latency
     // ------------------------------------------------------------------
     reg [63:0] mem [0:4095];
     integer    mem_latency;
-    integer    mem_count;        // accesses that reached memory
+    integer    mem_count;        // 64-bit word beats that reached memory
+    integer    mem_bursts;       // distinct burst/single transactions launched
     reg        mem_fail;         // answer the next access with an error
     integer    mwait;
+    reg        mactive;
+    reg [3:0]  mbeat;
+    reg [3:0]  mlen;
+    reg [63:0] maddr_r;
+    reg        mwen_r;
+    reg [511:0] mbwdata_r;
+    reg [63:0] mwdata_r;
     integer    mi;
-    initial for (mi = 0; mi < 4096; mi = mi + 1) mem[mi] = 64'd0;
+    initial begin
+        for (mi = 0; mi < 4096; mi = mi + 1) mem[mi] = 64'd0;
+        mem_bursts = 0;
+    end
 
     always @(posedge clk) begin
         m_ack   <= 1'b0;
+        m_last  <= 1'b0;
         m_error <= 1'b0;
         if (!rst_n) begin
-            mwait <= 0;
-        end else if (m_req && !m_ack) begin
-            if (mwait == mem_latency) begin
-                mwait <= 0;
-                m_ack <= 1'b1;
+            mwait   <= 0;
+            mactive <= 1'b0;
+            mbeat   <= 4'd0;
+            mlen    <= 4'd1;
+        end else if (mactive) begin
+            if (mwait > 0) begin
+                mwait <= mwait - 1;
+            end else begin
+                m_ack     <= 1'b1;
                 mem_count = mem_count + 1;
                 if (mem_fail) begin
                     m_error <= 1'b1;
+                    m_last  <= 1'b1;
                     m_rdata <= 64'd0;
-                end else if (m_wen) begin
-                    mem[m_addr[14:3]] <= m_wdata;
+                    mactive <= 1'b0;
                 end else begin
-                    m_rdata <= mem[m_addr[14:3]];
+                    if (mwen_r)
+                        mem[maddr_r[14:3]] <= (mlen > 4'd1)
+                            ? mbwdata_r[mbeat[2:0]*64 +: 64] : mwdata_r;
+                    else
+                        m_rdata <= mem[maddr_r[14:3]];
+                    maddr_r <= maddr_r + 64'd8;
+                    if (mbeat + 4'd1 >= mlen) begin
+                        m_last  <= 1'b1;
+                        mactive <= 1'b0;
+                    end else begin
+                        mbeat <= mbeat + 4'd1;
+                    end
                 end
-            end else begin
-                mwait <= mwait + 1;
             end
-        end else begin
-            mwait <= 0;
+        end else if (m_req && !m_last) begin
+            mactive    <= 1'b1;
+            mwait      <= mem_latency;
+            mbeat      <= 4'd0;
+            mlen       <= (m_burst_len == 4'd0) ? 4'd1 : m_burst_len;
+            maddr_r    <= m_addr;
+            mwen_r     <= m_wen;
+            mwdata_r   <= m_wdata;
+            mbwdata_r  <= m_burst_wdata;
+            mem_bursts = mem_bursts + 1;
         end
     end
 
@@ -848,63 +885,99 @@ module tb_chiplet_port;
               rs_code == LK_OK);
 
         // --------------------------------------------------------------
-        $display("\nBursts");
+        $display("\nBursts (64-byte / 8-word chunked)");
         // Range 1 is [0x0030_0000, 0x0030_1000), read and write.
         mem[12'h040] = 64'hB000; mem[12'h041] = 64'hB001;
         mem[12'h042] = 64'hB002; mem[12'h043] = 64'hB003;
         prev_n = mem_count;
-        burst_read(64'h0030_0200, 8'd3, 2'd3, 0);
-        check("a read burst of four words gives four responses",
-              b_n == 4 && mem_count == prev_n + 4);
-        check("the words arrive in order",
-              b_data[0] == 64'hB000 && b_data[1] == 64'hB001 &&
-              b_data[2] == 64'hB002 && b_data[3] == 64'hB003);
-        check("only the fourth is marked last",
-              !b_last[0] && !b_last[1] && !b_last[2] && b_last[3]);
-        prev_n = mem_count;
-        burst_read(64'h0030_0FF0, 8'd3, 2'd3, 0);
-        check("a burst that leaves the range is refused whole, once",
-              b_n == 1 && b_code[0] == LK_REFUSED && b_last[0] &&
-              mem_count == prev_n);
-        reg_read(R_FAULT_INFO);
-        check("the record holds the burst's length", rd[15:8] == 8'd3);
-        reg_write(R_STATUS, 64'h10);
-        burst_read(64'h0030_0200, 8'd1, 2'd2, 0);
-        check("a burst of sub-word accesses is refused as misaligned",
-              b_n == 1 && b_code[0] == LK_REFUSED);
-        reg_read(R_FAULT_INFO);
-        check("with that reason", rd[7:4] == 4'd2);
-        reg_write(R_STATUS, 64'h10);
+        begin : burst_checks
+            integer prev_b;
+            integer wi_b;
+            prev_b = mem_bursts;
+            burst_read(64'h0030_0200, 8'd3, 2'd3, 0);
+            check("a read burst of four words gives four responses in one memory burst",
+                  b_n == 4 && mem_count == prev_n + 4 && mem_bursts == prev_b + 1);
+            check("the words arrive in order",
+                  b_data[0] == 64'hB000 && b_data[1] == 64'hB001 &&
+                  b_data[2] == 64'hB002 && b_data[3] == 64'hB003);
+            check("only the fourth is marked last",
+                  !b_last[0] && !b_last[1] && !b_last[2] && b_last[3]);
+            prev_n = mem_count;
+            burst_read(64'h0030_0FF0, 8'd3, 2'd3, 0);
+            check("a burst that leaves the range is refused whole, once",
+                  b_n == 1 && b_code[0] == LK_REFUSED && b_last[0] &&
+                  mem_count == prev_n);
+            reg_read(R_FAULT_INFO);
+            check("the record holds the burst's length", rd[15:8] == 8'd3);
+            reg_write(R_STATUS, 64'h10);
+            burst_read(64'h0030_0200, 8'd1, 2'd2, 0);
+            check("a burst of sub-word accesses is refused as misaligned",
+                  b_n == 1 && b_code[0] == LK_REFUSED);
+            reg_read(R_FAULT_INFO);
+            check("with that reason", rd[7:4] == 4'd2);
+            reg_write(R_STATUS, 64'h10);
 
-        prev_n = mem_count;
-        burst_write(64'h0030_0300, 8'd2, 64'hC0DE_0000, 0);
-        check("a write burst of three words gives one response, OK",
-              b_n == 1 && b_code[0] == LK_OK && b_last[0]);
-        check("the three words are in memory",
-              mem_count == prev_n + 3 &&
-              mem[12'h060] == 64'hC0DE_0000 &&
-              mem[12'h061] == 64'hC0DE_0001 &&
-              mem[12'h062] == 64'hC0DE_0002);
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_write(64'h0030_0300, 8'd2, 64'hC0DE_0000, 0);
+            check("a write burst of three words gives one response, OK",
+                  b_n == 1 && b_code[0] == LK_OK && b_last[0]);
+            check("the three words land in one memory burst",
+                  mem_count == prev_n + 3 && mem_bursts == prev_b + 1 &&
+                  mem[12'h060] == 64'hC0DE_0000 &&
+                  mem[12'h061] == 64'hC0DE_0001 &&
+                  mem[12'h062] == 64'hC0DE_0002);
 
-        prev_n = mem_count;
-        burst_read(64'h0030_0200, 8'd3, 2'd3, 1);
-        check("a read burst cancelled after its first word ends CANCELLED",
-              b_n == 2 && b_code[0] == LK_OK &&
-              b_code[1] == LK_CANCELLED && b_last[1]);
-        check("no further word is read", mem_count == prev_n + 1);
-        prev_n = mem_count;
-        burst_write(64'h0030_0400, 8'd3, 64'hFACE_0000, 2);
-        check("a write burst cancelled before its third word ends CANCELLED",
-              b_n == 1 && b_code[0] == LK_CANCELLED && b_last[0]);
-        check("the words already sent are written",
-              mem_count == prev_n + 2 && mem[12'h081] == 64'hFACE_0001);
-        mem_fail = 1'b1;
-        burst_write(64'h0030_0500, 8'd2, 64'h1, 0);
-        check("a memory error ends a write burst at its first word",
-              b_n == 1 && b_code[0] == LK_MEM_ERROR && b_last[0]);
-        mem_fail = 1'b0;
-        link_access(64'h0030_0000, 64'd0, 1'b0, 2'd3, 0);
-        check("single accesses still work after bursts", rs_code == LK_OK);
+            // 10-word write and read bursts split cleanly into 8 + 2 chunks.
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_write(64'h0030_0600, 8'd9, 64'h64B0_0000, 0);
+            check("a 10-word write burst splits into 8+2 memory bursts",
+                  b_n == 1 && b_code[0] == LK_OK && b_last[0] &&
+                  mem_count == prev_n + 10 && mem_bursts == prev_b + 2 &&
+                  mem[12'h0C0] == 64'h64B0_0000 &&
+                  mem[12'h0C7] == 64'h64B0_0007 &&
+                  mem[12'h0C9] == 64'h64B0_0009);
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_read(64'h0030_0600, 8'd9, 2'd3, 0);
+            check("a 10-word read burst splits into 8+2 memory bursts",
+                  b_n == 10 && mem_count == prev_n + 10 &&
+                  mem_bursts == prev_b + 2 &&
+                  b_data[0] == 64'h64B0_0000 && b_data[7] == 64'h64B0_0007 &&
+                  b_data[9] == 64'h64B0_0009 && b_last[9]);
+
+            // Tight qos_bwlimit < 8 caps chunk size so QoS never overshoots.
+            reg_write(R_QOS, {32'd0, 16'd3, 8'd0, 8'd1});
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_read(64'h0030_0600, 8'd4, 2'd3, 0);
+            check("bwlimit=3 caps a 5-word read burst into 3+2 chunks",
+                  b_n == 5 && mem_count == prev_n + 5 &&
+                  mem_bursts == prev_b + 2 &&
+                  b_data[4] == 64'h64B0_0004 && b_last[4]);
+            reg_write(R_QOS, {32'd0, 16'd0, 8'd0, 8'd1});
+
+            // Cancel a 10-word read burst after word 1: chunk 2 never launches.
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_read(64'h0030_0600, 8'd9, 2'd3, 1);
+            check("a read burst cancelled after its first word ends CANCELLED",
+                  b_n == 2 && b_code[0] == LK_OK &&
+                  b_code[1] == LK_CANCELLED && b_last[1]);
+            check("cancelled read burst fetches no second chunk",
+                  mem_bursts == prev_b + 1 && mem_count == prev_n + 8);
+            // Cancel a 4-word write burst before its third word: buffered chunk
+            // is discarded cleanly before reaching memory.
+            prev_n = mem_count; prev_b = mem_bursts;
+            burst_write(64'h0030_0400, 8'd3, 64'hFACE_0000, 2);
+            check("a write burst cancelled before chunk fills ends CANCELLED",
+                  b_n == 1 && b_code[0] == LK_CANCELLED && b_last[0]);
+            check("incomplete write chunk never touches memory",
+                  mem_count == prev_n && mem_bursts == prev_b);
+            mem_fail = 1'b1;
+            burst_write(64'h0030_0500, 8'd2, 64'h1, 0);
+            check("a memory error ends a write burst",
+                  b_n == 1 && b_code[0] == LK_MEM_ERROR && b_last[0]);
+            mem_fail = 1'b0;
+            link_access(64'h0030_0000, 64'd0, 1'b0, 2'd3, 0);
+            check("single accesses still work after bursts", rs_code == LK_OK);
+        end
 
         // --------------------------------------------------------------
         $display("\nMegaPad's writes into memory the chiplet lends");
