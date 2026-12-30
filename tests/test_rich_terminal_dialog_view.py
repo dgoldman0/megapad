@@ -98,12 +98,12 @@ def _plane(controls, **kwargs):
     return project_composite_draw_plane(_view(controls, **kwargs))[1]
 
 
-def _paint(plane, appearance=REFERENCE_APPEARANCE):
+def _paint(plane, appearance=REFERENCE_APPEARANCE, **pointer):
     pygame.font.init()
     font = pygame.font.Font(None, 16)
     surface = pygame.Surface((30 * CELL_W, 12 * CELL_H))
     return composite_draw_plane_result(pygame, surface, plane, font, CELL_W, CELL_H,
-                                       appearance=appearance)
+                                       appearance=appearance, **pointer)
 
 
 def _controls():
@@ -170,6 +170,28 @@ def test_an_inactive_field_beneath_the_modal_region_takes_no_input_and_dims():
     covered = resolve_pointer(inactive.hit_entries, *point, cell_width=CELL_W,
                               cell_height=CELL_H)
     assert isinstance(covered, DialogHitTarget) and covered.identity.control_id == 21
+
+
+def test_toolbar_button_states_change_the_material_without_moving_the_target():
+    def button(state=LIVE, flags=ButtonFlag.DEFAULT):
+        return _plane([_button(flags=flags, state=state, label="Run")], modal=False)
+
+    plane = button()
+    idle = _paint(plane)
+    left, top = 6 * CELL_W, 5 * CELL_H
+    target = resolve_pointer(idle.hit_entries, left, top, cell_width=CELL_W, cell_height=CELL_H)
+    assert isinstance(target, ControlHitTarget) and target.kind is ControlKind.BUTTON
+    hot = _paint(plane, hovered=target.identity)
+    down = _paint(plane, pressed=target.identity)
+    focused = _paint(button(LIVE | ControlState.SELECTED))
+    assert idle.hit_entries == hot.hit_entries == down.hit_entries == focused.hit_entries
+    sample = (left + 6, top + CELL_H // 2)
+    assert len({tuple(r.surface.get_at(sample)) for r in (
+        idle, hot, down, _paint(button(flags=ButtonFlag(0))), _paint(button(ControlState.VISIBLE)),
+    )}) == 5
+    edge = (left + 8, top + 1)
+    assert focused.surface.get_at(edge) != idle.surface.get_at(edge)
+    assert idle.surface.get_at((left, top))[:3] == REFERENCE_APPEARANCE.surface
 
 
 def test_a_disabled_button_swallows_points_without_activating():

@@ -3668,6 +3668,8 @@ def _paint_item_view(
         column.label for column in content.columns
     )
     cards = role is ItemViewRole.CARDS
+    reference = appearance.look == "reference"
+    sections = role is ItemViewRole.SECTIONS
     unit_rows = (
         1
         if cards
@@ -4080,7 +4082,21 @@ def _paint_item_view(
                 pad_y = 3 if (bottom - top) >= 28 else (2 if (bottom - top) >= 18 else 1)
                 pill_h = max(1, (bottom - top) - 2 * pad_y)
                 console_pill_r = min(18 if slots >= 16 else 12, pill_h // 2)
-            if is_selected:
+            if reference and cards:
+                # Cards reserve a cell on either side. Inset the material,
+                # keeping text, scroll offsets and picking on the original grid.
+                inset = min(2, max(0, (slot_edge(1) - anchor.left) // 3))
+                gap = 1 if row_edge(1) - row_edge(0) >= 14 else 0
+                paint_channel(
+                    pygame_module, surface,
+                    _WideRect(anchor.left + inset, top + gap,
+                              anchor.width - 2 * inset, bottom - top - 2 * gap),
+                    _TEXT_SELECTION if is_selected else (26, 35, 48),
+                    radius=5, border=appearance.info if is_selected else (51, 68, 88),
+                )
+            elif reference and sections and item.role is ItemRole.SECTION:
+                surface.fill(_TEXT_SELECTION if is_selected else (29, 40, 55), area)
+            elif is_selected:
                 if console:
                     pad_y = 3 if (bottom - top) >= 28 else (2 if (bottom - top) >= 18 else 1)
                     pill = _WideRect(
@@ -4113,6 +4129,17 @@ def _paint_item_view(
                 if sep is not None:
                     surface.fill(appearance.rule, sep)
             prev_selected = is_selected
+            if (reference and is_selected and enabled and not unavailable
+                    and (cards or (sections and item.depth))):
+                # A selected row stays visible while focus is in another
+                # widget. The bright marker identifies the keyboard owner.
+                marker = _clipped_python_rect(
+                    pygame_module, anchor.left + 4, top + 4,
+                    min(slot_edge(1), anchor.left + 7), bottom - 4, visible_anchor,
+                )
+                if marker is not None:
+                    surface.fill(appearance.accent if draw.state & ControlState.SELECTED
+                                 else appearance.info, marker)
             if state & ItemState.CURRENT:
                 bar = _clipped_python_rect(
                     pygame_module, anchor.left, top + (2 if console else 0),
@@ -4147,13 +4174,6 @@ def _paint_item_view(
                 _flow_outline(pygame_module, surface,
                               _WideRect(anchor.left, top, anchor.width, bottom - top), appearance,
                               radius=radius)
-            else:
-                if cards:
-                    _paint_clipped_border(
-                        pygame_module, surface, _COLLECTION_BORDER,
-                        left=anchor.left, top=top, right=anchor.right, bottom=bottom,
-                        width=1, clip=visible_anchor,
-                    )
             slot = 1 if cards else (1 if (is_print and role is ItemViewRole.LIST and slots >= 12) else 0)
             if role in (ItemViewRole.TREE, ItemViewRole.SECTIONS):
                 slot = _ITEM_INDENT * item.depth
@@ -4326,15 +4346,14 @@ def _paint_item_view(
             fields = item.fields
             row_primary_look = TextLook(bold=True) if ((console or is_print) and is_selected and enabled) else None
             if item.role is ItemRole.SECTION:
-                if console or is_print or appearance.flowing:
-                    rail_left = slot_edge(min(slots, width_of(fields[0].text) + 2))
-                    if rail_left < anchor.right:
-                        _alpha_line(
-                            pygame_module, surface,
-                            appearance.rule if (console or is_print) else (*appearance.accent, 160),
-                            (rail_left, (line_top + line_bottom) // 2),
-                            (anchor.right - 1, (line_top + line_bottom) // 2),
-                        )
+                rail_left = slot_edge(min(slots, width_of(fields[0].text) + 2))
+                if rail_left < anchor.right:
+                    _alpha_line(
+                        pygame_module, surface,
+                        (*appearance.accent, 160) if appearance.flowing else appearance.rule,
+                        (rail_left, (line_top + line_bottom) // 2),
+                        (anchor.right - 1, (line_top + line_bottom) // 2),
+                    )
                 paint_text(fields[0], fields[0].text, 0, slots, line_top, line_bottom,
                            color=color, look=heading,
                            px_left=row_px_left if (console or is_print) else None,
@@ -4784,7 +4803,9 @@ def _paint_field_text(
         return _partition_edge(text_left, text_width, index, columns)
 
     if placeholder:
-        color = appearance.muted_text if (console or is_print) else _DISABLED_TEXT
+        color = appearance.muted_text if (
+            console or is_print or (enabled and appearance.look == "reference")
+        ) else _DISABLED_TEXT
     else:
         color = (
             (appearance.text if enabled else appearance.disabled_text)
@@ -4829,7 +4850,7 @@ def _paint_field_text(
         else:
             edge = placed.column + caret_shift
         if 0 <= edge <= columns:
-            caret_w = 2 if (console or is_print) else 1
+            caret_w = 1 if appearance.flowing else 2
             caret_x = min(slot_edge(edge), slot.right - caret_w)
             inset = 2 if ((console or is_print) and slot.height > 6) else (1 if slot.height > 2 else 0)
             caret = _clipped_python_rect(
@@ -4839,7 +4860,7 @@ def _paint_field_text(
                 surface.fill(
                     accent_triad.accent if console
                     else appearance.border if is_print
-                    else (appearance.accent if appearance.flowing else _ACCENT[:3]),
+                    else appearance.accent,
                     caret,
                 )
     if not content.is_placeable or not enabled:
@@ -4946,6 +4967,11 @@ def _paint_field(
                             width=2 if hot else 1,
                             clip=box_clip,
                         )
+                elif writable and content.kind is FieldKind.TEXT and appearance.look == "reference":
+                    paint_channel(
+                        pygame_module, surface, slot, (19, 37, 53) if hot else _GRID_CELL,
+                        radius=3, border=appearance.info if hot else _COLLECTION_BORDER,
+                    )
                 else:
                     background = ((appearance.selection if hot else appearance.channel)
                                   if appearance.flowing else (_TEXT_SELECTION if hot else _GRID_CELL))
@@ -5271,6 +5297,16 @@ def _paint_button(
         else:
             fill = _TEXT_SELECTION if hot else _BUTTON_SURFACE
             text, edge = _TEXT, (appearance.border if appearance.flowing else _COLLECTION_BORDER)
+    if enabled and appearance.look == "reference":
+        if content.default:
+            fill = blend_rgb(appearance.accent, appearance.surface, 0.72) if is_pressed else (
+                blend_rgb(appearance.text, appearance.accent, 0.3) if hot else appearance.accent
+            )
+            edge = fill
+        elif is_pressed:
+            fill = (26, 53, 86)
+        elif not content.destructive:
+            edge = appearance.info if hot else (74, 93, 118)
     tab_advance = max(1, cell_width * 4)
     prior_clip = surface.get_clip()
     try:
@@ -5293,6 +5329,17 @@ def _paint_button(
                 border=accent if (focused and enabled) else edge,
                 border_width=1.5,
             )
+        elif appearance.look == "reference":
+            surface.fill(appearance.surface, visible)
+            inset = 1 if min(anchor.width, anchor.height) >= 12 else 0
+            paint_channel(
+                pygame_module, surface,
+                _WideRect(anchor.left + inset, anchor.top + inset,
+                          anchor.width - 2 * inset, anchor.height - 2 * inset),
+                fill, radius=4,
+                border=appearance.text if focused and enabled else edge,
+                border_width=2 if focused and enabled else 1,
+            )
         else:
             surface.fill(fill, visible)
             border_w = 2 if (is_print or (focused and enabled)) else 1
@@ -5310,7 +5357,9 @@ def _paint_button(
             sc_color = (
                 (appearance.surface if ((content.default or (is_print and is_pressed)) and enabled)
                  else appearance.muted_text if enabled else appearance.disabled_text)
-                if (console or is_print) else (_MUTED_TEXT if enabled else _DISABLED_TEXT)
+                if (console or is_print) else (
+                    text if content.default and enabled else _MUTED_TEXT if enabled else _DISABLED_TEXT
+                )
             )
             _paint_bounded_text(
                 pygame_module, surface, font, draw.shortcut,

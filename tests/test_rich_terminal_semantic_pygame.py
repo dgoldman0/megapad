@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
@@ -1725,6 +1725,23 @@ def _ink(surface, col, row, background):
         for x in range(col * 10, col * 10 + 10)
         for y in range(row * 10 + 1, row * 10 + 9)
     )
+
+
+def test_section_rule_and_focus_mark_keep_the_section_and_item_targets():
+    pygame = pytest.importorskip("pygame")
+    content = ItemViewContent(
+        1, ItemViewRole.SECTIONS, 0, (ItemColumn(ItemColumnKind.TEXT),), 2, 0, 2,
+        (_view_item(1, 0, "Running", role=ItemRole.SECTION),
+         _view_item(2, 1, "Pad", parent=1, depth=1, state=ItemState.SELECTED)),
+    )
+    draw = ItemViewDraw(52, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 20, 6), content)
+    plain, before = _render(pygame, _plane(_region(draw)))
+    focused, after = _render(pygame, _plane(_region(replace(
+        draw, state=draw.state | ControlState.SELECTED))))
+    assert before.hit_entries == after.hit_entries
+    assert plain.get_at((180, 5)) != plain.get_at((180, 4))
+    assert plain.get_at((5, 15)) != focused.get_at((5, 15))
+    assert plain.get_at((15, 15)) == focused.get_at((15, 15))
 
 
 def test_cards_take_exact_rows_wrap_their_fields_and_scroll_by_rows():
