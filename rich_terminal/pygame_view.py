@@ -227,6 +227,17 @@ REFERENCE_TEXT_THEME: dict[TextStyle, TextLook] = {
     TextStyle.ERROR: TextLook((250, 125, 125), underline=(235, 75, 75)),
 }
 
+# On the blue selection material the ordinary link, error and comment
+# colours are too dark. Preserve their hue and the original type styles.
+_SELECTED_ITEM_THEME = {
+    meaning: replace(
+        look,
+        color=blend_rgb(look.color, (255, 255, 255), 0.6) if look.color else None,
+        underline=blend_rgb(look.underline, (255, 255, 255), 0.6) if look.underline else None,
+    )
+    for meaning, look in REFERENCE_TEXT_THEME.items()
+}
+
 
 # Public renderer-cache handoff key.  It is exactly
 # ``ImageResourceManifest.key`` and deliberately includes immutable content
@@ -3670,6 +3681,7 @@ def _paint_item_view(
     cards = role is ItemViewRole.CARDS
     reference = appearance.look == "reference"
     sections = role is ItemViewRole.SECTIONS
+    row_theme = text_theme
     unit_rows = (
         1
         if cards
@@ -3881,7 +3893,7 @@ def _paint_item_view(
             if item_field is not None and item_field.runs:
                 meaning = item_field.meaning_at(placed.start)
                 if meaning is not None:
-                    char_look = text_theme.get(meaning)
+                    char_look = row_theme.get(meaning)
             char_color = color
             if char_look is not None and char_look.color is not None and enabled:
                 char_color = char_look.color
@@ -4060,6 +4072,7 @@ def _paint_item_view(
             state = item.state
             unavailable = bool(state & ItemState.UNAVAILABLE)
             is_selected = bool(state & ItemState.SELECTED)
+            row_theme = _SELECTED_ITEM_THEME if reference and is_selected else text_theme
             if console:
                 color = (
                     appearance.disabled_text if (not enabled or unavailable)
@@ -4092,7 +4105,10 @@ def _paint_item_view(
                     _WideRect(anchor.left + inset, top + gap,
                               anchor.width - 2 * inset, bottom - top - 2 * gap),
                     _TEXT_SELECTION if is_selected else (26, 35, 48),
-                    radius=5, border=appearance.info if is_selected else (51, 68, 88),
+                    radius=5, border=(
+                        appearance.accent if is_selected and draw.state & ControlState.SELECTED
+                        else appearance.info if is_selected else (51, 68, 88)
+                    ),
                 )
             elif reference and sections and item.role is ItemRole.SECTION:
                 surface.fill(_TEXT_SELECTION if is_selected else (29, 40, 55), area)

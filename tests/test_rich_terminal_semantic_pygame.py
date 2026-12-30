@@ -1744,6 +1744,22 @@ def test_section_rule_and_focus_mark_keep_the_section_and_item_targets():
     assert plain.get_at((15, 15)) == focused.get_at((15, 15))
 
 
+def test_selected_card_links_keep_their_underline_and_gain_contrast():
+    pygame = pytest.importorskip("pygame")
+    link = ItemField("File", (StyleRun(0, 4, TextStyle.LINK),))
+    content = ItemViewContent(
+        1, ItemViewRole.CARDS, 0, (ItemColumn(ItemColumnKind.TEXT),), 2, 0, 2,
+        (replace(_view_item(1, 0, "File", state=ItemState.SELECTED), fields=(link,)),
+         replace(_view_item(2, 1, "File"), fields=(link,))),
+    )
+    draw = ItemViewDraw(52, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 20, 6), content)
+    surface, _ = _render(pygame, _plane(_region(draw)))
+    assert surface.get_at((15, 18))[:3] == REFERENCE_TEXT_THEME[TextStyle.LINK].underline
+    assert surface.get_at((15, 8))[:3] == (162, 204, 252)
+    # The test font inks just the first pixel of each ten-pixel slot.
+    assert surface.get_at((10, 5))[:3] == (162, 204, 252)
+
+
 def test_cards_take_exact_rows_wrap_their_fields_and_scroll_by_rows():
     pygame = pytest.importorskip("pygame")
     S = ItemState
