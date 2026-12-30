@@ -857,8 +857,10 @@ open popup, enters as a control surface: it blocks lower controls and never
 starts a raw pointer gesture. A point covered only by a region barrier, or by
 nothing, shows CELL or residual content and may start one.
 
-An ITEM_VIEW shows its items in viewport order in the terminal monospace
-font, one row each except in cards. A tree indents each item by its depth and
+An ITEM_VIEW shows its items in viewport order at the negotiated list
+row height, except in cards. The viewer uses the UI face for labels and
+short prose. Styled runs, wrapped lines and bidirectional text keep their
+grid positions. A tree indents each item by its depth and
 puts a disclosure mark before an `EXPANDABLE` one; a checkable item gets a
 check box before its first field; a table puts its column labels in a header
 row and aligns

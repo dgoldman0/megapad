@@ -3019,18 +3019,18 @@ _WINDOW_REPAINT_EVENTS = (
 )
 
 
-def _status_line(status: dict, keyboard, display_holder: bool):
+def _status_line(status: dict, keyboard, display_holder: bool, appearance: Appearance):
     """The viewer status bar's (text, colour)."""
 
     if (
         status["state"] in ("lost", "terminal_failed", "error")
         or keyboard.last_error is not None
     ):
-        state_color = (245, 95, 95)
+        state_color = appearance.error
     elif status["state"] in ("running", "idle"):
-        state_color = (100, 220, 140)
+        state_color = appearance.muted_text
     else:
-        state_color = (245, 190, 80)
+        state_color = appearance.warning
     status_text = (
         f"{status['state'].upper()}  steps {status['steps']:,}  "
         f"rev {status['revision']}  "
@@ -3522,7 +3522,7 @@ def main() -> int:
                 resource_surfaces = resource_cache.acknowledged_surfaces
 
             status_text, state_color = _status_line(
-                status, guest_keyboard, display_holder
+                status, guest_keyboard, display_holder, appearance
             )
             if note is not None:
                 if time.monotonic() < note_until:
@@ -3601,9 +3601,10 @@ def main() -> int:
                 y = terminal.rows * cell_h
                 if changed is None or presented_status != (status_text, state_color):
                     status_rect = pygame.Rect(0, y, screen.get_width(), status_h)
-                    pygame.draw.rect(screen, (28, 30, 34), status_rect)
+                    pygame.draw.rect(screen, appearance.channel, status_rect)
+                    pygame.draw.line(screen, appearance.rule, (0, y), (status_rect.right - 1, y))
                     label = status_font.render(status_text, True, state_color)
-                    screen.blit(label, (8, y + (status_h - label.get_height()) // 2))
+                    screen.blit(label, (cell_w, y + (status_h - label.get_height()) // 2))
                     presented_status = (status_text, state_color)
                     if changed is not None:
                         changed.append(status_rect)

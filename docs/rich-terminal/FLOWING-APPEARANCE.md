@@ -2,11 +2,11 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Flowing terminal appearance
 
-The flowing appearance is a host-side rendering policy for existing retained
-controls and instruments. It preserves the guest's logical cell grid, region
-bounds, content, identities, state, and input semantics. The `reference`
-appearance remains available for comparison. Neither appearance changes
-Akashic's application behavior or supplies missing semantic information.
+The flowing appearance rounds the controls and uses mint for the active
+selection. It requests two rows for each list or tree item. Reference
+requests one. Both request two rows for controls. Desk and the widgets
+own the resulting geometry. For the same negotiated sizes both appearances
+preserve the content, identities, state and input targets.
 
 For an existing shared session, launch the live viewer from this checkout:
 
@@ -20,8 +20,8 @@ viewer attaches to simulator and emulator sessions. It defaults to
 `--appearance reference`; select the appearance when starting the viewer.
 
 The public selection API is `rich_terminal.appearance.get_appearance(name)`,
-returning an immutable `Appearance`. `REFERENCE_APPEARANCE` and
-`FLOWING_APPEARANCE` name the two supplied policies. The production compositor
+returning an immutable `Appearance`. [Terminal looks](TERMINAL-LOOKS.md)
+lists the four supplied policies. The production compositor
 accepts that policy through its `appearance=` keyword.
 
 ## Render a recorded Desk frame

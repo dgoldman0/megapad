@@ -9,7 +9,7 @@ import pytest
 pygame = pytest.importorskip("pygame")
 
 from display import VirtualTerminal
-from rich_terminal.appearance import FLOWING_APPEARANCE, REFERENCE_APPEARANCE
+from rich_terminal.appearance import APPEARANCE_NAMES, FLOWING_APPEARANCE, REFERENCE_APPEARANCE, get_appearance
 from rich_terminal.pygame_view import (
     FieldHitTarget, TextHitTarget, TextPosition, composite_draw_plane_result, resolve_pointer,
 )
@@ -89,6 +89,21 @@ def test_a_text_value_slot_names_positions_instead_of_activating(font, appearanc
     assert target.position_at(104 + 7 * 8, 30) == TextPosition(0, 5)
     assert resolve_pointer(result.hit_entries, 110, 30, cell_width=8, cell_height=12) == target
     assert resolve_pointer(result.hit_entries, 30, 30, cell_width=8, cell_height=12) is None
+
+
+@pytest.mark.parametrize("name", APPEARANCE_NAMES)
+def test_tall_field_hit_test_uses_the_padded_grid_including_both_ends(font, name):
+    field = _field(FieldKind.TEXT)
+    tall = replace(field, bounds=ObjectBounds(1, 2, 20, 2), content=replace(
+        field.content, text="abcdefgh", value_bounds=FieldRect(12, 0, 8, 2)))
+    target = _text_target(_paint(tall, font, get_appearance(name)))
+    assert target.rect.left == 104 and target.rect.right == 168
+    assert target.anchor_left > target.rect.left and target.anchor_width < target.rect.width
+    for i in range(8):
+        x = target.anchor_left + ((2 * i + 1) * target.anchor_width) // 16
+        assert target.position_at(x, 36) == TextPosition(0, i)
+    assert target.position_at(104, 36) == TextPosition(0, 0)
+    assert target.position_at(167, 36) == TextPosition(0, 7)
 
 
 @pytest.mark.parametrize("flags,state", [(FieldFlag.READ_ONLY, ACTIVE), (FieldFlag(0), ControlState.VISIBLE)])

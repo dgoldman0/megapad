@@ -258,10 +258,15 @@ def test_typing_frames_repaint_to_their_full_composition(font, appearance):
 
 
 @pytest.mark.parametrize("name", sorted(_planes()))
-def test_flowing_appearance_preserves_control_and_text_hit_geometry(font, name):
+@pytest.mark.parametrize("metrics", [REFERENCE_APPEARANCE.layout_metrics, FLOWING_APPEARANCE.layout_metrics])
+def test_flowing_appearance_preserves_control_and_text_hit_geometry(font, name, metrics):
+    # Compare paints of the same negotiated layout. Both dense and tall
+    # rows must keep their exact targets when the visual treatment changes.
     plane = _planes()[name]
-    reference = _compose(_surface(plane, font), plane, font)
-    flowing = _compose(_surface(plane, font), plane, font, appearance=FLOWING_APPEARANCE)
+    reference = _compose(_surface(plane, font), plane, font,
+                         appearance=replace(REFERENCE_APPEARANCE, layout_metrics=metrics))
+    flowing = _compose(_surface(plane, font), plane, font,
+                       appearance=replace(FLOWING_APPEARANCE, layout_metrics=metrics))
     assert flowing.hit_entries == reference.hit_entries
 
 

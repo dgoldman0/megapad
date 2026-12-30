@@ -88,7 +88,7 @@ def build_pane_accents(
     appearance: Appearance,
 ) -> PaneAccentMap:
     """Assign console hues strictly by pane order and capture pane headers/taskbar band."""
-    if plane is None or not (appearance.is_console or appearance.is_print):
+    if plane is None:
         return _EMPTY_ACCENTS
     by_pane: dict[tuple[int, int, int, int], PaneAccent] = {}
     by_region: dict[tuple[int, int, int], PaneAccent] = {}
@@ -368,9 +368,11 @@ def tracked_text_width(font, text: str, tracking: int, *, bold: bool = False) ->
     if styled:
         font.set_bold(True)
     try:
-        if not tracked_ascii_text(text) or tracking <= 0:
+        if not tracked_ascii_text(text):
             return font.size(text)[0]
         upper = text.upper()
+        if tracking <= 0:
+            return font.size(upper)[0]
         total = sum(font.size(ch)[0] for ch in upper)
         return total + tracking * max(0, len(upper) - 1)
     finally:

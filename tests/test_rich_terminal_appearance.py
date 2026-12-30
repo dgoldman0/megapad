@@ -353,9 +353,9 @@ def test_channel_custom_border_width_partial_paint_parity(border_width):
 def test_discover_look_fonts_is_safe_and_explicit():
     from rich_terminal.font_set import discover_look_fonts
 
-    assert discover_look_fonts("reference") == {}
-    assert discover_look_fonts("flowing") == {}
-    for look in ("console", "print"):
+    for look in ("reference", "flowing"):
+        assert discover_look_fonts(look).keys() <= {"control"}
+    for look in APPEARANCE_NAMES:
         found = discover_look_fonts(look)
         assert isinstance(found, dict)
         assert all(path.is_file() for path in found.values())

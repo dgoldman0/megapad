@@ -1680,7 +1680,7 @@ def test_item_view_paints_one_row_per_item_and_maps_its_parts():
     assert target.item_at(60, 35) is None
     assert target.item_at(60, 45) is None
     # The selected row is filled.
-    assert surface.get_at((150, 25))[:3] == (42, 75, 122)
+    assert surface.get_at((150, 25))[:3] == (32, 49, 72)
     assert _resolve(result, 60, 25) is target
     assert result.hit_targets == ()
 
@@ -1741,7 +1741,8 @@ def test_section_rule_and_focus_mark_keep_the_section_and_item_targets():
     assert before.hit_entries == after.hit_entries
     assert plain.get_at((180, 5)) != plain.get_at((180, 4))
     assert plain.get_at((5, 15)) != focused.get_at((5, 15))
-    assert plain.get_at((15, 15)) == focused.get_at((15, 15))
+    assert plain.get_at((15, 15))[:3] == (32, 49, 72)
+    assert focused.get_at((15, 15))[:3] == (42, 75, 122)
 
 
 def test_selected_card_links_keep_their_underline_and_gain_contrast():
@@ -1758,6 +1759,45 @@ def test_selected_card_links_keep_their_underline_and_gain_contrast():
     assert surface.get_at((15, 8))[:3] == (162, 204, 252)
     # The test font inks just the first pixel of each ten-pixel slot.
     assert surface.get_at((10, 5))[:3] == (162, 204, 252)
+
+
+def test_selected_print_card_styles_use_paper_ink_on_blue():
+    from rich_terminal.appearance import PRINT_APPEARANCE
+    pygame = pytest.importorskip("pygame")
+    values = (TextStyle.HEADING, TextStyle.STRONG, TextStyle.CODE, TextStyle.LINK, TextStyle.ERROR)
+    fields = tuple(ItemField("A", (StyleRun(0, 1, meaning),)) for meaning in values)
+    item = replace(_view_item(1, 0, "A", state=ItemState.SELECTED), fields=fields)
+    content = ItemViewContent(1, ItemViewRole.CARDS, 0,
+                              (ItemColumn(ItemColumnKind.TEXT),) * len(values), 1, 0, 1, (item,))
+    draw = ItemViewDraw(52, VISIBLE | ENABLED, 0, 0, ObjectBounds(0, 0, 20, 6), content)
+    surface = pygame.Surface((300, 200))
+    composite_draw_plane_result(
+        pygame, surface, _plane(_region(draw)), _GlyphFont(pygame), 10, 10,
+        control_font=_ControlFont(pygame), appearance=PRINT_APPEARANCE,
+    )
+    for row in range(len(values)):
+        colors = {tuple(surface.get_at((x, row * 10 + y)))[:3]
+                  for y in range(10) for x in range(10, 42)}
+        assert colors == {PRINT_APPEARANCE.selection, PRINT_APPEARANCE.surface}
+
+
+@pytest.mark.parametrize("look", ("reference", "flowing", "console", "print"))
+def test_open_menu_fits_nine_commands_and_separators_in_a_short_pane(look):
+    from rich_terminal.appearance import get_appearance
+    pygame = pytest.importorskip("pygame")
+    bar = _menu_bar(bounds=ObjectBounds(0, 0, 47, 2))
+    entries = tuple(MenuSeparatorDraw(10 + i, VISIBLE, i) if i in (2, 5, 8) else _item(10 + i, i, "Command")
+                    for i in range(12))
+    bar = replace(bar, menus=(replace(bar.menus[0], entries=entries),))
+    surface = pygame.Surface((470, 399))
+    result = composite_draw_plane_result(
+        pygame, surface, _plane(_region(bar, cols=47, rows=21)), _GlyphFont(pygame), 10, 19,
+        control_font=_ControlFont(pygame, height=18), appearance=get_appearance(look),
+    )
+    rows = [_target(result, 10 + i).rect for i in range(12) if i not in (2, 5, 8)]
+    assert rows[0].top >= 38 and rows[-1].bottom < surface.get_height()
+    assert all(b.top >= a.bottom for a, b in zip(rows, rows[1:]))
+    assert len({r.height for r in rows}) == 1 and rows[0].height >= 18
 
 
 def test_cards_take_exact_rows_wrap_their_fields_and_scroll_by_rows():
@@ -1790,7 +1830,7 @@ def test_cards_take_exact_rows_wrap_their_fields_and_scroll_by_rows():
     assert target.item_at(60, 55) == ("select", 3)
     plain = tuple(surface.get_at((175, 5)))[:3]
     selected = tuple(surface.get_at((175, 25)))[:3]
-    assert selected == (42, 75, 122)
+    assert selected == (30, 44, 63)
     # Field 0 starts one cell in and later fields three; the hidden header
     # leaves its cell empty.
     assert not _ink(surface, 1, 0, plain)

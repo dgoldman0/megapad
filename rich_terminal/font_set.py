@@ -86,6 +86,8 @@ def _match_font_family(family: str) -> Path | None:
 
 
 _LOOK_FONT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
+    "reference": {"control": ("Inter", "DejaVu Sans", "Liberation Sans")},
+    "flowing": {"control": ("Inter", "DejaVu Sans", "Liberation Sans")},
     "console": {
         "control": (
             "Exo 2",
@@ -123,6 +125,13 @@ _LOOK_FONT_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 _LOOK_WEIGHT_PATTERNS: dict[str, dict[str, tuple[str, str]]] = {
+    **{
+        look: {
+            "regular": ("control", ":weight=regular"),
+            "medium": ("control", ":weight=medium"),
+            "semibold": ("control", ":weight=semibold"),
+        } for look in ("reference", "flowing")
+    },
     "console": {
         "light": ("control", ":weight=light"),
         "regular": ("control", ":weight=regular"),
@@ -191,7 +200,7 @@ def discover_look_font_weights(look: str) -> dict[str, Path]:
 
 @dataclass(frozen=True, slots=True)
 class LookTypography:
-    """Host-only typographic ramp for Console and Print looks."""
+    """Host-only type sizes and weights for one appearance."""
 
     title: object
     menu: object
@@ -213,7 +222,7 @@ def resolve_look_typography(
     look: str,
 ) -> LookTypography:
     """Return a cached multi-size/weight LookTypography ramp, or fallback to CONTROL_FONT."""
-    if look not in ("console", "print") or not isinstance(control_font, FontSet):
+    if look not in _LOOK_FONT_CANDIDATES or not isinstance(control_font, FontSet):
         return LookTypography(
             title=control_font,
             menu=control_font,
@@ -258,7 +267,7 @@ def resolve_look_typography(
         menu_px = max(11, int(round(cell_height * 0.62)))
         tab_px = max(11, int(round(cell_height * 0.68)))
         body_px = max(12, int(round(cell_height * 0.78)))
-        meta_px = max(10, int(round(cell_height * 0.58)))
+        meta_px = max(11, int(round(cell_height * 0.66)))
         popup_px = max(12, int(round(cell_height * 0.78)))
         taskbar_px = max(11, int(round(cell_height * 0.62)))
         title_f = make(light_path, title_px)
@@ -285,11 +294,12 @@ def resolve_look_typography(
             serif=title_f,
         )
     else:
-        title_px = max(13, int(round(cell_height * 0.84)))
-        menu_px = max(12, int(round(cell_height * 0.76)))
-        tab_px = max(12, int(round(cell_height * 0.76)))
-        body_px = max(12, int(round(cell_height * 0.78)))
-        meta_px = max(11, int(round(cell_height * 0.64)))
+        compact = look != "print"
+        title_px = max(13, round(cell_height * (0.78 if compact else 0.84)))
+        menu_px = max(12, round(cell_height * (0.70 if compact else 0.76)))
+        tab_px = max(12, round(cell_height * (0.71 if compact else 0.76)))
+        body_px = max(12, round(cell_height * (0.74 if compact else 0.78)))
+        meta_px = max(11, round(cell_height * 0.66))
         popup_px = max(13, int(round(cell_height * 0.84)))
         taskbar_px = max(12, int(round(cell_height * 0.72)))
         serif_px = max(14, int(round(cell_height * 1.00)))

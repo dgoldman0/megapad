@@ -133,9 +133,15 @@ class Appearance:
         return PaneAccent(self.accent, self.highlight, self.border)
 
 
-REFERENCE_APPEARANCE = Appearance("reference", look="reference")
+# Give menus, actions and fields two cells of height while retaining the
+# denser one-line lists. A peer without layout support can still send one.
+COMPACT_LAYOUT_METRICS = LayoutMetrics(min_control_rows=2)
+REFERENCE_APPEARANCE = Appearance(
+    "reference", look="reference", layout_metrics=COMPACT_LAYOUT_METRICS,
+)
 FLOWING_APPEARANCE = Appearance(
     "flowing", flowing=True, surface=(12, 20, 25), look="flowing",
+    layout_metrics=LayoutMetrics(min_control_rows=2, list_row_height=2),
 )
 CONSOLE_APPEARANCE = Appearance(
     "console",

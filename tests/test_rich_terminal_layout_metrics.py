@@ -65,8 +65,8 @@ def _policy(features: RetainedFeature = RetainedFeature.CORE | RetainedFeature.L
 
 def test_layout_metrics_defaults_and_codec_round_trip():
     assert DEFAULT_LAYOUT_METRICS.as_tuple() == (1, 1, 0, 0, 0, 0, 1, 1)
-    assert REFERENCE_APPEARANCE.layout_metrics == DEFAULT_LAYOUT_METRICS
-    assert FLOWING_APPEARANCE.layout_metrics == DEFAULT_LAYOUT_METRICS
+    assert REFERENCE_APPEARANCE.layout_metrics.as_tuple() == (2, 1, 0, 0, 0, 0, 1, 1)
+    assert FLOWING_APPEARANCE.layout_metrics.as_tuple() == (2, 2, 0, 0, 0, 0, 1, 1)
 
     qraw = encode_layout_query(LayoutQuery(42))
     assert qraw == struct.pack("<Q", 42)

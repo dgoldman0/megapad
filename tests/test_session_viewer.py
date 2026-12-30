@@ -19,6 +19,7 @@ import pytest
 
 import session_viewer
 from display import ATTR_CONTINUATION, ATTR_WIDE, VirtualTerminal
+from rich_terminal.appearance import APPEARANCE_NAMES, get_appearance
 from rich_terminal.retained_model import ResourceFormat
 from rich_terminal.retained_scene import ImageFit, ObjectBounds
 from rich_terminal.retained_view import (
@@ -1674,17 +1675,21 @@ def test_redraw_gate_composes_on_frame_inputs_and_flips_on_status():
     ) == (True, True)
 
 
-def test_status_line_reports_state_errors_and_view_only():
+@pytest.mark.parametrize("name", APPEARANCE_NAMES)
+def test_status_line_reports_state_errors_and_view_only(name):
+    appearance = get_appearance(name)
     keyboard = SimpleNamespace(last_error=None)
     status = {"state": "idle", "steps": 1234567, "revision": 5, "clients": 2}
-    assert _status_line(status, keyboard, True) == (
+    assert _status_line(status, keyboard, True, appearance) == (
         "IDLE  steps 1,234,567  rev 5  clients 2",
-        (100, 220, 140),
+        appearance.muted_text,
     )
+    paused = dict(status, state="paused")
+    assert _status_line(paused, keyboard, True, appearance)[1] == appearance.warning
     keyboard.last_error = "stale"
-    text, color = _status_line(dict(status, state="paused"), keyboard, False)
+    text, color = _status_line(paused, keyboard, False, appearance)
     assert text.endswith("  VIEW ONLY  stale")
-    assert color == (245, 95, 95)
+    assert color == appearance.error
 
 
 def test_viewer_presents_only_the_rectangles_a_frame_changed(monkeypatch):
@@ -1723,6 +1728,9 @@ def test_viewer_presents_only_the_rectangles_a_frame_changed(monkeypatch):
                 return {"status": "claimed", "claimed": True}
             if method == "display_cell_pixels":
                 assert set(params) == {"cell_width", "cell_height"}
+                return {"status": "selected", "selected": True}
+            if method == "display_layout_metrics":
+                assert (params["min_control_rows"], params["list_row_height"]) == (2, 1)
                 return {"status": "selected", "selected": True}
             if method == "status":
                 return {
@@ -1814,6 +1822,9 @@ def test_idle_viewer_neither_recomposes_nor_flips_an_unchanged_window(monkeypatc
                 return {"status": "claimed", "claimed": True}
             if method == "display_cell_pixels":
                 assert set(params) == {"cell_width", "cell_height"}
+                return {"status": "selected", "selected": True}
+            if method == "display_layout_metrics":
+                assert (params["min_control_rows"], params["list_row_height"]) == (2, 1)
                 return {"status": "selected", "selected": True}
             if method == "status":
                 return {
