@@ -475,7 +475,7 @@ def test_simultaneous_stores_use_equal_round_robin_and_persist_request():
 
 
 def test_out_bridge_slices_do_not_duplicate_state_or_callbacks():
-    system = _system(assemble("out1\nhalt"))
+    system = _system(assemble("out1.b\nhalt"))
     cpu = system.cpu
     cpu.regs[2] = 0x100
     cpu.mem[0x100] = 0x41
@@ -503,9 +503,10 @@ def test_out_bridge_slices_do_not_duplicate_state_or_callbacks():
     assert final.instructions_executed == 1
     assert final.per_core_cycles == (4,)
     assert observed == [(1, 0x41)]
-    assert cpu.pc == 1
+    assert cpu.pc == 2
     assert cpu.regs[2] == 0x101
     assert cpu.port_out[1] == 0x41
+    assert cpu.d_reg == 0x41
 
 
 def test_partitioned_cmove_commits_each_target_byte_once():

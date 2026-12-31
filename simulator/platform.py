@@ -61,6 +61,60 @@ from simulator.rtc import (
     RTC_UPTIME,
     HostedRTCService,
 )
+
+PORT_BRIDGE_OFFSET = 0x880
+PORT_BRIDGE_LIMIT = 0x890
+
+_DEFAULT_PORT_BRIDGE_MAP = (
+    0x000,  # unused slot 0
+    0x000,  # port 1: UART TX
+    0x808,  # port 2: TRNG RAND64
+    0x818,  # port 3: TRNG SEED
+    0x790,  # port 4: SHA3 DOUT
+    0x7D8,  # port 5: SHA3 STATE_DATA
+    0x910,  # port 6: KEM DIN
+    0x918,  # port 7: KEM DOUT
+)
+
+
+class HostedPortBridgeService:
+    """Hosted MMIO model for the 16-byte Port I/O Bridge CSR (0x880-0x88F)."""
+
+    def __init__(self) -> None:
+        self._table = list(_DEFAULT_PORT_BRIDGE_MAP)
+        self._ctrl = 0x7F
+
+    def preflight(self, offset: int, width: int, *, write: bool) -> None:
+        del write
+        if width < 1 or offset < PORT_BRIDGE_OFFSET or offset + width > PORT_BRIDGE_LIMIT:
+            raise PlatformMMIOAccessError(
+                f"port bridge access out of range: {offset:#x} width={width}",
+                offset=offset,
+                width=width,
+                write=False,
+            )
+
+    def read8(self, offset: int) -> int:
+        local = offset - PORT_BRIDGE_OFFSET
+        if local < 0x0E and (local & 1) == 0:
+            return self._table[(local >> 1) + 1] & 0xFF
+        if local < 0x0E and (local & 1) == 1:
+            return (self._table[(local >> 1) + 1] >> 8) & 0x0F
+        if local == 0x0E:
+            return self._ctrl & 0x7F
+        return 0
+
+    def write8(self, offset: int, value: int) -> None:
+        local = offset - PORT_BRIDGE_OFFSET
+        value &= 0xFF
+        if local < 0x0E and (local & 1) == 0:
+            port = (local >> 1) + 1
+            self._table[port] = (self._table[port] & 0x0F00) | value
+        elif local < 0x0E and (local & 1) == 1:
+            port = (local >> 1) + 1
+            self._table[port] = (self._table[port] & 0x00FF) | ((value & 0x0F) << 8)
+        elif local == 0x0E:
+            self._ctrl = value & 0x7F
 from simulator.sha3 import (
     SHA3_LIMIT, SHA3_OFFSET, HostedSHA3Service, _register_input_platform_route,
 )
@@ -97,6 +151,7 @@ _PYTHON_DEVICE_WINDOWS = {
     "aes": ((AES_OFFSET, AES_LIMIT),),
     "sha3": ((SHA3_OFFSET, SHA3_LIMIT),),
     "entropy": ((TRNG_OFFSET, TRNG_LIMIT),),
+    "port_bridge": ((PORT_BRIDGE_OFFSET, PORT_BRIDGE_LIMIT),),
     "rtc": ((RTC_UPTIME, RTC_EPOCH_LIMIT), (RTC_EPOCH_STAT, RTC_EPOCH_STAT + 1)),
     "audio": ((AUDIO_OFFSET, AUDIO_LIMIT),),
 }
@@ -104,6 +159,7 @@ _PYTHON_DEVICE_TYPES = {
     "aes": HostedAESService,
     "sha3": HostedSHA3Service,
     "entropy": HostedTRNGService,
+    "port_bridge": HostedPortBridgeService,
     "rtc": HostedRTCService,
     "audio": HostedAudioService,
 }
@@ -255,7 +311,9 @@ class HostedPlatform:
                 "the chiplet ports' IDs must follow the topology's cores"
             )
         services = {
-            "aes": aes, "sha3": sha3, "entropy": entropy, "rtc": rtc,
+            "aes": aes, "sha3": sha3, "entropy": entropy,
+            "port_bridge": HostedPortBridgeService(),
+            "rtc": rtc,
             "audio": HostedAudioService() if audio is None else audio,
         }
         for name, service in services.items():
@@ -395,6 +453,7 @@ class HostedPlatform:
     aes = _python_service_property("aes")
     sha3 = _python_service_property("sha3")
     entropy = _python_service_property("entropy")
+    port_bridge = _python_service_property("port_bridge")
     rtc = _python_service_property("rtc")
     audio = _python_service_property("audio")
 

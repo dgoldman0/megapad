@@ -3201,7 +3201,7 @@ class Megapad64:
                 if self.perf_enable:
                     self.perf_cycles += cycles
                 return cycles
-            if n in (0x7, 0xD, 0xE, 0xF):
+            if n in (0xD, 0xE, 0xF):
                 raise TrapError(IVEC_ILLEGAL_OP,
                                 f"unassigned prefix {byte0:#04x}")
             self._ext_modifier = n
@@ -3729,25 +3729,45 @@ class Megapad64:
     MMIO_END = 0xFFFF_FF80_0000_0000
 
     def _exec_io(self, n: int) -> int:
-        if 1 <= n <= 7:      # OUT N
-            val = self.mem_read8(self.rx)
-            self.port_out[n] = val & 0xFF
-            self.rx = u64(self.rx + 1)
-            # Port bridge → route byte to MMIO device
+        if not ((1 <= n <= 7) or (9 <= n <= 15)):
+            return 0
+        is_byte = (self._ext_modifier == 7)
+        if self.MMIO_START <= self.rx < self.MMIO_END:
+            self.trap_addr = self.rx
+            raise TrapError(IVEC_BUS_FAULT, "Port I/O R(X) in MMIO space")
+        if 1 <= n <= 7:      # OUT N (64-bit native; 8-bit under F7 EXT.IO8)
             mmio_off = self.port_map.get(n, 0xFFFF)
-            if mmio_off < 0x1000:
-                self.mem_write8(u64(self.MMIO_START + mmio_off), val & 0xFF)
+            if is_byte:
+                val = self.mem_read8(self.rx) & 0xFF
+                if mmio_off < 0x1000:
+                    self.mem_write8(u64(self.MMIO_START + mmio_off), val)
+                self.port_out[n] = val
+                self.d_reg = val
+                self.rx = u64(self.rx + 1)
+            else:
+                val = u64(self.mem_read64(self.rx))
+                if mmio_off < 0x1000:
+                    self.mem_write64(u64(self.MMIO_START + mmio_off), val)
+                self.port_out[n] = val
+                self.rx = u64(self.rx + 8)
             if self.on_output:
                 self.on_output(n, val)
-        elif 9 <= n <= 15:   # INP (N-8)
+        elif 9 <= n <= 15:   # INP (N-8) (64-bit native; 8-bit under F7 EXT.IO8)
             port = n - 8
             mmio_off = self.port_map.get(port, 0xFFFF)
-            if mmio_off < 0x1000:
-                val = self.mem_read8(u64(self.MMIO_START + mmio_off)) & 0xFF
+            if is_byte:
+                if mmio_off < 0x1000:
+                    val = self.mem_read8(u64(self.MMIO_START + mmio_off)) & 0xFF
+                else:
+                    val = self.port_in[port] & 0xFF
+                self.mem_write8(self.rx, val)
+                self.d_reg = val
             else:
-                val = self.port_in[port] & 0xFF
-            self.mem_write8(self.rx, val)
-            self.d_reg = val
+                if mmio_off < 0x1000:
+                    val = u64(self.mem_read64(u64(self.MMIO_START + mmio_off)))
+                else:
+                    val = u64(self.port_in[port])
+                self.mem_write64(self.rx, val)
         return 0
 
     # -- 0xA: SEP Rn --
@@ -5058,10 +5078,10 @@ class Megapad64:
             return self._family_size(f, n, pc)
         if n in (0x9, 0xA, 0xB, 0xC):
             return self._engine_size(n, pc)
-        if n in (0x7, 0xD, 0xE, 0xF):  # unassigned: traps at one byte
+        if n in (0xD, 0xE, 0xF):  # unassigned: traps at one byte
             return 1
-        # A modifier prefix (EXT.IMM64, REX, EXT.SKIP or EXT.ETALU) and its
-        # body.
+        # A modifier prefix (EXT.IMM64, REX, EXT.SKIP, EXT.IO8 or EXT.ETALU)
+        # and its body.
         body = u64(pc + 1)
         b1 = self._icache_read_byte(body)
         f2 = (b1 >> 4) & 0xF

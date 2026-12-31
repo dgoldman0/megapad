@@ -150,7 +150,7 @@ enum class DecodeStatus : uint8_t {
     ILLEGAL_PREFIX,
 };
 
-// ILLEGAL_PREFIX is an unassigned F7 or FD-FF first byte, which traps
+// ILLEGAL_PREFIX is an unassigned FD-FF first byte, which traps
 // after that one byte instead of latching as a modifier.
 enum class InstructionHeaderStatus : uint8_t {
     ORDINARY = 0,

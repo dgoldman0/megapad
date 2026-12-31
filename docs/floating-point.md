@@ -350,7 +350,7 @@ FC op DR T        4 bytes   three-operand form (FMA, FMS only)
 - `op[5:0]` is the operation (§8.3).
 
 An undefined operation, a reserved format, or nonzero `T[7:5]` raises
-`IVEC_ILLEGAL_OP`. The unassigned prefixes F7, FD and FE, and FF, which the
+`IVEC_ILLEGAL_OP`. The unassigned prefixes FD and FE, and FF, which the
 ISA reserves as permanently illegal, raise `IVEC_ILLEGAL_OP` instead of
 latching as a silent modifier.
 

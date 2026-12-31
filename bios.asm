@@ -183,40 +183,42 @@ boot:
     ldi r1, 0x01
     st.b r11, r1
 
-    ; ---- Port I/O Bridge CSR init (MMIO 0x0880) ----
-    ; Write 7 remap entries + enable bridge.
+    ; ---- Port I/O Bridge CSR init (MMIO 0x0880-0x088F) ----
+    ; Write 7 remap entries + 7-bit per-port enable mask (0x7F).
     ; Layout: +0x00 port1, +0x02 port2, … +0x0C port7, +0x0E CTRL
+    ; Native OUT/INP transfers 64-bit qwords; F7 EXT.IO8 (OUT.B/INP.B) transfers
+    ; 8-bit bytes.
     ldi64 r11, 0xFFFF_FF00_0000_0880
 
-    ldi  r1, 0x000              ; port 1 → UART TX (0x000)
+    ldi  r1, 0x000              ; port 1 → UART TX (0x000, 8-bit OUT.B 1)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0x418              ; port 2 → NIC DMA_PUSH (0x418)
+    ldi  r1, 0x808              ; port 2 → TRNG RAND64 (0x808, 64-bit INP 2)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0x210              ; port 3 → Disk DMA_PUSH (0x210)
+    ldi  r1, 0x818              ; port 3 → TRNG SEED (0x818, 64-bit OUT 3)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0                 ; port 4 → disabled (CRC is now ISA-only)
+    ldi  r1, 0x790              ; port 4 → SHA3 DOUT (0x790, 64-bit INP 4)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0                  ; port 5 → disabled (SHA-2 is now ISA-only)
+    ldi  r1, 0x7D8              ; port 5 → SHA3 STATE_DATA (0x7D8, 64-bit RW)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0xA0C              ; port 6 → FB BASE_PUSH (0xA0C)
+    ldi  r1, 0x910              ; port 6 → KEM DIN (0x910, 8-bit OUT.B 6)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0x000              ; port 7 → disabled (0)
+    ldi  r1, 0x918              ; port 7 → KEM DOUT (0x918, 8-bit INP.B 7)
     st.h r11, r1
     addi r11, 2
 
-    ldi  r1, 0x01               ; BRIDGE_CTRL: enable=1
+    ldi  r1, 0x7F               ; BRIDGE_CTRL: enable ports 1-7
     st.h r11, r1
 
     ; Install IVT for bus-fault
@@ -12187,6 +12189,7 @@ w_talign_done:
 ; ABORT ( -- ) clear stacks, return to REPL.  On a worker it ends the job
 ; instead (worker_quit): the REPL and the EVALUATE depth are core 0's.
 w_abort:
+    sex r2
     csrr r0, 0x20
     cmpi r0, 0
     breq .w_abort_core0
@@ -23002,25 +23005,14 @@ w_sha512_clear:
 ; RAND8/RAND64 raise a bus fault when USABLE is clear.  SEED writes are
 ; ignored while unusable and cannot recover a latched health failure.
 
-; RANDOM ( -- u )  Push a 64-bit hardware random number.
+; RANDOM ( -- u )  Push a 64-bit hardware random number via 64-bit INP 2.
+;   Streams 64 bits directly from TRNG_RAND64 (port 2) onto Forth TOS (R14)
+;   without exposing entropy in any general-purpose register.
 w_random:
-    ldi64 r11, 0xFFFF_FF00_0000_0808  ; TRNG_RAND64
-    ldi r0, 0
-    ldi r12, 0
-.random_loop:
-    mov r1, r11
-    add r1, r12
-    ld.b r1, r1
-    mov r7, r12
-    ldi r9, 3
-    shl r7, r9              ; byte_index * 8
-    shl r1, r7
-    or r0, r1
-    addi r12, 1
-    cmpi r12, 8
-    brcc .random_loop
     subi r14, 8
-    str r14, r0
+    sex  r14
+    inp  2                  ; M64(R14) ← TRNG_RAND64 (64-bit bus-snooped)
+    sex  r2
     ret.l
 
 ; RANDOM8 ( -- b )  Push a single random byte.
@@ -23031,24 +23023,11 @@ w_random8:
     str r14, r0
     ret.l
 
-; SEED-RNG ( u -- )  Mix a 64-bit value into the TRNG entropy pool.
+; SEED-RNG ( u -- )  Pop 64-bit TOS straight into TRNG_SEED via 64-bit OUT 3.
 w_seed_rng:
-    ldn r0, r14
-    addi r14, 8
-    ldi64 r11, 0xFFFF_FF00_0000_0818  ; TRNG_SEED
-    ; Write 8 bytes little-endian
-    ldi r12, 0
-.seed_rng_loop:
-    mov r7, r0
-    ldi r9, 0xFF
-    and r7, r9
-    mov r9, r11
-    add r9, r12
-    st.b r9, r7
-    lsri r0, 8
-    addi r12, 1
-    cmpi r12, 8
-    brcc .seed_rng_loop
+    sex  r14
+    out  3                  ; TRNG_SEED ← M64(R14); R14 += 8 (64-bit snooped)
+    sex  r2
     ret.l
 
 ; Validate a complete caller-managed span before an operation reads or writes
@@ -23765,42 +23744,41 @@ w_kem_sel_store:
     st.b r7, r0
     ret.l
 
-; KEM-LOAD ( addr count -- )  Write count bytes to selected buffer via DIN.
+; KEM-LOAD ( addr count -- )  Stream count bytes to KEM DIN via OUT.B 6.
 w_kem_load:
     ldn r1, r14              ; pop count
     addi r14, 8
     ldn r0, r14              ; pop addr
     addi r14, 8
-    ldi64 r7, 0xFFFF_FF00_0000_0910
+    sex r0
     xor r12, r12
 .kem_load_loop:
     cmp r12, r1
     breq .kem_load_done
-    ld.b r9, r0              ; read byte from memory
-    st.b r7, r9              ; write to DIN
-    addi r0, 1
+    out.b 6                  ; KEM_DIN ← M8(R0); R0 += 1 (snooped byte port)
     addi r12, 1
     br .kem_load_loop
 .kem_load_done:
+    sex r2
     ret.l
 
-; KEM-STORE ( addr count -- )  Read count bytes from selected buffer via DOUT.
+; KEM-STORE ( addr count -- )  Stream count bytes from KEM DOUT via INP.B 7.
 w_kem_store:
     ldn r1, r14              ; pop count
     addi r14, 8
     ldn r0, r14              ; pop addr
     addi r14, 8
-    ldi64 r7, 0xFFFF_FF00_0000_0918
+    sex r0
     xor r12, r12
 .kem_store_loop:
     cmp r12, r1
     breq .kem_store_done
-    ld.b r9, r7              ; read from DOUT
-    st.b r0, r9              ; write to memory
+    inp.b 7                  ; M8(R0) ← KEM_DOUT (snooped byte port)
     addi r0, 1
     addi r12, 1
     br .kem_store_loop
 .kem_store_done:
+    sex r2
     ret.l
 
 ; KEM-KEYGEN ( -- )  Trigger ML-KEM KeyGen.

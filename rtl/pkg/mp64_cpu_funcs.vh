@@ -125,12 +125,12 @@ endfunction
 //   leaves the body's length alone.
 
 // The modifier prefixes, which latch for the instruction body after them:
-// EXT.IMM64 (F0), REX (F1-F5), EXT.SKIP (F6) and EXT.ETALU (F8).
+// EXT.IMM64 (F0), REX (F1-F5), EXT.SKIP (F6), EXT.IO8 (F7) and EXT.ETALU (F8).
 function is_modifier_prefix;
     input [7:0] byte0;
     begin
         is_modifier_prefix = (byte0[7:4] == 4'hF) &&
-                             (byte0[3:0] <= 4'h6 || byte0[3:0] == 4'h8);
+                             (byte0[3:0] <= 4'h8);
     end
 endfunction
 

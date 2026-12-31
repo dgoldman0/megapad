@@ -98,6 +98,7 @@ localparam [3:0] EXT_REX_DS = 4'd3;     // REX: Rs[4]=1, Rd[4]=1
 localparam [3:0] EXT_REX_N  = 4'd4;     // REX: nib[4] = 1
 localparam [3:0] EXT_REX_NS = 4'd5;     // REX: nib[4]=1, Rs[4]=1
 localparam [3:0] EXT_SKIP   = 4'd6;     // Conditional skip
+localparam [3:0] EXT_IO8    = 4'd7;     // 8-bit byte mode for FAM_IO (OUT.B/INP.B)
 localparam [3:0] EXT_ETALU  = 4'd8;     // Extended tile ALU
 localparam [3:0] EXT_STRING = 4'd9;     // EXT.STRING Forth string engine
 localparam [3:0] EXT_DICT   = 4'hA;     // EXT.DICT Forth dictionary engine

@@ -71,15 +71,15 @@ MODIFIED = {
     "etalu tsys": bytes((0xF8, 0xE3, 0x01)),
     "etalu tacc": bytes((0xF8, 0xE3, 0x04)),
     "double prefix": bytes((0xF1, 0xF2)),
-    "prefix unassigned": bytes((0xF3, 0xF7)),
-    "unassigned": bytes((0xF7,)),
+    "prefix unassigned": bytes((0xF3, 0xFD)),
+    "unassigned": bytes((0xFD,)),
     "illegal": bytes((0xFF,)),
 }
 
 
 def _encodings() -> dict[str, bytes]:
     encodings = dict(BODIES)
-    for prefix in (0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF8):
+    for prefix in (0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8):
         for name, body in BODIES.items():
             label = f"{prefix:02x} {name}"
             if prefix == 0xF0 and name in ("ldi", "lhi", "addi"):

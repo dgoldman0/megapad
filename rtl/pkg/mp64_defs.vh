@@ -300,6 +300,7 @@ parameter [3:0] EXT_REX_DS = 4'd3;   // REX: Rs[4]=1, Rd[4]=1
 parameter [3:0] EXT_REX_N  = 4'd4;   // REX: nib[4] = 1
 parameter [3:0] EXT_REX_NS = 4'd5;   // REX: nib[4]=1, Rs[4]=1
 parameter [3:0] EXT_SKIP   = 4'd6;   // Conditional skip
+parameter [3:0] EXT_IO8    = 4'd7;   // 8-bit byte mode for FAM_IO
 parameter [3:0] EXT_ETALU  = 4'd8;   // Extended tile ALU
 
 // TRED functions

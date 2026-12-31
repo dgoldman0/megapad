@@ -169,7 +169,7 @@ device occupies a small range:
 | **SHA-3/SHAKE/raw Keccak** | `+0x0780` | 96 bytes | Checked hash/XOF streaming plus indexed caller-owned Keccak-f[1600] state |
 | **Reserved** | `+0x07E0` | 16 bytes | No integrated QoS MMIO device; accesses fault |
 | **TRNG** | `+0x0800` | 32 bytes | Checked hardware entropy source |
-| **Port I/O Bridge** | `+0x0880` | 16 bytes | Remap CSR — maps OUT N / INP N to configurable MMIO targets |
+| **Port I/O Bridge** | `+0x0880` | 16 bytes | 64-bit native / 8-bit `F7` (`EXT.IO8`) single-arbitration bus-snooped remap CSR (`7`-bit per-port enable) |
 | **WOTS Chain** | `+0x08A0` | 32 bytes | Qualified checked byte-only WOTS chain sequencer with 64-bit read-only Bank 0 context DMA |
 | **NTT Engine** | `+0x08C0` | 64 bytes | Generic 256-point cyclic transform; executable byte ABI and current RTL slots differ |
 | **KEM** | `+0x0900` | 40 executable bytes | Synchronous Python ML-KEM-512 value device; the allocated 64-byte RTL block has an incompatible slot ABI and crypto stub |

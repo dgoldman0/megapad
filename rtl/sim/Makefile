@@ -74,7 +74,7 @@ SOC_ELAB_SRC = $(wildcard $(SOC)/*.v $(BUS)/*.v $(MEM)/*.v $(CORE)/*.v \
         opcodes qos cpu_micro micro_rex_program_check multicore_smoke \
         core_bus_mux tile_port_arbiter \
         tacc_transfer tacc_soc soc_smoke soc_wots soc_tile_icache soc_chiplet \
-        soc_elaborate
+        port_io64 soc_elaborate
 
 all: phase1 phase2 phase3 phase4 phase5
 	@echo ""
@@ -731,6 +731,15 @@ tb_soc_tile_icache.vvp: tb_soc_tile_icache.v $(SOC_ELAB_SRC) \
                         ../pkg/mp64_pkg.vh $(CPU_FUNCS_DEP)
 	$(IVERILOG) $(IVFLAGS) $(INC) -s tb_soc_tile_icache -o $@ \
 		tb_soc_tile_icache.v $(SOC_ELAB_SRC)
+
+# --- 64-bit native & 8-bit EXT.IO8 single-arbitration bus-snooped Port I/O ---
+port_io64: tb_port_io64.vvp
+	$(VVP) $<
+
+tb_port_io64.vvp: tb_port_io64.v $(SOC_ELAB_SRC) ../pkg/mp64_pkg.vh \
+                  $(CPU_FUNCS_DEP)
+	$(IVERILOG) $(IVFLAGS) $(INC) -s tb_port_io64 -o $@ \
+		tb_port_io64.v $(SOC_ELAB_SRC)
 
 soc_elaborate: mp64_soc.vvp
 

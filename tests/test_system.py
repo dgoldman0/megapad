@@ -47522,14 +47522,11 @@ class TestPortIOBridge(unittest.TestCase):
         """Attaching a CPU syncs port_map to it."""
         sys = make_system()
         cpu = sys.cpu
-        # port_map should be populated from PortBridgeCSR defaults
-        for port in range(1, 7):  # ports 1-6 are enabled
+        # All 7 default ports are enabled at reset in PortBridgeCSR
+        for port in range(1, 8):
             expected = DEFAULT_PORT_MAP.get(port, 0)
             self.assertEqual(cpu.port_map.get(port, 0xFFFF), expected,
                              f"cpu.port_map[{port}] mismatch")
-        # Port 7 is disabled by default (sentinel 0xFFFF)
-        self.assertEqual(cpu.port_map.get(7, 0xFFFF), 0xFFFF,
-                         "port 7 should be disabled (0xFFFF)")
 
     def test_port_bridge_disable_clears(self):
         """Disabling a port via BRIDGE_CTRL sets cpu.port_map[port]=0xFFFF."""
@@ -47537,67 +47534,49 @@ class TestPortIOBridge(unittest.TestCase):
         cpu = sys.cpu
         bridge = sys.port_bridge
 
-        # Disable port 1 (bit 0) — default ctrl is 0x3F
-        bridge.write8(0x0E, 0x3E)  # 0x3F & ~0x01
+        # Disable port 1 (bit 0) — default ctrl is 0x7F
+        bridge.write8(0x0E, 0x7E)  # 0x7F & ~0x01
         self.assertEqual(cpu.port_map.get(1, 0), 0xFFFF,
                          "port 1 should be disabled (0xFFFF)")
         # Port 2 should still be active
         self.assertNotEqual(cpu.port_map.get(2, 0xFFFF), 0xFFFF,
                             "port 2 should remain enabled")
 
-    # -- Integration: OUT routing via assembled code -------------------------
+    # -- Integration: OUT / OUT.B / INP / INP.B routing via assembled code --
 
-    def test_out1_routes_to_uart_tx(self):
-        """OUT1 should write a byte to UART TX via the port bridge."""
+    def test_out1_b_routes_to_uart_tx(self):
+        """OUT1.B (F7 91) writes a byte to UART TX via the port bridge."""
         sys = make_system()
         buf = capture_uart(sys)
 
-        # R(X)=R2 points at a data byte, OUT1 reads M(R(X)) and routes
-        # it to UART TX (port 1 → MMIO 0x000).  We put the byte at
-        # address 0x100.
         code = assemble("""
             sex r2             ; X = R2
-            ldi64 r2, 0x100   ; R(X) points to data byte
-            out1               ; read M(R(X)), route to UART
+            ldi64 r2, 0x100    ; R(X) points to data byte
+            out1.b             ; read M8(R(X)), route to UART TX
             halt
         """)
         sys.load_binary(0, code)
-        # Place data byte at 0x100
         sys.cpu.mem_write8(0x100, 0x48)   # 'H'
         sys.boot()
         run_until(sys)
         self.assertTrue(sys.cpu.halted)
-        self.assertIn(0x48, buf, "OUT1 should route 'H' to UART TX")
-
-    def test_out1_increments_rx(self):
-        """OUT1 should increment R(X) after sending."""
-        sys = make_system()
-
-        code = assemble("""
-            sex r2
-            ldi64 r2, 0x200
-            out1
-            halt
-        """)
-        sys.load_binary(0, code)
-        sys.cpu.mem_write8(0x200, 0x41)
-        sys.boot()
-        run_until(sys)
-        self.assertTrue(sys.cpu.halted)
-        self.assertEqual(sys.cpu.regs[2], 0x201,
-                         "R(X) should be incremented by 1 after OUT")
+        self.assertIn(0x48, buf, "OUT1.B should route 'H' to UART TX")
+        self.assertEqual(sys.cpu.regs[2], 0x101,
+                         "R(X) should advance by 1 after OUT.B")
+        self.assertEqual(sys.cpu.d_reg, 0x48,
+                         "D should capture the transferred byte on OUT.B")
 
     def test_out_multiple_bytes_sequential(self):
-        """Multiple OUT1 calls write sequential bytes to UART."""
+        """Multiple OUT1.B calls write sequential bytes to UART."""
         sys = make_system()
         buf = capture_uart(sys)
 
         code = assemble("""
             sex r2
             ldi64 r2, 0x300
-            out1
-            out1
-            out1
+            out1.b
+            out1.b
+            out1.b
             halt
         """)
         sys.load_binary(0, code)
@@ -47609,23 +47588,54 @@ class TestPortIOBridge(unittest.TestCase):
         self.assertEqual(buf, [0x41, 0x42, 0x43],
                          "Should see A, B, C in UART TX buffer")
 
-    def test_out4_routes_to_crc(self):
-        """OUT4 should write a byte to CRC DIN_BYTE via the port bridge."""
+    def test_out64_and_inp64_roundtrip_trng_and_stack(self):
+        """Native 64-bit INP 2 (TRNG_RAND64) and OUT 3 (TRNG_SEED) stream 64b."""
         sys = make_system()
 
         code = assemble("""
-            sex r2
-            ldi64 r2, 0x400
-            out4
+            ldi64 r14, 0x400   ; Forth data stack slot
+            sex r14
+            inp 2              ; M64[0x400] <- TRNG_RAND64, R14 unchanged
+            mov r5, r14        ; snapshot R14 after INP
+            out 3              ; TRNG_SEED <- M64[0x400], R14 += 8 (pop TOS!)
             halt
         """)
         sys.load_binary(0, code)
-        sys.cpu.mem_write8(0x400, 0xFF)
+        sys.cpu.mem_write64(0x400, 0)
         sys.boot()
         run_until(sys)
         self.assertTrue(sys.cpu.halted)
-        # CRC device should have received the byte — verify port_out[4] logged
-        self.assertEqual(sys.cpu.port_out[4], 0xFF)
+        val = sys.cpu.mem_read64(0x400)
+        self.assertNotEqual(val, 0, "64-bit INP 2 should read non-zero TRNG64")
+        self.assertEqual(sys.cpu.regs[5], 0x400,
+                         "INP must leave R(X) unchanged")
+        self.assertEqual(sys.cpu.regs[14], 0x408,
+                         "64-bit OUT must advance R(X) by 8")
+        self.assertEqual(sys.cpu.port_out[3], val,
+                         "64-bit port_out[3] should record the full 64-bit word")
+
+    def test_out64_and_inp64_ntt_q_register(self):
+        """64-bit OUT / INP streams 64-bit qwords to a remapped 64-bit register."""
+        sys = make_system()
+        # Remap port 4 to NTT Q register (0x8C8)
+        sys.port_bridge.write8(0x06, 0xC8)
+        sys.port_bridge.write8(0x07, 0x08)
+
+        code = assemble("""
+            ldi64 r2, 0x440
+            sex r2
+            out 4              ; NTT Q <- M64[0x440], R2 += 8 (-> 0x448)
+            inp 4              ; M64[0x448] <- NTT Q, R2 stays 0x448
+            halt
+        """)
+        sys.load_binary(0, code)
+        sys.cpu.mem_write64(0x440, 0x0000_0000_0000_0D01)
+        sys.cpu.mem_write64(0x448, 0)
+        sys.boot()
+        run_until(sys)
+        self.assertTrue(sys.cpu.halted)
+        self.assertEqual(sys.cpu.regs[2], 0x448)
+        self.assertEqual(sys.cpu.mem_read64(0x448), 0x0D01)
 
     def test_port_bridge_remap_change(self):
         """Changing remap table at runtime redirects port to new target."""
@@ -47640,14 +47650,13 @@ class TestPortIOBridge(unittest.TestCase):
         self.assertEqual(cpu.port_map[1], 0x100,
                          "port 1 should now map to Timer base 0x100")
 
-    def test_port7_disabled_by_default(self):
-        """Port 7 has target 0x000 in DEFAULT_PORT_MAP → effectively disabled."""
-        sys = make_system()
-        self.assertEqual(DEFAULT_PORT_MAP[7], 0,
-                         "port 7 should default to disabled (target 0)")
+    def test_port_bridge_exact_16_byte_window(self):
+        """PortBridgeCSR occupies exactly 0x880-0x88F (16 bytes, matching RTL)."""
+        csr = PortBridgeCSR()
+        self.assertEqual(csr.size, 0x10)
 
-    def test_inp_reads_from_mapped_device(self):
-        """INP can read from a remapped MMIO address."""
+    def test_inp_b_reads_from_mapped_device(self):
+        """INP.B (F7 99) reads a byte from a remapped MMIO address."""
         sys = make_system()
 
         # Remap port 1 to UART RX_DATA (offset 0x01) instead of TX (0x00)
@@ -47659,18 +47668,19 @@ class TestPortIOBridge(unittest.TestCase):
 
         code = assemble("""
             sex r2
-            ldi64 r2, 0x500     ; INP stores result at M(R(X))
-            inp1                ; read from UART RX via port bridge
+            ldi64 r2, 0x500     ; INP.B stores result at M8(R(X))
+            inp1.b              ; read from UART RX via port bridge
             halt
         """)
         sys.load_binary(0, code)
         sys.boot()
         run_until(sys)
         self.assertTrue(sys.cpu.halted)
-        # INP stores value at M(R(X)) and in D
         val = sys.cpu.mem_read8(0x500)
         self.assertEqual(val, ord("X"),
-                         "INP1 should read 'X' from UART RX")
+                         "INP1.B should read 'X' from UART RX")
+        self.assertEqual(sys.cpu.d_reg, ord("X"))
+        self.assertEqual(sys.cpu.regs[2], 0x500)
 
 
 class TestBusTimeout(unittest.TestCase):

@@ -888,138 +888,112 @@ dispatch in `emulator/megapad64.py`.  Expose via a virtual MMIO read.
 
 ---
 
-## 5. Port I/O Bridge (1802 OUT/INP → MMIO)
+## 5. Port I/O Bridge (64-Bit Native & 8-Bit EXT.IO8 Bus-Snooped I/O)
 
-**Priority: high — collapses DMA byte-serialization to OUT chains**  
-**Topology: shared (pure SoC-fabric routing, no per-core state)**  
-**Status: DONE** — RTL remap CSR + combinational decode, emulator
-`_exec_io` routing, C++ accelerator `port_map` + `sys_write8`/`sys_read8`,
-byte-push registers (NIC DMA_PUSH, Disk DMA_PUSH, CRC DIN_BYTE,
-FB BASE_PUSH), BIOS boot-time CSR init, PortBridgeCSR device class,
-system integration, 11 tests.
+**Priority: high — aligns 1802 Port I/O with MegaPad-64's 64-bit bus and Forth stack**
+**Topology: shared (single-arbitration bus-snooping in `mp64_bus` + 16-byte remap CSR in `mp64_soc`)**
+**Status: DONE (upgraded to 64-bit bus-snooped for `0.1.0`, 2026-12-30)** —
+`mp64_cpu.v` (`CPU_IO` state, native 64-bit `91`–`97`/`99`–`9F` + `F7 EXT.IO8`
+8-bit `OUT.B`/`INP.B`), `mp64_bus.v` single-arbitration RAM↔MMIO snooping
+(`SNOOP_OUT`/`SNOOP_INP`), `mp64_soc.v` 7-bit per-port `BRIDGE_CTRL` (`0x88E`)
+with byte+halfword CSR decode and disabled-port peripheral gating, matching
+C++/Python emulator (`PortBridgeCSR` exact `0x10` window) and hosted simulator
+(`HostedPortBridgeService`), live BIOS callers (`RANDOM`, `SEED-RNG`,
+`KEM-LOAD`, `KEM-STORE`), and `tb_port_io64.v` (`17/17`).
 
-*Cross-ref: SEP dispatch roadmap Phase 10.*
+*Cross-ref: SEP dispatch roadmap Phase 10; `fantasy-engine/dev/PLAN.md` Decision 50.*
 
-### Motivation
+### Motivation & 2026-12-30 64-Bit Evolution
 
-The BIOS 1802 heritage includes family 0x9 port I/O (`OUT 1`–`OUT 7`,
-`INP 1`–`INP 7`).  The CPU already decodes these and generates bus
-transactions — `OUT n` reads `M(R(X))`, auto-increments R(X), and
-writes the byte to address `{MP64_MMIO_HI, 20'b0, port[2:0], 9'b0}`.
-But nothing in the SoC fabric routes those addresses to useful
-peripherals, so the instructions are dead silicon.
+Originally (commit `19091ad8`), Family `0x9` (`OUT 1`–`7`, `INP 1`–`7`) stayed
+8-bit and issued two separate bus arbitrations while every other MegaPad
+subsystem evolved to 64-bit registers, 64-bit accelerators (`TRNG_RAND64`,
+`TRNG_SEED`, `SHA3_DOUT`, `SHA3_STATE_DATA`, `NTT`, `mp64_chiplet_port`), and
+64-bit Forth cells. At 8 bits and two arbitrations, `OUT`/`INP` had no real
+callers in BIOS or KDOS.
 
-A port bridge maps each port number to a specific MMIO register, so
-`OUT n` writes a byte directly to a peripheral with auto-increment —
-the most compact possible byte-serial I/O.
+Upgrading Family `0x9` to match MegaPad-64's 64-bit architecture resolves both
+bottlenecks:
+1. **Native 64-bit width (`91`–`97` / `99`–`9F`, 1 byte)** with **`F7` (`EXT.IO8`)**
+   selecting 8-bit byte mode (`OUT.B` / `INP.B`, 2 bytes). Bare `OUT n`
+   (`port[n] ← M64(R(X)); R(X) += 8`) both walks forward RAM buffers and pops
+   Forth's downward 64-bit data stack (`R14`) straight into a port in 1 byte;
+   bare `INP n` (`M64(R(X)) ← port[n]`, `R(X)` unchanged) pushes directly onto
+   TOS after `SUBI R14, 8` without placing data in any GPR.
+2. **True 1802 single-arbitration bus-snooping (`mp64_bus.v`):** `mp64_cpu`
+   issues one `bus_port_io = 1` request naming the RAM address `R(X)` and the
+   3-bit port index in `bus_wdata[2:0]`. `mp64_bus` holds one grant and chains
+   `ARB_MEM_WAIT → ARB_MMIO_RESP` (`SNOOP_OUT`) or `ARB_MMIO_RESP → ARB_MEM_WAIT`
+   (`SNOOP_INP`) with registered handoff (preserving timing and atomic leg-1
+   fault isolation).
+3. **Unified 16-byte CSR (`0x880`–`0x88F`) & 7-bit per-port enable:** `BRIDGE_CTRL`
+   at `0x88E` holds bits `[6:0]` (one enable bit per port `1`–`7`) across RTL,
+   emulator, and hosted simulator, and disabled ports are gated off from all
+   peripheral selects in `mp64_soc.v`.
 
-### Why it fits here
+### Active Default Port Map (BIOS Boot Init)
 
-The CPU-side decode already exists in `mp64_cpu.v` (the `io_port`,
-`io_is_inp` registers, and the `effective_addr` computation at the
-`CPU_MEMALU_RD` state).  The only missing piece is SoC-fabric routing:
-a small address-remap table that translates the port-derived address
-into the actual MMIO target register.
+| Port | Target Peripheral | Offset | Width | Live BIOS / System Use |
+|------|-------------------|--------|-------|------------------------|
+| 1 | UART TX | `0x000` | 8-bit (`OUT.B 1`) | Raw byte console / panic trace |
+| 2 | `TRNG_RAND64` | `0x808` | 64-bit (`INP 2`) | Live BIOS `RANDOM` (5 instrs, 0 GPR entropy) |
+| 3 | `TRNG_SEED` | `0x818` | 64-bit (`OUT 3`) | Live BIOS `SEED-RNG` (4 bytes, direct TOS pop) |
+| 4 | `SHA3_DOUT` | `0x790` | 64-bit (`INP 4`) | Aligned 64-bit SHA-3 / SHAKE output stream |
+| 5 | `SHA3_STATE_DATA` | `0x7D8` | 64-bit (`OUT 5`/`INP 5`) | Aligned 64-bit Keccak-f[1600] state stream |
+| 6 | `KEM_DIN` | `0x910` | 8-bit (`OUT.B 6`) | Live BIOS `KEM-LOAD` byte input stream |
+| 7 | `KEM_DOUT` | `0x918` | 8-bit (`INP.B 7`) | Live BIOS `KEM-STORE` byte output stream |
 
-This is the same class of work as the other SoC-hardening items
-(MMIO decode, bus fabric tweaks) — not a CPU change.
-
-### Proposed port map
-
-| Port | Target peripheral | Target register | Use |
-|------|-------------------|-----------------|-----|
-| 1    | UART              | TX data         | Character output |
-| 2    | NIC               | DMA addr byte   | Byte-serial address write |
-| 3    | Disk              | DMA addr byte   | Byte-serial address write |
-| 4    | CRC               | Data input      | Stream bytes into CRC |
-| 5    | SHA (current)     | DIN             | Stream bytes into hash |
-| 6    | Framebuffer       | DMA cmd byte    | Blit/DMA setup |
-| 7    | *(configurable)*  | Via remap CSR   | User-defined |
-
-Port 7 as configurable (via a small CSR) allows future peripherals
-or soft-peripherals without another RTL change.
-
-### What it enables (BIOS impact)
-
-DMA address serialization — currently ~30 instructions per 64-bit
-address write — collapses to:
-
+Live BIOS examples:
 ```asm
-    sex  r9            ; R(X) = source of address bytes
-    out  2             ; byte 0 → NIC DMA addr
-    out  2             ; byte 1
-    out  2             ; byte 2
-    out  2             ; byte 3
-    out  2             ; byte 4
-    out  2             ; byte 5
-    out  2             ; byte 6
-    out  2             ; byte 7
+; RANDOM ( -- u ) — 64-bit TRNG straight onto Forth data stack (0 GPRs touched)
+w_random:
+    subi r14, 8
+    sex  r14
+    inp  2
+    sex  r2
+    ret.l
+
+; SEED-RNG ( u -- ) — pop 64-bit TOS straight into TRNG_SEED
+w_seed_rng:
+    sex  r14
+    out  3
+    sex  r2
+    ret.l
 ```
 
-8 bytes, 8 cycles, zero register pressure, auto-increment.  Benefits
-NIC send/recv, disk read/write, framebuffer DMA, CRC — every
-DMA-capable peripheral.
+### RTL implementation and synthesis delta
 
-UART emit becomes 3 instructions total:
-```asm
-    sex  r10           ; R(X) = string pointer
-    out  1             ; char to UART, auto-inc
-    out  1             ; next char
-```
+- **`mp64_cpu.v` (`CPU_IO = 5'd26`):** Bare Family `0x9` instructions issue a
+  single `bus_port_io = 1` transaction with `bus_size = BUS_DWORD` (64-bit) or
+  `BUS_BYTE` (8-bit under `F7` `EXT.IO8`), `bus_addr = R[xsel]`,
+  `bus_wdata = {61'd0, port[2:0]}`, and `bus_wen = 0` (`OUT`) or `1` (`INP`).
+  An `R(X)` targeting the MMIO region raises `IRQX_BUS`, MPU faults trap before
+  launch, and architectural state (`R[xsel]` on `OUT`/`OUT.B`, `D` on
+  `OUT.B`/`INP.B`) commits atomically only on `bus_ready && !bus_error`.
+- **`mp64_bus.v` (`SNOOP_OUT` / `SNOOP_INP`):** Holds a single arbiter grant
+  across the paired memory and remapped-MMIO phases with zero port-list changes
+  and registered handoff (`+80` flip-flops, `+657` NAND2, `+386` NOT — ~`+1.2 kGE`
+  on 10-master `mp64_bus` — with identical `16`-level LUT6 depth under Yosys
+  `abc -lut 6; ltp -noff`). A leg-1 RAM error or MMIO timeout aborts before
+  launching leg 2.
+- **`mp64_soc.v`:** Decodes the 16-byte Port I/O Bridge CSR (`0x880`–`0x88F`)
+  for byte and halfword accesses, stores a 7-bit per-port enable mask in
+  `port_bridge_en` (`BRIDGE_CTRL` at `0x88E`), remaps enabled port requests via
+  `port_remap[1..7]`, and gates all 14 peripheral selects through
+  `mmio_req_eff = bus_mmio_req && (!bus_mmio_port_io || port_en_sel)` so
+  disabled ports raise a bus fault.
 
-### Current CPU address generation
+### Emulator and hosted simulator alignment
 
-`mp64_cpu.v` already computes: `effective_addr <= {MP64_MMIO_HI, 20'd0, io_port[2:0], 9'd0}`
-
-This means port N generates address `0xFFFF_FF00_0000_0000 + N×0x200`.
-In the SoC fabric (which decodes `bus_mmio_addr[11:0]`), this maps to
-offset `N×0x200`: port 1 → 0x200, port 2 → 0x400, etc.
-
-The port address currently hits existing peripherals by coincidence
-(port 1 → 0x200 = Disk, port 2 → 0x400 = NIC) but targets the
-*base* of each peripheral, not the specific DMA byte-input register.
-
-### RTL implementation notes
-
-Two options, both small:
-
-**Option A — Address remap table in SoC fabric (~50 LUTs):**
-Add a small combinational remap in `mp64_soc.v` between the bus
-arbiter output and the MMIO peripheral decode.  When the address
-matches the port-I/O pattern (`addr[11:9] != 0` and the access came
-from a port-I/O bus transaction), substitute the target register
-address from a 7-entry lookup table.
-
-```verilog
-// Port bridge remap (combinational)
-wire is_port_io = (bus_mmio_addr[11:9] != 3'b000) && port_io_flag;
-wire [11:0] remapped_addr = is_port_io ? port_remap[bus_mmio_addr[11:9]]
-                                       : bus_mmio_addr;
-```
-
-The `port_io_flag` can be a sideband signal from the CPU (already
-available — the CPU knows when it's executing an OUT/INP).
-
-**Option B — Change the CPU's effective_addr formula:**
-Instead of `{MMIO_HI, 20'd0, io_port, 9'd0}`, compute the actual
-target address directly in the CPU based on a small CSR-loaded remap
-table.  More flexible but slightly changes `mp64_cpu.v`.
-
-**Recommendation:** Option A.  It keeps the CPU unchanged (port I/O
-generates the same addresses it always has) and pushes the remap into
-the SoC fabric where the other MMIO decode logic already lives.
-~50 LUTs, zero pipeline impact.
-
-### Emulator implementation notes
-
-- `emulator/megapad64.py` already decodes OUT/INP family (0x9).  Add a
-  `port_map` dict mapping port number → (device, register_offset).
-- OUT N: read `memory[R[xsel]]`, increment R[xsel], write byte to
-  `port_map[N].device` at the configured register offset.
-- INP N: read byte from `port_map[N].device`, store to `memory[R[xsel]]`,
-  write byte to D register.
-- Default map mirrors the RTL port table above.
-- Configurable port 7: writable via a virtual CSR or MMIO register.
+- **`emulator/megapad64.py` & `emulator/accel/mp64_accel.cpp`:** Widened
+  `port_out`/`port_in` to 64 bits across `CPUState`, `CPUExecutionCheckpoint`,
+  `on_output`, and pybind11 bindings; both execute native 64-bit `91`–`97` /
+  `99`–`9F` and `F7` 8-bit `OUT.B` / `INP.B` with MMIO `R(X)` rejection and
+  atomic commit.
+- **`emulator/devices.py` (`PortBridgeCSR`) & `simulator/platform.py`
+  (`HostedPortBridgeService`):** Both expose the exact 16-byte window
+  (`0x880`–`0x88F`), 7-bit per-port `BRIDGE_CTRL` (`0x88E`, default `0x7F`),
+  and the active 7-port default map above.
 
 ---
 
@@ -1379,8 +1353,8 @@ range from this table.
 | 0x7F0–0x7FF   | 16 B   | *(free)*            |            |
 | 0x800–0x81F   | 32 B   | TRNG                | existing   |
 | 0x820–0x87F   | 96 B   | *(free — Field ALU removed)* | the Field ALU is per-core ISA (Appendix B) |
-| 0x880–0x88F   | 16 B   | Port I/O remap CSR  | existing   |
-| 0x890–0x89F   | 16 B   | *(free)*            | the RTL's bridge decodes 0x880–0x88F, but the emulator's bridge device spans 0x880–0x89F |
+| 0x880–0x88F   | 16 B   | Port I/O remap CSR  | existing (aligned across RTL, emulator, and simulator) |
+| 0x890–0x89F   | 16 B   | *(free)*            | unmapped across RTL, emulator, and simulator |
 | 0x8A0–0x8BF   | 32 B   | WOTS+ chain accelerator (§7) | existing |
 | 0x8C0–0x8FF   | 64 B   | NTT                 | existing   |
 | 0x900–0x93F   | 64 B   | KEM                 | existing   |

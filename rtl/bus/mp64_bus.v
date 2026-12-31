@@ -98,11 +98,22 @@ module mp64_bus #(
     localparam [1:0] ARB_MEM_WAIT  = 2'd1;
     localparam [1:0] ARB_MMIO_RESP = 2'd2;
 
+    // Single-arbitration bus-snooped Port I/O chaining mode
+    localparam [1:0] SNOOP_NONE    = 2'd0;
+    localparam [1:0] SNOOP_OUT     = 2'd1;  // RAM read -> MMIO port write
+    localparam [1:0] SNOOP_INP     = 2'd2;  // MMIO port read -> RAM write
+
     // Timeout limits — configurable at synthesis
     localparam MMIO_TIMEOUT_BITS = 6;  // 63 cycles
     localparam MEM_TIMEOUT_BITS  = 8;  // 255 cycles
 
     reg [1:0]           arb_state;
+    reg [1:0]           snoop_mode;
+    reg [2:0]           snoop_port;
+    reg [63:0]          snoop_addr;
+    reg [1:0]           snoop_size;
+    reg                 snoop_req_valid;
+    reg [REQUESTER_ID_BITS-1:0] snoop_req_id;
     reg [PORT_BITS-1:0] grant;
     reg [PORT_BITS-1:0] last_grant;
     reg                 served_last;
@@ -311,6 +322,12 @@ module mp64_bus #(
     always @(posedge clk) begin
         if (!rst_n) begin
             arb_state     <= ARB_IDLE;
+            snoop_mode    <= SNOOP_NONE;
+            snoop_port    <= 3'd0;
+            snoop_addr    <= 64'd0;
+            snoop_size    <= 2'd0;
+            snoop_req_valid <= 1'b0;
+            snoop_req_id  <= {REQUESTER_ID_BITS{1'b0}};
             grant         <= {PORT_BITS{1'b0}};
             last_grant    <= {PORT_BITS{1'b0}};
             served_last   <= 1'b0;
@@ -370,7 +387,41 @@ module mp64_bus #(
                         else
                             weight_remain <= qos_weight[next_grant] - 8'd1;
 
-                        if (is_mmio) begin
+                        if (core_pio[next_grant] && !is_mmio) begin
+                            if (!cpu_wen[next_grant]) begin
+                                // Snooped OUT: read memory, then pipe straight
+                                // into remapped MMIO port without re-arbitrating.
+                                snoop_mode      <= SNOOP_OUT;
+                                snoop_port      <= core_wdata[next_grant][2:0];
+                                snoop_size      <= core_size[next_grant];
+                                snoop_req_valid <= cpu_requester_valid[next_grant];
+                                snoop_req_id    <= core_requester_id[next_grant];
+                                mem_req         <= 1'b1;
+                                mem_addr        <= core_addr[next_grant];
+                                mem_wdata       <= 64'd0;
+                                mem_wen         <= 1'b0;
+                                mem_size        <= core_size[next_grant];
+                                arb_state       <= ARB_MEM_WAIT;
+                            end else begin
+                                // Snooped INP: read remapped MMIO port, then
+                                // pipe straight into memory without re-arbitrating.
+                                snoop_mode      <= SNOOP_INP;
+                                snoop_addr      <= core_addr[next_grant];
+                                snoop_size      <= core_size[next_grant];
+                                mmio_req        <= 1'b1;
+                                mmio_addr       <= {core_wdata[next_grant][2:0], 9'd0};
+                                mmio_wdata      <= 64'd0;
+                                mmio_wen        <= 1'b0;
+                                mmio_size       <= core_size[next_grant];
+                                mmio_port_io    <= 1'b1;
+                                mmio_requester_valid <=
+                                    cpu_requester_valid[next_grant];
+                                mmio_requester_id <=
+                                    core_requester_id[next_grant];
+                                arb_state       <= ARB_MMIO_RESP;
+                            end
+                        end else if (is_mmio) begin
+                            snoop_mode    <= SNOOP_NONE;
                             mmio_req      <= 1'b1;
                             mmio_addr     <= core_addr[next_grant][11:0];
                             mmio_wdata    <= core_wdata[next_grant];
@@ -383,12 +434,13 @@ module mp64_bus #(
                                 core_requester_id[next_grant];
                             arb_state     <= ARB_MMIO_RESP;
                         end else begin
-                            mem_req   <= 1'b1;
-                            mem_addr  <= core_addr[next_grant];
-                            mem_wdata <= core_wdata[next_grant];
-                            mem_wen   <= cpu_wen[next_grant];
-                            mem_size  <= core_size[next_grant];
-                            arb_state <= ARB_MEM_WAIT;
+                            snoop_mode <= SNOOP_NONE;
+                            mem_req    <= 1'b1;
+                            mem_addr   <= core_addr[next_grant];
+                            mem_wdata  <= core_wdata[next_grant];
+                            mem_wen    <= cpu_wen[next_grant];
+                            mem_size   <= core_size[next_grant];
+                            arb_state  <= ARB_MEM_WAIT;
                         end
                     end else begin
                         served_last <= 1'b0;
@@ -402,17 +454,39 @@ module mp64_bus #(
                 // ====================================================
                 ARB_MMIO_RESP: begin
                     if (mmio_ack) begin
-                        cpu_rdata[grant*64 +: 64] <= mmio_rdata;
-                        cpu_ready[grant]          <= 1'b1;
-                        cpu_resp_code[grant*2 +: 2] <= BUS_RESP_OK;
-                        last_grant                <= grant;
-                        mmio_req                  <= 1'b0;
-                        mmio_requester_valid      <= 1'b0;
-                        mmio_requester_id         <=
-                            {REQUESTER_ID_BITS{1'b0}};
-                        served_last               <= 1'b1;
-                        mmio_timeout              <= {MMIO_TIMEOUT_BITS{1'b0}};
-                        arb_state                 <= ARB_IDLE;
+                        if (snoop_mode == SNOOP_INP) begin
+                            // Snooped INP leg 1 -> leg 2: pipe MMIO read data
+                            // straight into memory while preserving cpu_rdata.
+                            cpu_rdata[grant*64 +: 64] <= mmio_rdata;
+                            mmio_req                  <= 1'b0;
+                            mmio_port_io              <= 1'b0;
+                            mmio_requester_valid      <= 1'b0;
+                            mmio_requester_id         <=
+                                {REQUESTER_ID_BITS{1'b0}};
+                            mmio_timeout              <= {MMIO_TIMEOUT_BITS{1'b0}};
+                            mem_req                   <= 1'b1;
+                            mem_addr                  <= snoop_addr;
+                            mem_wdata                 <= mmio_rdata;
+                            mem_wen                   <= 1'b1;
+                            mem_size                  <= snoop_size;
+                            snoop_mode                <= SNOOP_NONE;
+                            arb_state                 <= ARB_MEM_WAIT;
+                        end else begin
+                            if (!mmio_wen)
+                                cpu_rdata[grant*64 +: 64] <= mmio_rdata;
+                            cpu_ready[grant]          <= 1'b1;
+                            cpu_resp_code[grant*2 +: 2] <= BUS_RESP_OK;
+                            last_grant                <= grant;
+                            mmio_req                  <= 1'b0;
+                            mmio_port_io              <= 1'b0;
+                            mmio_requester_valid      <= 1'b0;
+                            mmio_requester_id         <=
+                                {REQUESTER_ID_BITS{1'b0}};
+                            served_last               <= 1'b1;
+                            mmio_timeout              <= {MMIO_TIMEOUT_BITS{1'b0}};
+                            snoop_mode                <= SNOOP_NONE;
+                            arb_state                 <= ARB_IDLE;
+                        end
                     end else if (&mmio_timeout) begin
                         // Timeout — return sentinel, signal error
                         cpu_rdata[grant*64 +: 64] <= 64'hDEAD_DEAD_DEAD_DEAD;
@@ -423,11 +497,13 @@ module mp64_bus #(
                         bus_err_sticky[grant]     <= 1'b1;
                         last_grant                <= grant;
                         mmio_req                  <= 1'b0;
+                        mmio_port_io              <= 1'b0;
                         mmio_requester_valid      <= 1'b0;
                         mmio_requester_id         <=
                             {REQUESTER_ID_BITS{1'b0}};
                         served_last               <= 1'b1;
                         mmio_timeout              <= {MMIO_TIMEOUT_BITS{1'b0}};
+                        snoop_mode                <= SNOOP_NONE;
                         arb_state                 <= ARB_IDLE;
                     end else begin
                         mmio_timeout <= mmio_timeout + 1;
@@ -441,18 +517,39 @@ module mp64_bus #(
                 // ====================================================
                 ARB_MEM_WAIT: begin
                     if (mem_ack) begin
-                        cpu_rdata[grant*64 +: 64] <= mem_rdata;
-                        cpu_ready[grant]          <= 1'b1;
-                        cpu_resp_code[grant*2 +: 2] <= mem_resp_code;
-                        if (mem_resp_code != BUS_RESP_OK) begin
-                            bus_err[grant]        <= 1'b1;
-                            bus_err_sticky[grant] <= 1'b1;
+                        if (snoop_mode == SNOOP_OUT &&
+                            mem_resp_code == BUS_RESP_OK) begin
+                            // Snooped OUT leg 1 -> leg 2: pipe memory data
+                            // straight into MMIO port while preserving cpu_rdata.
+                            cpu_rdata[grant*64 +: 64] <= mem_rdata;
+                            mem_req                   <= 1'b0;
+                            mem_timeout               <= {MEM_TIMEOUT_BITS{1'b0}};
+                            mmio_req                  <= 1'b1;
+                            mmio_addr                 <= {snoop_port, 9'd0};
+                            mmio_wdata                <= mem_rdata;
+                            mmio_wen                  <= 1'b1;
+                            mmio_size                 <= snoop_size;
+                            mmio_port_io              <= 1'b1;
+                            mmio_requester_valid      <= snoop_req_valid;
+                            mmio_requester_id         <= snoop_req_id;
+                            snoop_mode                <= SNOOP_NONE;
+                            arb_state                 <= ARB_MMIO_RESP;
+                        end else begin
+                            if (!mem_wen)
+                                cpu_rdata[grant*64 +: 64] <= mem_rdata;
+                            cpu_ready[grant]          <= 1'b1;
+                            cpu_resp_code[grant*2 +: 2] <= mem_resp_code;
+                            if (mem_resp_code != BUS_RESP_OK) begin
+                                bus_err[grant]        <= 1'b1;
+                                bus_err_sticky[grant] <= 1'b1;
+                            end
+                            last_grant                <= grant;
+                            mem_req                   <= 1'b0;
+                            served_last               <= 1'b1;
+                            mem_timeout               <= {MEM_TIMEOUT_BITS{1'b0}};
+                            snoop_mode                <= SNOOP_NONE;
+                            arb_state                 <= ARB_IDLE;
                         end
-                        last_grant                <= grant;
-                        mem_req                   <= 1'b0;
-                        served_last               <= 1'b1;
-                        mem_timeout               <= {MEM_TIMEOUT_BITS{1'b0}};
-                        arb_state                 <= ARB_IDLE;
                     end else if (&mem_timeout) begin
                         // Timeout — return sentinel, signal error
                         cpu_rdata[grant*64 +: 64] <= 64'hDEAD_DEAD_DEAD_DEAD;
@@ -465,6 +562,7 @@ module mp64_bus #(
                         mem_req                   <= 1'b0;
                         served_last               <= 1'b1;
                         mem_timeout               <= {MEM_TIMEOUT_BITS{1'b0}};
+                        snoop_mode                <= SNOOP_NONE;
                         arb_state                 <= ARB_IDLE;
                     end else begin
                         mem_timeout <= mem_timeout + 1;

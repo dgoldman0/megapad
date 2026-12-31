@@ -212,8 +212,8 @@ def test_the_platform_attaches_every_window_once():
     memory = create_address_space(external_size=0x4000, chiplet_ports=1)
     names = [name for _start, _limit, name in memory.mmio.table.windows]
     assert names == [
-        "sysinfo", "mailbox", "aes", "sha3", "entropy", "rtc", "rtc", "audio", "audio_input",
-        "chiplet",
+        "sysinfo", "mailbox", "aes", "sha3", "entropy", "port_bridge",
+        "rtc", "rtc", "audio", "audio_input", "chiplet",
     ]
     # The mailbox works over the table the ports ring through.
     platform = memory.mmio
@@ -274,3 +274,19 @@ def test_the_mailbox_window_keeps_its_shape():
     memory.write32(MMIO_BASE + MAILBOX_OFFSET + 4, 0xA1B2C3D4)
     assert memory.read64(MMIO_BASE + MAILBOX_OFFSET) == 0xA1B2C3D4 << 32
     assert memory.read8(MMIO_BASE + MAILBOX_SEND) == 0
+
+
+def test_the_port_bridge_window_matches_rtl_shape_and_defaults():
+    from simulator.platform import PORT_BRIDGE_OFFSET
+
+    memory = create_address_space()
+    assert memory.read16(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x00) == 0x000
+    assert memory.read16(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x02) == 0x808
+    assert memory.read16(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x04) == 0x818
+    assert memory.read8(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x0E) == 0x7F
+    memory.write16(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x02, 0x8C8)
+    assert memory.read16(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x02) == 0x8C8
+    memory.write8(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x0E, 0x03)
+    assert memory.read8(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x0E) == 0x03
+    with pytest.raises(MMIOAccessError):
+        memory.read8(MMIO_BASE + PORT_BRIDGE_OFFSET + 0x10)

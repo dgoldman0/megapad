@@ -693,7 +693,7 @@ line and recovers instead of restarting the machine:
 four hardware stack faults also give `TRAP_ADDR` (the misaligned address or
 the stack pointer that crossed its bound). Illegal instructions include reserved
 `FC` encodings, a floating-point operation that uses a reserved `FPCSR.RM`,
-the unassigned prefixes F7, FD and FE, the permanently illegal FF, and tile
+the unassigned prefixes FD and FE, the permanently illegal FF, and tile
 operations a format does not admit (`docs/floating-point.md`). The BIOS
 executes FF on purpose where `PAUSE` or `TASK-YIELD` cannot run (see
 Cooperative Multitasking), and the report names that refusal; it is an

@@ -584,8 +584,13 @@ def _instruction_size(lineno: int, text: str) -> int:
     if mnem_lower in MEMALU_SUB:
         return 1
 
-    # -- I/O --
-    if mnem_lower.startswith("out") or mnem_lower.startswith("inp"):
+    # -- I/O (64-bit native: 1 byte; .b byte-mode with F7 EXT.IO8: 2 bytes) --
+    if mnem_lower in ("out.b", "inp.b") or (
+        (mnem_lower.startswith("out") or mnem_lower.startswith("inp"))
+        and mnem_lower.endswith(".b")
+    ):
+        return 2
+    if mnem_lower in ("out", "inp") or mnem_lower.startswith("out") or mnem_lower.startswith("inp"):
         return 1
 
     # -- SEP / SEX --
@@ -890,17 +895,33 @@ def _emit_instruction(lineno: int, text: str, pc: int,
         out.append(0x80 | sub)
         return out
 
-    # ---- I/O (0x9N) ----
-    if mnem_lower.startswith("out"):
-        n = int(mnem_lower[3:])
+    # ---- I/O (0x9N = 64-bit native; F7 0x9N = 8-bit byte mode) ----
+    if mnem_lower in ("out", "out.b") or mnem_lower.startswith("out"):
+        is_byte = mnem_lower.endswith(".b")
+        stem = mnem_lower[:-2] if is_byte else mnem_lower
+        port_s = stem[3:] if len(stem) > 3 else (ops[0] if ops else "")
+        try:
+            n = int(port_s)
+        except ValueError:
+            raise AsmError(lineno, f"OUT port must be 1-7, got {port_s!r}")
         if not (1 <= n <= 7):
             raise AsmError(lineno, f"OUT port must be 1-7, got {n}")
+        if is_byte:
+            out.append(0xF7)
         out.append(0x90 | n)
         return out
-    if mnem_lower.startswith("inp"):
-        n = int(mnem_lower[3:])
+    if mnem_lower in ("inp", "inp.b") or mnem_lower.startswith("inp"):
+        is_byte = mnem_lower.endswith(".b")
+        stem = mnem_lower[:-2] if is_byte else mnem_lower
+        port_s = stem[3:] if len(stem) > 3 else (ops[0] if ops else "")
+        try:
+            n = int(port_s)
+        except ValueError:
+            raise AsmError(lineno, f"INP port must be 1-7, got {port_s!r}")
         if not (1 <= n <= 7):
             raise AsmError(lineno, f"INP port must be 1-7, got {n}")
+        if is_byte:
+            out.append(0xF7)
         out.append(0x90 | (8 + n))
         return out
 

@@ -1789,17 +1789,17 @@ module mp64_soc #(
     //   +0x08  PORT5_REMAP
     //   +0x0A  PORT6_REMAP
     //   +0x0C  PORT7_REMAP
-    //   +0x0E  BRIDGE_CTRL   (bit 0 = enable)
+    //   +0x0E  BRIDGE_CTRL   (bits [6:0] = per-port enable mask, bit p-1 = port p)
     // -----------------------------------------------------------------------
 
     reg [11:0] port_remap_1, port_remap_2, port_remap_3, port_remap_4,
                port_remap_5, port_remap_6, port_remap_7;
-    reg        port_bridge_en;
+    reg [6:0]  port_bridge_en;
 
     wire mmio_sel_port_bridge = bus_mmio_req && !bus_mmio_port_io
                               && (bus_mmio_addr[11:4] == 8'h88);  // 0x880-0x88F
 
-    // CSR write
+    // CSR write (supports both byte and halfword/wider aligned accesses)
     always @(posedge sys_clk or negedge sys_rst_n) begin
         if (!sys_rst_n) begin
             port_remap_1   <= 12'd0;
@@ -1809,19 +1809,40 @@ module mp64_soc #(
             port_remap_5   <= 12'd0;
             port_remap_6   <= 12'd0;
             port_remap_7   <= 12'd0;
-            port_bridge_en <= 1'b0;
+            port_bridge_en <= 7'd0;
         end else if (mmio_sel_port_bridge && bus_mmio_wen) begin
-            case (bus_mmio_addr[3:1])
-                3'd0: port_remap_1   <= bus_mmio_wdata[11:0];
-                3'd1: port_remap_2   <= bus_mmio_wdata[11:0];
-                3'd2: port_remap_3   <= bus_mmio_wdata[11:0];
-                3'd3: port_remap_4   <= bus_mmio_wdata[11:0];
-                3'd4: port_remap_5   <= bus_mmio_wdata[11:0];
-                3'd5: port_remap_6   <= bus_mmio_wdata[11:0];
-                3'd6: port_remap_7   <= bus_mmio_wdata[11:0];
-                3'd7: port_bridge_en <= bus_mmio_wdata[0];
-                default: ;
-            endcase
+            if (bus_mmio_size == BUS_BYTE) begin
+                case (bus_mmio_addr[3:0])
+                    4'h0: port_remap_1[7:0]  <= bus_mmio_wdata[7:0];
+                    4'h1: port_remap_1[11:8] <= bus_mmio_wdata[3:0];
+                    4'h2: port_remap_2[7:0]  <= bus_mmio_wdata[7:0];
+                    4'h3: port_remap_2[11:8] <= bus_mmio_wdata[3:0];
+                    4'h4: port_remap_3[7:0]  <= bus_mmio_wdata[7:0];
+                    4'h5: port_remap_3[11:8] <= bus_mmio_wdata[3:0];
+                    4'h6: port_remap_4[7:0]  <= bus_mmio_wdata[7:0];
+                    4'h7: port_remap_4[11:8] <= bus_mmio_wdata[3:0];
+                    4'h8: port_remap_5[7:0]  <= bus_mmio_wdata[7:0];
+                    4'h9: port_remap_5[11:8] <= bus_mmio_wdata[3:0];
+                    4'hA: port_remap_6[7:0]  <= bus_mmio_wdata[7:0];
+                    4'hB: port_remap_6[11:8] <= bus_mmio_wdata[3:0];
+                    4'hC: port_remap_7[7:0]  <= bus_mmio_wdata[7:0];
+                    4'hD: port_remap_7[11:8] <= bus_mmio_wdata[3:0];
+                    4'hE: port_bridge_en     <= bus_mmio_wdata[6:0];
+                    default: ;
+                endcase
+            end else begin
+                case (bus_mmio_addr[3:1])
+                    3'd0: port_remap_1   <= bus_mmio_wdata[11:0];
+                    3'd1: port_remap_2   <= bus_mmio_wdata[11:0];
+                    3'd2: port_remap_3   <= bus_mmio_wdata[11:0];
+                    3'd3: port_remap_4   <= bus_mmio_wdata[11:0];
+                    3'd4: port_remap_5   <= bus_mmio_wdata[11:0];
+                    3'd5: port_remap_6   <= bus_mmio_wdata[11:0];
+                    3'd6: port_remap_7   <= bus_mmio_wdata[11:0];
+                    3'd7: port_bridge_en <= bus_mmio_wdata[6:0];
+                    default: ;
+                endcase
+            end
         end
     end
 
@@ -1829,36 +1850,58 @@ module mp64_soc #(
     reg [63:0] port_bridge_rdata;
     always @(*) begin
         port_bridge_rdata = 64'd0;
-        case (bus_mmio_addr[3:1])
-            3'd0: port_bridge_rdata[11:0] = port_remap_1;
-            3'd1: port_bridge_rdata[11:0] = port_remap_2;
-            3'd2: port_bridge_rdata[11:0] = port_remap_3;
-            3'd3: port_bridge_rdata[11:0] = port_remap_4;
-            3'd4: port_bridge_rdata[11:0] = port_remap_5;
-            3'd5: port_bridge_rdata[11:0] = port_remap_6;
-            3'd6: port_bridge_rdata[11:0] = port_remap_7;
-            3'd7: port_bridge_rdata[0]    = port_bridge_en;
-            default: ;
-        endcase
+        if (bus_mmio_size == BUS_BYTE) begin
+            case (bus_mmio_addr[3:0])
+                4'h0: port_bridge_rdata[7:0] = port_remap_1[7:0];
+                4'h1: port_bridge_rdata[3:0] = port_remap_1[11:8];
+                4'h2: port_bridge_rdata[7:0] = port_remap_2[7:0];
+                4'h3: port_bridge_rdata[3:0] = port_remap_2[11:8];
+                4'h4: port_bridge_rdata[7:0] = port_remap_3[7:0];
+                4'h5: port_bridge_rdata[3:0] = port_remap_3[11:8];
+                4'h6: port_bridge_rdata[7:0] = port_remap_4[7:0];
+                4'h7: port_bridge_rdata[3:0] = port_remap_4[11:8];
+                4'h8: port_bridge_rdata[7:0] = port_remap_5[7:0];
+                4'h9: port_bridge_rdata[3:0] = port_remap_5[11:8];
+                4'hA: port_bridge_rdata[7:0] = port_remap_6[7:0];
+                4'hB: port_bridge_rdata[3:0] = port_remap_6[11:8];
+                4'hC: port_bridge_rdata[7:0] = port_remap_7[7:0];
+                4'hD: port_bridge_rdata[3:0] = port_remap_7[11:8];
+                4'hE: port_bridge_rdata[6:0] = port_bridge_en;
+                default: ;
+            endcase
+        end else begin
+            case (bus_mmio_addr[3:1])
+                3'd0: port_bridge_rdata[11:0] = port_remap_1;
+                3'd1: port_bridge_rdata[11:0] = port_remap_2;
+                3'd2: port_bridge_rdata[11:0] = port_remap_3;
+                3'd3: port_bridge_rdata[11:0] = port_remap_4;
+                3'd4: port_bridge_rdata[11:0] = port_remap_5;
+                3'd5: port_bridge_rdata[11:0] = port_remap_6;
+                3'd6: port_bridge_rdata[11:0] = port_remap_7;
+                3'd7: port_bridge_rdata[6:0]  = port_bridge_en;
+                default: ;
+            endcase
+        end
     end
 
-    // Combinational remap: select remap target based on port number
+    // Combinational remap: select remap target and per-port enable
     reg [11:0] port_remap_sel;
+    reg        port_en_sel;
     always @(*) begin
         case (bus_mmio_addr[11:9])
-            3'd1: port_remap_sel = port_remap_1;
-            3'd2: port_remap_sel = port_remap_2;
-            3'd3: port_remap_sel = port_remap_3;
-            3'd4: port_remap_sel = port_remap_4;
-            3'd5: port_remap_sel = port_remap_5;
-            3'd6: port_remap_sel = port_remap_6;
-            3'd7: port_remap_sel = port_remap_7;
-            default: port_remap_sel = 12'd0;
+            3'd1: begin port_remap_sel = port_remap_1; port_en_sel = port_bridge_en[0]; end
+            3'd2: begin port_remap_sel = port_remap_2; port_en_sel = port_bridge_en[1]; end
+            3'd3: begin port_remap_sel = port_remap_3; port_en_sel = port_bridge_en[2]; end
+            3'd4: begin port_remap_sel = port_remap_4; port_en_sel = port_bridge_en[3]; end
+            3'd5: begin port_remap_sel = port_remap_5; port_en_sel = port_bridge_en[4]; end
+            3'd6: begin port_remap_sel = port_remap_6; port_en_sel = port_bridge_en[5]; end
+            3'd7: begin port_remap_sel = port_remap_7; port_en_sel = port_bridge_en[6]; end
+            default: begin port_remap_sel = 12'd0; port_en_sel = 1'b0; end
         endcase
     end
 
-    wire [11:0] mmio_addr_eff = (bus_mmio_port_io && port_bridge_en
-                                 && |bus_mmio_addr[11:9])
+    wire        mmio_req_eff  = bus_mmio_req && (!bus_mmio_port_io || port_en_sel);
+    wire [11:0] mmio_addr_eff = (bus_mmio_port_io && port_en_sel)
                               ? port_remap_sel : bus_mmio_addr;
 
     // MMIO Peripheral Decoder
@@ -1866,40 +1909,40 @@ module mp64_soc #(
     // The bus arbiter presents a single mmio port with 12-bit address.
     // We decode the upper bits to select peripherals.
 
-    // Peripheral select signals (use remapped address for port I/O)
-    wire mmio_sel_uart   = bus_mmio_req && (mmio_addr_eff[11:8] == 4'h0); // 0x000
-    wire mmio_sel_timer  = bus_mmio_req && (mmio_addr_eff[11:8] == 4'h1); // 0x100
+    // Peripheral select signals (use remapped address and enable gate for port I/O)
+    wire mmio_sel_uart   = mmio_req_eff && (mmio_addr_eff[11:8] == 4'h0); // 0x000
+    wire mmio_sel_timer  = mmio_req_eff && (mmio_addr_eff[11:8] == 4'h1); // 0x100
     // Each storage unit's controller answers in its own 128-byte window.
     wire [DISK_UNITS-1:0] mmio_sel_disk;
     genvar dsel;
     generate
         for (dsel = 0; dsel < DISK_UNITS; dsel = dsel + 1) begin : g_disk_sel
-            assign mmio_sel_disk[dsel] = bus_mmio_req
+            assign mmio_sel_disk[dsel] = mmio_req_eff
                 && (mmio_addr_eff[11:7] == DISK_UNIT_WINDOW[dsel*5 +: 5]);
         end
     endgenerate
-    wire mmio_sel_nic    = bus_mmio_req && (mmio_addr_eff[11:8] == 4'h4); // 0x400
-    wire mmio_sel_mbox   = bus_mmio_req &&
+    wire mmio_sel_nic    = mmio_req_eff && (mmio_addr_eff[11:8] == 4'h4); // 0x400
+    wire mmio_sel_mbox   = mmio_req_eff &&
                            ((mmio_addr_eff[11:4] == 8'h50) ||
                             (mmio_addr_eff[11:6] == 6'b011000));
                            // Mailbox 0x500-0x50F, spinlocks 0x600-0x63F.
-    wire mmio_sel_aes    = bus_mmio_req && (mmio_addr_eff[11:7] == 5'b01110); // 0x700-0x77F
-    wire mmio_sel_sha3   = bus_mmio_req && (mmio_addr_eff[11:7] == 5'b01111)
+    wire mmio_sel_aes    = mmio_req_eff && (mmio_addr_eff[11:7] == 5'b01110); // 0x700-0x77F
+    wire mmio_sel_sha3   = mmio_req_eff && (mmio_addr_eff[11:7] == 5'b01111)
                                          && (mmio_addr_eff[6:5] != 2'b11);// 0x780-0x7DF (96 bytes)
-    wire mmio_sel_trng   = bus_mmio_req && (mmio_addr_eff[11:5] == 7'b1000000);// 0x800-0x81F
-    wire mmio_sel_ntt    = bus_mmio_req && (mmio_addr_eff[11:6] == 6'b100011);// 0x8C0-0x8FF
-    wire mmio_sel_kem    = bus_mmio_req && (mmio_addr_eff[11:6] == 6'b100100);// 0x900-0x93F
-    wire mmio_sel_wots   = bus_mmio_req && (mmio_addr_eff[11:5] == 7'b1000101);// 0x8A0-0x8BF
+    wire mmio_sel_trng   = mmio_req_eff && (mmio_addr_eff[11:5] == 7'b1000000);// 0x800-0x81F
+    wire mmio_sel_ntt    = mmio_req_eff && (mmio_addr_eff[11:6] == 6'b100011);// 0x8C0-0x8FF
+    wire mmio_sel_kem    = mmio_req_eff && (mmio_addr_eff[11:6] == 6'b100100);// 0x900-0x93F
+    wire mmio_sel_wots   = mmio_req_eff && (mmio_addr_eff[11:5] == 7'b1000101);// 0x8A0-0x8BF
     // Keep the aperture selected for malformed transfers so the bus reports
     // one target fault, but never present a partial/illegal access to the
     // controller itself.  All reads are byte-wide; only +00..+0A are writable.
     wire wots_access_shape_valid =
         (bus_mmio_size == BUS_BYTE) &&
         (!bus_mmio_wen || (mmio_addr_eff[4:0] <= 5'h0a));
-    wire mmio_sel_rtc    = bus_mmio_req && (mmio_addr_eff[11:5] == 7'b1011000); // 0xB00-0xB1F
+    wire mmio_sel_rtc    = mmio_req_eff && (mmio_addr_eff[11:5] == 7'b1011000); // 0xB00-0xB1F
     // Chiplet ports: 0xE00-0xEFF, 64-bit registers reached by aligned 64-bit
     // accesses.  Any other shape goes unanswered and ends as a bus fault.
-    wire mmio_sel_chiplet = bus_mmio_req && (NUM_CHIPLET_PORTS > 0) &&
+    wire mmio_sel_chiplet = mmio_req_eff && (NUM_CHIPLET_PORTS > 0) &&
                             (mmio_addr_eff[11:8] == 4'hE) &&
                             (bus_mmio_size == BUS_DWORD) &&
                             (mmio_addr_eff[2:0] == 3'b000);
@@ -1915,7 +1958,7 @@ module mp64_soc #(
         (bus_mmio_size == BUS_HALF  && mmio_addr_eff[0]   == 1'b0) ||
         (bus_mmio_size == BUS_WORD  && mmio_addr_eff[1:0] == 2'b00) ||
         (bus_mmio_size == BUS_DWORD && mmio_addr_eff[2:0] == 3'b000);
-    wire mmio_sel_sysinfo = bus_mmio_req
+    wire mmio_sel_sysinfo = mmio_req_eff
                             && (mmio_addr_eff >= 12'h300)
                             && (sysinfo_access_end < 13'h378)
                             && sysinfo_access_aligned;

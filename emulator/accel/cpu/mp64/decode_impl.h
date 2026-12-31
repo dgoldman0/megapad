@@ -39,7 +39,7 @@ bool is_extension_engine(uint8_t subop) noexcept {
 }
 
 bool is_unassigned_prefix(uint8_t subop) noexcept {
-    return subop == 0x7 || subop >= 0xD;
+    return subop >= 0xD;
 }
 
 void add_trait(

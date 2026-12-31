@@ -1070,11 +1070,11 @@ def _f_prefix_store_signature(
     )
 
 
-@pytest.mark.parametrize("modifier", (0x7, 0xD, 0xE, 0xF))
+@pytest.mark.parametrize("modifier", (0xD, 0xE, 0xF))
 def test_unassigned_f_prefix_traps_before_bus_arbitration(
     modifier: int,
 ) -> None:
-    # F7 and FD-FF trap at the prefix byte (docs/floating-point.md §8.1), so
+    # FD-FF trap at the prefix byte (docs/floating-point.md §8.1), so
     # the store never reaches the bus under any worker count.
     signatures = {
         worker_count:

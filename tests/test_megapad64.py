@@ -424,28 +424,32 @@ def test_memalu():
 
 
 def test_io():
-    """Family 0x9: I/O"""
+    """Family 0x9: I/O (64-bit native OUT/INP and F7 8-bit OUT.B/INP.B)"""
     print("\n== I/O (0x9) ==")
 
     captured = []
     cpu = Megapad64()
     # A lone CPU has no MMIO devices, so port 1 drives no bridged device:
-    # its byte reaches only the port latch and the output callback.
+    # its value reaches only the port latch and the output callback.
     cpu.port_map[1] = 0xFFFF
     cpu.on_output = lambda port, val: captured.append((port, val))
-    cpu.regs[2] = 100  # R(X)
+    cpu.regs[2] = 104  # R(X) (8-byte aligned)
     cpu.xsel = 2
-    cpu.mem_write8(100, 0xAB)
+    cpu.mem_write64(104, 0x0123_4567_89AB_CDEF)
+    cpu.mem_write8(112, 0xAB)
 
-    code = assemble("out1\nhalt")
+    code = assemble("out1\nout1.b\nhalt")
     cpu.load_bytes(0, code)
     cpu.pc = 0
     try:
         cpu.run()
     except HaltError:
         pass
-    check("OUT1: port=1, val=0xAB", len(captured) == 1 and captured[0] == (1, 0xAB))
-    check("OUT1: R(X) advanced by 1", cpu.regs[2] == 101)
+    check("OUT1 (64-bit): port=1, val=0x0123456789ABCDEF",
+          len(captured) == 2 and captured[0] == (1, 0x0123_4567_89AB_CDEF))
+    check("OUT1.B (8-bit): port=1, val=0xAB, D=0xAB",
+          len(captured) == 2 and captured[1] == (1, 0xAB) and cpu.d_reg == 0xAB)
+    check("OUT1 + OUT1.B: R(X) advanced by 8 + 1 = 9", cpu.regs[2] == 113)
 
 
 def test_sep_sex():

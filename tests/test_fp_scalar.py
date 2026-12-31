@@ -346,7 +346,7 @@ def test_nonzero_t_high_bits_trap() -> None:
     assert _trap_pc(bytes([0xFC, 0x47, 0x12, 0x23])) == 4
 
 
-@pytest.mark.parametrize("prefix", (0xF7, 0xFD, 0xFE, 0xFF))
+@pytest.mark.parametrize("prefix", (0xFD, 0xFE, 0xFF))
 def test_unassigned_prefixes_trap_instead_of_latching(prefix: int) -> None:
     assert _trap_pc(bytes([prefix, 0x11])) == 1
 
@@ -547,7 +547,7 @@ def test_native_batches_fall_back_for_each_fp_instruction() -> None:
 
 
 @pytest.mark.parametrize("code", (
-    bytes([0xF7, 0x11]), bytes([0xFD, 0x11]), bytes([0xFE]), bytes([0xFF]),
+    bytes([0xFD, 0x11]), bytes([0xFE]), bytes([0xFF]),
     bytes([0xFC, 0x87, 0x12, 0x03]), bytes([0xFC, 0x09, 0x12]),
 ))
 def test_native_traps_match_the_python_emulator(code: bytes) -> None:

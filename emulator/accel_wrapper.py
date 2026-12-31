@@ -467,7 +467,7 @@ def {_attr}(self, v):
     @port_in.setter
     def port_in(self, value):
         for i, v in enumerate(value[:8]):
-            self._cs.set_port_in(i, v)
+            self._cs.set_port_in(i, u64(v))
 
     # ── Flags ────────────────────────────────────────────
 
@@ -1508,10 +1508,10 @@ class _PortOutProxy:
 class _PortInProxy:
     __slots__ = ('_cs',)
     def __init__(self, cs): self._cs = cs
-    def __getitem__(self, i): return 0  # input ports read via C++
-    def __setitem__(self, i, v): self._cs.set_port_in(i & 7, v)
+    def __getitem__(self, i): return self._cs.get_port_in(i & 7)
+    def __setitem__(self, i, v): self._cs.set_port_in(i & 7, u64(v))
     def __len__(self): return 8
-    def __repr__(self): return repr([0]*8)
+    def __repr__(self): return repr([self._cs.get_port_in(i) for i in range(8)])
 
 # ── State sync helpers ───────────────────────────────────
 

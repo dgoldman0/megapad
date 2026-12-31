@@ -234,6 +234,7 @@ module mp64_cpu #(
     localparam CPU_BIST        = 5'd8;  // reuse FETCH_MORE slot (major only)
     localparam CPU_SKIP_PREFIX    = 5'd23;
     localparam CPU_SKIP_CRYPTO = 5'd24;
+    localparam CPU_IO          = 5'd26; // single-arbitration snooped Port I/O
 
     reg [4:0] cpu_state;
     reg       skip_has_prefix;   // the skipped instruction has a prefix
@@ -511,7 +512,7 @@ module mp64_cpu #(
     reg [3:0]  memalu_sub;
     reg [2:0]  io_port;
     reg        io_is_inp;
-    reg        io_out_active;
+    reg        io_is_byte;
     reg [2:0]  post_action;
 
     // String engine state
@@ -677,8 +678,8 @@ module mp64_cpu #(
             memalu_byte <= 8'd0;
             io_port     <= 3'd0;
             io_is_inp   <= 1'b0;
-            io_out_active <= 1'b0;
-            bus_port_io   <= 1'b0;
+            io_is_byte  <= 1'b0;
+            bus_port_io <= 1'b0;
 
             string_start_r <= 1'b0;
             string_op_r    <= 4'd0;
@@ -785,6 +786,7 @@ module mp64_cpu #(
                     (cpu_state == CPU_MEM_WRITE && !bus_ready) ||
                     (cpu_state == CPU_MEM_READ2 && !bus_ready) ||
                     (cpu_state == CPU_MEMALU_RD && !bus_ready) ||
+                    (cpu_state == CPU_IO        && !bus_ready) ||
                     (cpu_state == CPU_IRQ_PUSH  && !bus_ready) ||
                     (cpu_state == CPU_IRQ_LOAD  && !bus_ready) ||
                     (cpu_state == CPU_SHA_LOAD  && !bus_ready) ||
@@ -842,6 +844,7 @@ module mp64_cpu #(
                 cpu_state <= CPU_MEM_WRITE;
             end else if (bus_ready && bus_error &&
                     (cpu_state == CPU_MEMALU_RD ||
+                     cpu_state == CPU_IO ||
                      cpu_state == CPU_SHA_LOAD ||
                      cpu_state == CPU_BIST ||
                      cpu_state == CPU_STRING ||
@@ -1113,8 +1116,8 @@ module mp64_cpu #(
                             ext_active  <= 1'b0;
                             cpu_state   <= CPU_FPU;
                         end
-                    end else if (nib == 4'h7 || nib >= 4'hD) begin
-                        // F7 and FD-FF are unassigned: they trap at their
+                    end else if (nib >= 4'hD) begin
+                        // FD-FF are unassigned: they trap at their
                         // one byte instead of latching as a modifier.
                             R[spsel] <= R[spsel] - 64'd8;
                             effective_addr <= R[spsel] - 64'd8;
@@ -1431,7 +1434,6 @@ module mp64_cpu #(
                 else if (fam == FAM_MEMALU) begin
                     ext_active <= 1'b0;
                     memalu_sub <= nib;
-                    io_out_active <= 1'b0;
                     case (nib)
                             4'hE: begin R[xsel] <= R[xsel]+64'd1; cpu_state<=CPU_FETCH; end // IRX
                             4'h6: begin // SHR.D
@@ -1477,22 +1479,19 @@ module mp64_cpu #(
                 end
 
                 // --------------------------------------------------------
-                // IO (0x9)
+                // IO (0x9) — 64-bit native (or 8-bit under F7 EXT.IO8)
+                //   Single-arbitration bus-snooped RAM <-> Port transfer.
                 // --------------------------------------------------------
                 else if (fam == FAM_IO) begin
                     ext_active <= 1'b0;
-                    if (nib >= 4'd1 && nib <= 4'd7) begin
-                        io_port <= nib[2:0]; io_is_inp <= 1'b0;
-                        effective_addr <= R[xsel]; bus_size <= BUS_BYTE;
-                        cpu_state <= CPU_MEMALU_RD;
-                        memalu_sub <= 4'hF;
-                        io_out_active <= 1'b1;
-                    end else if (nib >= 4'd9) begin
-                        io_port <= nib[2:0]; io_is_inp <= 1'b1;
-                        effective_addr <= {MP64_MMIO_HI, 20'd0, nib[2:0], 9'd0};
-                        bus_size <= BUS_BYTE; cpu_state <= CPU_MEM_READ;
-                        bus_port_io <= 1'b1;  // sideband for SoC remap
-                        dst_reg <= 5'd0; mem_sub <= 4'hF;
+                    if ((nib >= 4'd1 && nib <= 4'd7) || nib >= 4'd9) begin
+                        io_port        <= nib[2:0];
+                        io_is_inp      <= nib[3];
+                        io_is_byte     <= (ext_active && ext_mod == EXT_IO8);
+                        effective_addr <= R[xsel];
+                        bus_size       <= (ext_active && ext_mod == EXT_IO8)
+                                        ? BUS_BYTE : BUS_DWORD;
+                        cpu_state      <= CPU_IO;
                     end else
                         cpu_state <= CPU_FETCH;
                 end
@@ -2064,16 +2063,8 @@ module mp64_cpu #(
                                 4'hD: R[dst_reg] <= {{48{bus_rdata[15]}}, bus_rdata[15:0]};
                                 4'hE: R[dst_reg] <= {{32{bus_rdata[31]}}, bus_rdata[31:0]};
                                 4'hF: begin
-                                    if (io_is_inp) begin
-                                        D <= bus_rdata[7:0];
-                                        effective_addr <= R[xsel];
-                                        mem_data <= {56'd0, bus_rdata[7:0]};
-                                        bus_size <= BUS_BYTE;
-                                        cpu_state <= CPU_MEM_WRITE;
-                                    end else begin
-                                        R[dst_reg] <= bus_rdata;
-                                        if (dst_reg == psel) fetch_pc <= bus_rdata;
-                                    end
+                                    R[dst_reg] <= bus_rdata;
+                                    if (dst_reg == psel) fetch_pc <= bus_rdata;
                                 end
                                 4'h5: begin // 1802 RET
                                     T <= bus_rdata[15:0];
@@ -2104,8 +2095,7 @@ module mp64_cpu #(
                                 bus_size <= BUS_DWORD;
                                 post_action <= POST_NONE;
                                 cpu_state <= CPU_MEM_READ2;
-                            end else if ((mem_sub != 4'hF || !io_is_inp)
-                                         && mem_sub != 4'h5 && mem_sub != 4'hB) begin
+                            end else if (mem_sub != 4'h5 && mem_sub != 4'hB) begin
                                 cpu_state <= CPU_FETCH;
                             end
                         end
@@ -2279,7 +2269,56 @@ module mp64_cpu #(
             end
 
             // ============================================================
-            // MEMALU_RD: read M(R(X)) for MEMALU/IO
+            // IO: single-arbitration snooped memory <-> port transfer
+            //   OUT: bus_wen=0, RAM M(R(X)) -> snooped to MMIO port; R(X)+=8/1
+            //   INP: bus_wen=1, MMIO port -> snooped to RAM M(R(X)); R(X) kept
+            // ============================================================
+            CPU_IO: begin
+                if (mpu_fault) begin
+                    trap_addr <= effective_addr;
+                    R[spsel] <= R[spsel] - 64'd8;
+                    effective_addr <= R[spsel] - 64'd8;
+                    trap_return_pc <= R[psel];
+                    mem_data <= {55'd0, priv_level, flags};
+                    flags[6] <= 1'b0;
+                    priv_level <= 1'b0;
+                    ivec_id <= {4'd0, IRQX_PRIV};
+                    post_action <= POST_IRQ_VEC;
+                    bus_size <= BUS_DWORD;
+                    cpu_state <= CPU_MEM_WRITE;
+                end else if (effective_addr[63:32] == MP64_MMIO_HI) begin
+                    // Port I/O pairs memory with a port; R(X) in MMIO space faults.
+                    trap_addr <= effective_addr;
+                    R[spsel] <= R[spsel] - 64'd8;
+                    effective_addr <= R[spsel] - 64'd8;
+                    trap_return_pc <= R[psel];
+                    mem_data <= {55'd0, priv_level, flags};
+                    flags[6] <= 1'b0;
+                    priv_level <= 1'b0;
+                    ivec_id <= IRQX_BUS;
+                    post_action <= POST_IRQ_VEC;
+                    bus_size <= BUS_DWORD;
+                    cpu_state <= CPU_MEM_WRITE;
+                end else begin
+                    bus_valid   <= 1'b1;
+                    bus_addr    <= effective_addr;
+                    bus_wen     <= io_is_inp;
+                    bus_wdata   <= {61'd0, io_port};
+                    bus_port_io <= 1'b1;
+                    if (bus_ready) begin
+                        bus_valid   <= 1'b0;
+                        bus_port_io <= 1'b0;
+                        if (!io_is_inp)
+                            R[xsel] <= R[xsel] + (io_is_byte ? 64'd1 : 64'd8);
+                        if (io_is_byte)
+                            D <= bus_rdata[7:0];
+                        cpu_state <= CPU_FETCH;
+                    end
+                end
+            end
+
+            // ============================================================
+            // MEMALU_RD: read M(R(X)) for MEMALU
             // ============================================================
             CPU_MEMALU_RD: begin
                 bus_valid <= 1'b1;
@@ -2289,19 +2328,7 @@ module mp64_cpu #(
                 if (bus_ready) begin
                     bus_valid <= 1'b0;
                     memalu_byte <= bus_rdata[7:0];
-                    if (io_out_active) begin
-                        // IO OUT — write byte to MMIO port address
-                        io_out_active <= 1'b0;
-                        D <= bus_rdata[7:0];
-                        effective_addr <= {MP64_MMIO_HI, 20'd0, io_port, 9'd0};
-                        mem_data <= {56'd0, bus_rdata[7:0]};
-                        bus_size <= BUS_BYTE;
-                        bus_port_io <= 1'b1;  // sideband for SoC remap
-                        R[xsel] <= R[xsel] + 64'd1;
-                        cpu_state <= CPU_MEM_WRITE;
-                        mem_sub <= 4'd0;
-                    end else begin
-                        case (memalu_sub)
+                    case (memalu_sub)
                             4'h0: D <= bus_rdata[7:0];                     // LDX
                             4'h1: begin                                    // OR.X
                                 D <= bus_rdata[7:0] | D;
@@ -2345,9 +2372,8 @@ module mp64_cpu #(
                             end
                             4'hF: begin D <= bus_rdata[7:0]; R[xsel] <= R[xsel]+64'd1; end // LDXA
                             default: ;
-                        endcase
-                        cpu_state <= CPU_FETCH;
-                    end
+                    endcase
+                    cpu_state <= CPU_FETCH;
                 end
             end
 

@@ -156,16 +156,16 @@ CRYPTO_CAP_MASK = (
 )
 
 # Default port-I/O bridge map — port N → 12-bit MMIO offset.
-# OUT N writes the byte to the mapped MMIO register;
-# INP N reads the byte from it.
+# Native OUT/INP transfers 64-bit qwords; F7 EXT.IO8 (OUT.B/INP.B) transfers
+# 8-bit bytes.
 DEFAULT_PORT_MAP: dict[int, int] = {
-    1: UART_BASE    + 0x00,   # UART TX_DATA  (single byte)
-    2: NIC_BASE     + 0x18,   # NIC  DMA_PUSH (new byte-push reg)
-    3: STORAGE_BASE + 0x10,   # Disk DMA_PUSH (new byte-push reg)
-    4: 0,                     # disabled
-    5: 0,                     # disabled
-    6: FB_BASE      + 0x0C,   # FB   BASE_PUSH(new byte-push reg)
-    7: 0,                     # configurable — 0 = disabled
+    1: UART_BASE + 0x00,   # UART TX_DATA      (8-bit OUT.B 1)
+    2: TRNG_BASE + 0x08,   # TRNG RAND64       (64-bit INP 2 — BIOS RANDOM)
+    3: TRNG_BASE + 0x18,   # TRNG SEED         (64-bit OUT 3 — BIOS SEED-RNG)
+    4: SHA3_BASE + 0x10,   # SHA3 DOUT         (64-bit INP 4)
+    5: SHA3_BASE + 0x58,   # SHA3 STATE_DATA   (64-bit OUT 5 / INP 5)
+    6: KEM_BASE  + 0x10,   # KEM DIN           (8-bit OUT.B 6 — BIOS KEM-LOAD)
+    7: KEM_BASE  + 0x18,   # KEM DOUT          (8-bit INP.B 7 — BIOS KEM-STORE)
 }
 
 
@@ -4005,12 +4005,12 @@ class PortBridgeCSR(Device):
     """
 
     def __init__(self):
-        super().__init__("PortBridge", PORT_BRIDGE_BASE, 0x20)
-        # Internal table: port 1-7 → 12-bit MMIO offset (0 = disabled)
+        super().__init__("PortBridge", PORT_BRIDGE_BASE, 0x10)
+        # Internal table: port 1-7 → 12-bit MMIO offset
         self._table: list[int] = [
             DEFAULT_PORT_MAP.get(i, 0) for i in range(8)
         ]
-        self._ctrl: int = 0x3F  # ports 1-6 enabled, port 7 disabled
+        self._ctrl: int = 0x7F  # ports 1-7 enabled
         self._cpus: list = []   # references set by system.py
 
     def attach_cpu(self, cpu):

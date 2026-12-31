@@ -2265,9 +2265,9 @@ struct CPUState {
     // External flags
     uint8_t  ef_flags;
 
-    // I/O ports
-    uint8_t  port_out[8];
-    uint8_t  port_in[8];
+    // I/O ports (64-bit native; low byte for F7 EXT.IO8)
+    uint64_t port_out[8];
+    uint64_t port_in[8];
 
     // Port I/O bridge remap table — port_map[1..7] = 12-bit MMIO offset
     // 0xFFFF = disabled (legacy port_out/port_in only)
@@ -2841,8 +2841,8 @@ struct CPUExecutionCheckpoint {
     std::array<uint64_t, 32> regs{};
     std::array<uint64_t, 4> acc{};
     std::array<uint8_t, TACC_IMAGE_BYTES> tacc{};
-    std::array<uint8_t, 8> port_out{};
-    std::array<uint8_t, 8> port_in{};
+    std::array<uint64_t, 8> port_out{};
+    std::array<uint64_t, 8> port_in{};
     std::array<uint32_t, 8> port_map{};
     std::array<uint8_t, CPUState::ICACHE_LINES> icache_valid{};
     std::array<uint64_t, CPUState::ICACHE_LINES> icache_tags{};
@@ -8902,7 +8902,7 @@ struct StepCallbacks {
 
     std::function<uint8_t(uint64_t)> mmio_read8;
     std::function<void(uint64_t, uint8_t)> mmio_write8;
-    std::function<void(int, int)> on_output;   // (port, value)
+    std::function<void(int, uint64_t)> on_output;   // (port, value)
     // CSR overrides for system-level patching (IPI etc.)
     std::function<uint64_t(int)> csr_read_override;  // returns value, or -1 for default
     uint64_t mmio_start;
@@ -14806,32 +14806,62 @@ static MP64_ALWAYS_INLINE int execute_one_instruction(
         break;
     }
 
-    case 0x9: {  // I/O
+    case 0x9: {  // I/O — 64-bit native; 8-bit under F7 EXT.IO8 (ext_modifier == 7)
         if (s.priv_level) throw std::runtime_error("TRAP:PRIV_FAULT");
-        if (n >= 1 && n <= 7) {  // OUT
-            uint8_t val = sys_read8(s, cb, rx(s));
-            s.port_out[n] = val;
-            rx(s)++;
-            // Port bridge → route byte to MMIO device
-            uint32_t mmio_off = s.port_map[n];
-            if (mmio_off < 0x1000 && cb.has_mmio) {
-                uint64_t mmio_addr = cb.mmio_start + mmio_off;
-                sys_write8(s, cb, mmio_addr, val, true);
+        const bool is_byte = (s.ext_modifier == 7);
+        if ((n >= 1 && n <= 7) || (n >= 9 && n <= 15)) {
+            if (cb.has_mmio && rx(s) >= cb.mmio_start && rx(s) < cb.mmio_end) {
+                s.trap_addr = rx(s);
+                throw std::runtime_error("TRAP:BUS_FAULT");
             }
-            if (cb.on_output)
-                cb.on_output(n, val);
+        }
+        if (n >= 1 && n <= 7) {  // OUT
+            uint32_t mmio_off = s.port_map[n];
+            if (is_byte) {
+                uint8_t val = sys_read8(s, cb, rx(s));
+                if (mmio_off < 0x1000 && cb.has_mmio) {
+                    uint64_t mmio_addr = cb.mmio_start + mmio_off;
+                    sys_write8(s, cb, mmio_addr, val, true);
+                }
+                s.port_out[n] = val;
+                s.d_reg = val;
+                rx(s) += 1;
+                if (cb.on_output)
+                    cb.on_output(n, val);
+            } else {
+                uint64_t val = sys_read64(s, cb, rx(s));
+                if (mmio_off < 0x1000 && cb.has_mmio) {
+                    uint64_t mmio_addr = cb.mmio_start + mmio_off;
+                    sys_write64(s, cb, mmio_addr, val, true);
+                }
+                s.port_out[n] = val;
+                rx(s) += 8;
+                if (cb.on_output)
+                    cb.on_output(n, val);
+            }
         } else if (n >= 9 && n <= 15) {  // INP
             int port = n - 8;
-            uint8_t val;
             uint32_t mmio_off = s.port_map[port];
-            if (mmio_off < 0x1000 && cb.has_mmio) {
-                uint64_t mmio_addr = cb.mmio_start + mmio_off;
-                val = sys_read8(s, cb, mmio_addr, true);
+            if (is_byte) {
+                uint8_t val;
+                if (mmio_off < 0x1000 && cb.has_mmio) {
+                    uint64_t mmio_addr = cb.mmio_start + mmio_off;
+                    val = sys_read8(s, cb, mmio_addr, true);
+                } else {
+                    val = static_cast<uint8_t>(s.port_in[port] & 0xFF);
+                }
+                sys_write8(s, cb, rx(s), val);
+                s.d_reg = val;
             } else {
-                val = s.port_in[port];
+                uint64_t val;
+                if (mmio_off < 0x1000 && cb.has_mmio) {
+                    uint64_t mmio_addr = cb.mmio_start + mmio_off;
+                    val = sys_read64(s, cb, mmio_addr, true);
+                } else {
+                    val = s.port_in[port];
+                }
+                sys_write64(s, cb, rx(s), val);
             }
-            sys_write8(s, cb, rx(s), val);
-            s.d_reg = val;
         }
         break;
     }
@@ -32451,7 +32481,7 @@ static std::vector<StepCallbacks> build_system_step_callbacks(
                 mmio_write8(address, value);
             };
         core_callbacks.on_output =
-            [on_output](int port, int value) {
+            [on_output](int port, uint64_t value) {
                 py::gil_scoped_acquire acquire;
                 on_output(port, value);
             };
@@ -33259,9 +33289,10 @@ PYBIND11_MODULE(_mp64_accel, m) {
         .def("get_acc", [](const CPUState& s, int i) { return s.acc[i & 3]; })
         .def("set_acc", [](CPUState& s, int i, uint64_t v) {
                 PublicCPUMutationScope mutation_scope(s); s.acc[i & 3] = v; })
-        // Port access
-        .def("get_port_out", [](const CPUState& s, int i) { return s.port_out[i & 7]; })
-        .def("set_port_in", [](CPUState& s, int i, uint8_t v) {
+        // Port access (64-bit)
+        .def("get_port_out", [](const CPUState& s, int i) -> uint64_t { return s.port_out[i & 7]; })
+        .def("get_port_in", [](const CPUState& s, int i) -> uint64_t { return s.port_in[i & 7]; })
+        .def("set_port_in", [](CPUState& s, int i, uint64_t v) {
                 PublicCPUMutationScope mutation_scope(s); s.port_in[i & 7] = v; })
         // Port bridge remap table
         .def("get_port_map", [](const CPUState& s, int i) -> uint32_t { return s.port_map[i & 7]; })
@@ -39006,7 +39037,7 @@ PYBIND11_MODULE(_mp64_accel, m) {
         cb.mmio_write8 = [&](uint64_t addr, uint8_t val) {
             mmio_write8(addr, val);
         };
-        cb.on_output = [&](int port, int val) {
+        cb.on_output = [&](int port, uint64_t val) {
             on_output(port, val);
         };
         if (!csr_read_override.is_none()) {
@@ -39077,7 +39108,7 @@ PYBIND11_MODULE(_mp64_accel, m) {
             py::gil_scoped_acquire acq;
             mmio_write8(addr, val);
         };
-        cb.on_output = [&](int port, int val) {
+        cb.on_output = [&](int port, uint64_t val) {
             py::gil_scoped_acquire acq;
             on_output(port, val);
         };

@@ -1375,8 +1375,8 @@ def test_full_core_python_fallback_reads_system_native_singletons(
         primary.crypto_write8(mmio_offset, expected)
 
     # LOAD2D is a transactional Python fallback. Keep its eager TSRC0 tile
-    # read in RAM, then gather through the target byte from its 64-byte-aligned
-    # MMIO cursor.
+    # read in RAM, then stride from the 64-byte-aligned MMIO cursor straight
+    # to the target byte without crossing unmapped gaps (e.g. 0x890-0x89F).
     cursor_address = (MMIO_BASE + mmio_offset) & ~0x3F
     cursor_offset = (MMIO_BASE + mmio_offset) - cursor_address
     program = assemble("t.load2d")
@@ -1388,14 +1388,21 @@ def test_full_core_python_fallback_reads_system_native_singletons(
     secondary.sr = 0
     secondary.sc = (cursor_address // 64) & 0xFFFF
     secondary.sw = 1
-    secondary.tstride_r = 1
-    secondary.ttile_h = 1
-    secondary.ttile_w = cursor_offset + 1
+    if cursor_offset == 0:
+        secondary.tstride_r = 1
+        secondary.ttile_h = 1
+        secondary.ttile_w = 1
+        target_slot = 0
+    else:
+        secondary.tstride_r = cursor_offset
+        secondary.ttile_h = 2
+        secondary.ttile_w = 1
+        target_slot = 1
 
     secondary.step()
 
     assert secondary._py_fallback is not None
-    assert secondary.mem[secondary.tdst + cursor_offset] == expected
+    assert secondary.mem[secondary.tdst + target_slot] == expected
 
 
 @pytest.mark.parametrize(
@@ -1421,7 +1428,6 @@ def test_full_core_python_fallback_writes_system_native_singletons(
     cursor_address = (MMIO_BASE + mmio_offset) & ~0x3F
     cursor_offset = (MMIO_BASE + mmio_offset) - cursor_address
     written = 0x5A
-    secondary.mem[0x100 + cursor_offset] = written
     secondary.load_bytes(0, assemble("t.store2d"))
     secondary.pc = 0
     secondary.tsrc0 = 0x100
@@ -1430,9 +1436,17 @@ def test_full_core_python_fallback_writes_system_native_singletons(
     secondary.sr = 0
     secondary.sc = (cursor_address // 64) & 0xFFFF
     secondary.sw = 1
-    secondary.tstride_r = 1
-    secondary.ttile_h = 1
-    secondary.ttile_w = cursor_offset + 1
+    if cursor_offset == 0:
+        secondary.mem[0x100] = written
+        secondary.tstride_r = 1
+        secondary.ttile_h = 1
+        secondary.ttile_w = 1
+    else:
+        secondary.mem[0x100] = 0
+        secondary.mem[0x101] = written
+        secondary.tstride_r = cursor_offset
+        secondary.ttile_h = 2
+        secondary.ttile_w = 1
 
     secondary.step()
 

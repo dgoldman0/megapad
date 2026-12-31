@@ -438,37 +438,58 @@ state entirely, going straight to `CPU_MEM_WRITE`.
 
 ---
 
-## Family 0x9 — I/O (Port Input/Output)
+## Family 0x9 — I/O (64-Bit Native Bus-Snooped Port Input/Output)
 
-Single-byte 1802-style port I/O.  7 output ports and 7 input ports,
-each 4 bits wide.
+1802-style memory-to-port I/O scaled to MegaPad-64's native 64-bit bus.
+7 output ports and 7 input ports (`1`–`7`). Bare opcodes (`91`–`97`, `99`–`9F`)
+transfer **64-bit qwords**; prefixing with `F7` (**EXT.IO8**) selects **8-bit
+byte mode** (`OUT.B` / `INP.B`).
 
-> **Privilege:** All I/O instructions are **supervisor-only**.  Executing
+> **Privilege:** All I/O instructions are **supervisor-only**. Executing
 > any opcode in this family from user mode triggers `IVEC_PRIV_FAULT`.
+> **Memory-to-port contract:** `R(X)` addresses RAM (never MMIO space); an
+> `R(X)` inside `0xFFFF_FF00_xxxx_xxxx` raises `IVEC_BUS_FAULT`.
 
-| Opcode | Mnemonic | Cycles | Description |
-|--------|----------|--------|-------------|
-| `91`–`97` | **OUT 1–7** | 1 | `port_out[n] ← M(R(X)); R(X) += 1` |
-| `99`–`9F` | **INP 1–7** | 1 | `D ← port_in[n−8]; M(R(X)) ← D` |
+| Opcode | Mnemonic | Size | Description |
+|--------|----------|------|-------------|
+| `91`–`97` | **OUT 1–7** | 1 B | `port_out[n] ← M64(R(X)); R(X) += 8` (64-bit; `D` unchanged) |
+| `99`–`9F` | **INP 1–7** | 1 B | `M64(R(X)) ← port_in[n−8]` (64-bit; `R(X)` and `D` unchanged) |
+| `F7 91`–`F7 97` | **OUT.B 1–7** | 2 B | `D ← M8(R(X)); port_out[n] ← D; R(X) += 1` (8-bit byte mode) |
+| `F7 99`–`F7 9F` | **INP.B 1–7** | 2 B | `D ← port_in[n−8]; M8(R(X)) ← D` (8-bit; `R(X)` unchanged) |
 
-**Port I/O Bridge:** Ports are not hard-wired to specific peripherals.
-Instead, a configurable remap CSR block at MMIO `+0x0880` maps each
-port number (1–7) to an arbitrary MMIO device register offset.  The
-BIOS initialises the default mapping at boot:
+**Single-arbitration bus-snooping (`mp64_bus`):** Both `OUT` and `INP` hold one
+arbiter grant across the paired RAM and remapped-MMIO phases (`ARB_MEM_WAIT` ↔
+`ARB_MMIO_RESP`), piping the snooped 64-bit or 8-bit word directly between
+memory and the target peripheral without re-arbitrating or touching any
+general-purpose register. Faults on the first phase abort atomically before
+the second phase runs and leave `R(X)` and `D` unmodified.
 
-| Port | Default Target | MMIO Offset | Use |
-|------|---------------|-------------|-----|
-| 1 | UART TX | `+0x0000` | Character output |
-| 2 | NIC DMA push | `+0x0418` | Byte-serial NIC address write |
-| 3 | Disk DMA push | `+0x0210` | Byte-serial disk address write |
-| 6 | FB base push | `+0x0A0C` | Framebuffer base address write |
+**Forth data-stack pairing (`SEX R14`):** MegaPad's Forth data stack (`R14`)
+stores 64-bit cells growing downward, so `SEX R14` + `OUT n` pops Top-of-Stack
+`( x -- )` straight into hardware port `n` in one byte, and `SUBI R14, 8;
+SEX R14; INP n` pushes `( -- x )` from port `n` straight onto TOS without
+placing data in any GPR.
 
-Ports 4, 5, and 7 are unmapped (written to 0 at boot). CRC and SHA-2 are
-ISA-native (EXT.CRYPTO family, `FB` prefix) and do not use the port I/O
-bridge; CRC topology is private on full cores and shared within each
-micro-core cluster, as is SHA topology with explicit `SHA.RELEASE`.
+**Port I/O Bridge (`0x880`–`0x88F`, 16 bytes):** A configurable 7-entry remap
+CSR block maps each port `1`–`7` to a 12-bit MMIO offset (`PORT1_REMAP`–
+`PORT7_REMAP` at `+0x00`..`+0x0C`) gated by a 7-bit per-port enable mask in
+`BRIDGE_CTRL` (`+0x0E`, bits `[6:0]`). Disabled ports are gated off from all
+peripheral decodes and raise a bus fault. BIOS initializes the default
+mapping at boot:
 
-See `SoC-hardening.md` §5 for the full remap CSR register layout.
+| Port | Default Target | MMIO Offset | Width | Live BIOS / System Use |
+|------|---------------|-------------|-------|------------------------|
+| 1 | UART TX | `+0x0000` | 8-bit (`OUT.B 1`) | Raw byte console / panic output |
+| 2 | `TRNG_RAND64` | `+0x0808` | 64-bit (`INP 2`) | Live BIOS `RANDOM` (TRNG → `R14` TOS) |
+| 3 | `TRNG_SEED` | `+0x0818` | 64-bit (`OUT 3`) | Live BIOS `SEED-RNG` (`R14` TOS → TRNG) |
+| 4 | `SHA3_DOUT` | `+0x0790` | 64-bit (`INP 4`) | Aligned 64-bit SHA-3 / SHAKE squeeze |
+| 5 | `SHA3_STATE_DATA` | `+0x07D8` | 64-bit (`OUT 5` / `INP 5`) | Aligned 64-bit Keccak-f[1600] state stream |
+| 6 | `KEM_DIN` | `+0x0910` | 8-bit (`OUT.B 6`) | Live BIOS `KEM-LOAD` byte input stream |
+| 7 | `KEM_DOUT` | `+0x0918` | 8-bit (`INP.B 7`) | Live BIOS `KEM-STORE` byte output stream |
+
+CRC and SHA-2 are ISA-native (EXT.CRYPTO family, `FB` prefix) and operate
+directly inside full cores and micro-clusters. See `SoC-hardening.md` §5 for
+the remap CSR layout and bus-snooping details.
 
 ---
 
@@ -847,12 +868,13 @@ value is stored and consumed by the following instruction.
 | `F4` | **REX.N** | Set nib[4]=1 for next instruction (INC/DEC/SEP/SEX → R16–R31). |
 | `F5` | **REX.NS** | Set nib[4]=1 and Rs[4]=1 (`ext_mod` bits 2 and 0). No instruction has both fields, so F5 acts as REX.N on INC/DEC/SEP/SEX and as REX.S elsewhere. |
 | `F6` | **EXT.SKIP** | Next BR becomes a SKIP: if condition is true, skip the following instruction entirely (advance PC past it, prefix included). |
+| `F7` | **EXT.IO8** | Selects 8-bit byte mode (`OUT.B` / `INP.B`, `R(X)+=1` on `OUT.B`, updates `D`) for the next Family `0x9` I/O instruction. Before any other instruction it is consumed with no effect. |
 | `F8` | **EXT.ETALU** | Extended tile ALU sub-functions for the next MEX instruction. |
 | `F9 ss DR` | **EXT.STRING** | Forth-aware string engine (3-byte self-contained). See below. |
 | `FA ss DR` | **EXT.DICT** | Dictionary search engine (3-byte self-contained). See below. |
 | `FB ss [operand]` | **EXT.CRYPTO** | Crypto ISA (2–3 byte self-contained; topology depends on unit/core). See below. |
 | `FC op DR [T]` | **EXT.FP** | Scalar FP32/FP64 engine (3–4 byte self-contained). See below. |
-| `F7`, `FD`, `FE` | — | Unassigned; raise `IVEC_ILLEGAL_OP`. A future extension family that needs more room can take one of them as an escape to a second opcode page. |
+| `FD`, `FE` | — | Unassigned; raise `IVEC_ILLEGAL_OP`. A future extension family that needs more room can take one of them as an escape to a second opcode page. |
 | `FF` | **ILLEGAL** | Permanently illegal: raises `IVEC_ILLEGAL_OP` and will never be assigned. The BIOS executes it to raise the fault on purpose, and all-ones is what blank non-volatile memory or a floating bus reads, so a runaway jump traps; RISC-V reserves its all-ones encodings for the same reason. |
 
 **Double EXT is illegal** — triggers `IVEC_ILLEGAL_OP`.
@@ -907,7 +929,7 @@ A taken SKIP advances past the whole next instruction: its modifier prefix,
 if it has one, and its body at the length that modifier gives it when the
 body runs. Skipping `EXT.IMM64 + LDI` advances eleven bytes, another SKIP
 two, `EXT.ETALU` + an RROT-form MEX without its control byte, and REX + a
-body one more than the body. A second prefix, or an unassigned byte (`F7`,
+body one more than the body. A second prefix, or an unassigned byte (`FD`,
 `FD`–`FF`), after a prefix ends a two-byte encoding, where execution traps;
 an unassigned byte alone is one byte. A SKIP whose condition is false
 advances past nothing. The RTL's two cores, the emulator and its native
@@ -1153,7 +1175,7 @@ implementation-specific.
 ### EXT.FP — Scalar Floating-Point Engine (FC)
 
 > **Implementation status:** defined in `docs/floating-point.md` §8–§10 and
-> implemented in every backend.  The unassigned `F7`, `FD` and `FE` and the
+> implemented in every backend.  The unassigned `FD` and `FE` and the
 > permanently illegal `FF` trap as `ILLEGAL_OP`.
 
 Self-contained scalar IEEE 754 binary32/binary64 instructions operating on

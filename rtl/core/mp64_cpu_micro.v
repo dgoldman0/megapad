@@ -696,8 +696,8 @@ module mp64_cpu_micro (
                             ext_active <= 1'b0;
                             cpu_state  <= CPU_FPU;
                         end
-                    end else if (nib == 4'h7 || nib >= 4'hD) begin
-                        // F7 and FD-FF are unassigned and trap.
+                    end else if (nib >= 4'hD) begin
+                        // FD-FF are unassigned and trap.
                         R[spsel] <= R[spsel] - 64'd8;
                         effective_addr <= R[spsel] - 64'd8;
                         trap_return_pc <= R[psel] + {60'd0, ibuf_len};
